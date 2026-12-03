@@ -52,6 +52,13 @@ export {
   setWebWorkerBaseUrl,
 };
 
+/** 桌面应用下载链接（后续可直接替换为交大云盘链接，或通过 VITE_APP_DOWNLOAD_URL 覆盖） */
+export const APP_DOWNLOAD_URL: string =
+  (
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_APP_DOWNLOAD_URL
+  )?.trim() || "https://github.com/onlielll/yuanke/releases";
+
 export function isTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&

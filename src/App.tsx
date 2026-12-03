@@ -488,7 +488,7 @@ export default function App() {
                 )}
               />
               <span className="truncate">
-                {hasJcourseKey ? statusQuery.data?.username || "社区已连接" : "公开评分已就绪"}
+                {hasJcourseKey ? statusQuery.data?.username || "已连接社区" : "评分已就绪"}
               </span>
             </span>
             <span className="font-mono text-[10.5px] text-muted">v0.3.0</span>

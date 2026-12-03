@@ -235,7 +235,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-5 pb-12 view-enter">
-      {/* Section 1: jCourse Account Key (Desktop) or Built-in Public Cache (Web) */}
+      {/* Section 1: Course Rating Data */}
       <Card className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
@@ -243,12 +243,12 @@ export function SettingsPage() {
               <KeyRound className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-[14px] font-semibold text-foreground">选课社区连接</h3>
-              <p className="mt-0.5 text-xs text-muted">
-                {isDesktop
-                  ? "粘贴你在 course.sjtu.plus 创建的个人 API Key，用于获取课程评分与学生评价，加密保存在本机钥匙串。"
-                  : "网页版已接入公共只读课评缓存，普通同学无需注册或填写任何密钥即可直接查评分与评价。"}
-              </p>
+              <h3 className="text-[14px] font-semibold text-foreground">课程评分</h3>
+              {isDesktop && (
+                <p className="mt-0.5 text-xs text-muted">
+                  不填即可直接看评分；如需在应用内查看完整评价，可在此填入个人选课社区密钥。
+                </p>
+              )}
             </div>
           </div>
           {isDesktop && (
@@ -264,7 +264,7 @@ export function SettingsPage() {
         </div>
 
         {!isDesktop ? (
-          <div className="mt-4 space-y-3">
+          <div className="mt-3.5 space-y-3">
             <div
               className={cn(
                 "flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
@@ -281,9 +281,7 @@ export function SettingsPage() {
                   )}
                 />
                 <span className="font-medium text-foreground">
-                  {status?.jcourseKey.configured
-                    ? "免密公共课评服务已连接"
-                    : "暂未连接到课评缓存服务"}
+                  {status?.jcourseKey.configured ? "评分服务正常" : "暂时无法连接评分服务"}
                 </span>
               </div>
               <Button
@@ -307,26 +305,31 @@ export function SettingsPage() {
                 ) : (
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
-                高级设置（自定义数据服务地址）
+                高级设置
               </button>
               {showWorkerConfig && (
-                <div className="mt-2 flex items-center gap-2">
-                  <Input
-                    value={workerUrlInput}
-                    onChange={(e) => setWorkerUrlInput(e.target.value)}
-                    placeholder="留空默认同域 /api，或填 https://api.yourdomain.com"
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setWebWorkerBaseUrl(workerUrlInput);
-                      handleVerifyJcourseKey();
-                    }}
-                  >
-                    保存并检测
-                  </Button>
+                <div className="mt-2 space-y-1.5">
+                  <p className="text-[11px] text-muted">
+                    自定义数据服务地址（普通用户留空即可）
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={workerUrlInput}
+                      onChange={(e) => setWorkerUrlInput(e.target.value)}
+                      placeholder="https://api.yourdomain.com"
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setWebWorkerBaseUrl(workerUrlInput);
+                        handleVerifyJcourseKey();
+                      }}
+                    >
+                      保存并检测
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
@@ -408,44 +411,22 @@ export function SettingsPage() {
         )}
       </Card>
 
-      {/* Section 2: Clear AI Service Configuration */}
+      {/* Section 2: AI Assistant */}
       <Card className="p-5">
         <div className="flex items-start gap-3">
           <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
             <Bot className="h-4 w-4" />
           </div>
           <div>
-            <h3 className="text-[14px] font-semibold text-foreground">AI 评价分析</h3>
-            <p className="mt-0.5 text-xs text-muted">
-              提供两种使用方式，可按需选择：
-            </p>
-          </div>
-        </div>
-
-        {/* Clear two-mode guide */}
-        <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <div className="rounded-xl border border-border bg-surface-subtle/40 p-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <span>方式一：网页 AI 对比包</span>
-              <Badge tone="ok">免配置</Badge>
-            </div>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
-              无需填写下方密钥。在课表或课程详情点「复制给网页 AI」，直接粘贴到 DeepSeek / Gemini / ChatGPT 等网页对话即可使用。
-            </p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface-subtle/40 p-3">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <span>方式二：应用内一键生成</span>
-              <Badge tone="neutral">自备密钥</Badge>
-            </div>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-muted">
-              在下方填入 API Key 并测试通过后，可在课程详情与老师对比弹窗内直接生成总结并自动缓存。
+            <h3 className="text-[14px] font-semibold text-foreground">AI 选课助手</h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
+              在课表或课程详情点「复制给 AI」，粘贴到 DeepSeek、豆包、Kimi 等就能直接问选课建议。
             </p>
           </div>
         </div>
 
         {/* Collapsible Advanced Built-in AI Key Section */}
-        <div className="mt-4 border-t border-border/70 pt-3">
+        <div className="mt-3.5 border-t border-border/70 pt-3">
           <button
             type="button"
             onClick={() => setShowAiAdvanced((v) => !v)}
@@ -457,7 +438,7 @@ export function SettingsPage() {
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              高级选项：配置内置 AI 密钥（选填）
+              高级设置（内置 AI）
             </span>
             {activeProviderMeta?.keyStatus.configured && (
               <Badge tone="ok">已配置</Badge>
@@ -661,17 +642,14 @@ export function SettingsPage() {
         )}
       </Card>
 
-      {/* Section 3: Local Cache */}
+      {/* Section 3: Storage & Cleanup */}
       <Card className="p-5">
         <div className="flex items-start gap-3">
           <div className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-xl bg-surface-subtle text-secondary">
             <Database className="h-4 w-4" />
           </div>
           <div className="flex-1 min-w-0">
-            <h3 className="text-[14px] font-semibold text-foreground">本地离线缓存</h3>
-            <p className="mt-0.5 text-xs text-muted">
-              已查看过的课程评分、评价和 AI 总结保存在本机，再次打开无需等待。
-            </p>
+            <h3 className="text-[14px] font-semibold text-foreground">存储与清理</h3>
             {cacheQuery.data && (
               <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <div className="rounded-lg bg-surface-subtle/60 px-3 py-2">
@@ -683,7 +661,7 @@ export function SettingsPage() {
                   <div className="font-mono text-sm font-semibold">{cacheQuery.data.reviewCount}</div>
                 </div>
                 <div className="rounded-lg bg-surface-subtle/60 px-3 py-2">
-                  <div className="text-[11px] text-muted">AI 总结</div>
+                  <div className="text-[11px] text-muted">AI 记录</div>
                   <div className="font-mono text-sm font-semibold">
                     {cacheQuery.data.aiSummaryCount}
                   </div>
@@ -703,15 +681,7 @@ export function SettingsPage() {
                 disabled={cacheBusy}
                 onClick={() => handleClearCache("ai")}
               >
-                清理 AI 总结
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={cacheBusy}
-                onClick={() => handleClearCache("reviews")}
-              >
-                清理评价缓存
+                清理 AI 记录
               </Button>
               <Button
                 variant="danger"
@@ -719,7 +689,7 @@ export function SettingsPage() {
                 disabled={cacheBusy}
                 onClick={() => handleClearCache("all")}
               >
-                清空全部缓存
+                清空本地数据
               </Button>
             </div>
             {cacheMsg && <p className="mt-2 text-xs text-ok">{cacheMsg}</p>}

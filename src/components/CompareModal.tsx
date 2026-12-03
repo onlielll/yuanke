@@ -262,7 +262,7 @@ export function CompareModal({
             <h3 className="text-[13.5px] font-semibold text-foreground">AI 选课对比建议</h3>
             {aiMeta && (
               <Badge tone="neutral">
-                {aiMeta.model} · {aiMeta.sampleCount} 条样本{aiMeta.fromCache ? " · 已缓存" : ""}
+                {aiMeta.model} · {aiMeta.sampleCount} 条评价
               </Badge>
             )}
           </div>
@@ -305,8 +305,8 @@ export function CompareModal({
         {!aiContent && !streaming && (
           <p className="mt-2 text-xs text-muted leading-relaxed">
             {hasAiKey
-              ? "点击「开始对比」自动汇总精选学生评价并给出选课排序建议；也可点左下角直接复制到免费网页 AI。"
-              : "未配置 AI 密钥也没关系，点击左下角「复制给网页 AI」同样可以免费得到完整对比结论。"}
+              ? "点「开始对比」自动生成选课建议，也可点左下角直接复制给网页 AI。"
+              : "点左下角「复制给 AI」，粘贴到 DeepSeek、豆包、Kimi 等聊天框即可对比各位老师。"}
           </p>
         )}
 

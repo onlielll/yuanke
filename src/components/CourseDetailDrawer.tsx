@@ -16,7 +16,14 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
-import { api, copyTextSafe, isTauriRuntime, onAiChunk, openExternalSafe } from "@/lib/tauri";
+import {
+  APP_DOWNLOAD_URL,
+  api,
+  copyTextSafe,
+  isTauriRuntime,
+  onAiChunk,
+  openExternalSafe,
+} from "@/lib/tauri";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
@@ -413,10 +420,26 @@ export function CourseDetailDrawer({
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-foreground">学期评分趋势</h3>
                     <span className="text-[11px] text-muted">
-                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : "暂无趋势"}
+                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : "暂无数据"}
                     </span>
                   </div>
-                  <TrendChart trends={data.trends} />
+                  {!isTauriRuntime() && data.trends.length === 0 && data.course.rating.count > 0 ? (
+                    <div className="flex h-36 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-surface-subtle/40 px-4 text-center">
+                      <p className="text-xs text-muted">
+                        网页端暂不可用，如需查看评分趋势请下载应用
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        下载应用
+                      </Button>
+                    </div>
+                  ) : (
+                    <TrendChart trends={data.trends} />
+                  )}
                 </Card>
               </div>
 
@@ -570,7 +593,7 @@ export function CourseDetailDrawer({
                     <MarkdownView content={aiContent} />
                   ) : (
                     <p className="text-xs text-muted leading-relaxed">
-                      一键提炼优缺点、给分、工作量与适合人群，结果会自动保存在本地。没有配置 AI 密钥时，也可点右上角「复制给网页 AI」免费使用。
+                      点右上角「复制给 AI」，发给 DeepSeek、豆包、Kimi 等帮你分析给分和作业量。
                     </p>
                   )}
                   {aiError && (
@@ -688,33 +711,45 @@ export function CourseDetailDrawer({
                       <div className="space-y-1">
                         <p className="text-xs font-medium text-foreground">
                           {isTauriRuntime()
-                            ? "暂未拉取到完整评价正文"
-                            : "网页版暂未加载到完整评价正文"}
+                            ? `共有 ${data.course.rating.count} 条评价，暂未拉取正文`
+                            : "网页端暂不可用，如需查看全部评价请下载应用"}
                         </p>
-                        <p className="text-xs leading-relaxed text-muted">
-                          {isTauriRuntime()
-                            ? `该课程共有 ${data.course.rating.count} 条历史评分。在「偏好设置」中填入个人选课社区密钥后即可本地缓存完整评价与学期趋势，或直接前往原站浏览。`
-                            : `该课程共有 ${data.course.rating.count} 条历史评分，可直接前往选课社区原站浏览全部点评，或下载桌面客户端在本地完整缓存与筛选。`}
-                        </p>
+                        {isTauriRuntime() && (
+                          <p className="text-xs leading-relaxed text-muted">
+                            在「偏好设置」中填入个人选课社区密钥即可在应用内查看，或直接前往原站浏览。
+                          </p>
+                        )}
                       </div>
-                      <div className="flex items-center justify-center gap-2">
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {!isTauriRuntime() && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            下载应用
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
                           onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          前往原站查看
+                          前往原站
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={isFetching || refreshing}
-                          onClick={handleForceRefresh}
-                        >
-                          <RefreshCw className={cn("h-3.5 w-3.5", (isFetching || refreshing) && "animate-spin")} />
-                          重试加载
-                        </Button>
+                        {isTauriRuntime() && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={isFetching || refreshing}
+                            onClick={handleForceRefresh}
+                          >
+                            <RefreshCw className={cn("h-3.5 w-3.5", (isFetching || refreshing) && "animate-spin")} />
+                            重试
+                          </Button>
+                        )}
                       </div>
                     </Card>
                   ) : (

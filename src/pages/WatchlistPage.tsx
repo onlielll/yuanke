@@ -233,7 +233,10 @@ export function WatchlistPage({
       } else {
         setBanner({
           tone: "ok",
-          text: `评分已更新（同步 ${res.processed} 门，命中缓存 ${res.skippedCached} 门）。`,
+          text:
+            res.processed > 0
+              ? `已更新 ${res.processed} 门课评分`
+              : "评分已是最新",
         });
       }
     } catch (e) {
@@ -258,7 +261,7 @@ export function WatchlistPage({
         tone: res.pausedByRateLimit || res.errorMessage ? "warn" : "ok",
         text:
           res.errorMessage ||
-          `评价更新完成（拉取 ${res.processed} 门，跳过已缓存 ${res.skippedCached} 门）。`,
+          (res.processed > 0 ? `已更新 ${res.processed} 门课评价` : "评价已是最新"),
       });
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
@@ -417,7 +420,7 @@ export function WatchlistPage({
             }}
           >
             <Bot className="h-3.5 w-3.5 text-accent" />
-            网页 AI 对比包
+            AI 选课包
           </Button>
           <Button
             variant="secondary"
@@ -496,7 +499,7 @@ export function WatchlistPage({
               欢迎使用源课，先导入你的本学期课表
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted">
-              已内置全校 15,502 门课公开评分，无需配置即可直接排课、对比老师评分和查看多时段方案。
+              选好专业，几秒生成本学期课表并查看老师评分。
             </p>
           </div>
 
