@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { slotsOverlap } from "@/lib/scheduleEngine";
 import type {
   CourseItem,
   OfferedClassView,
@@ -57,6 +58,8 @@ interface GridBlock {
   bestScore: number | null;
   totalReviews: number;
   isPicked: boolean;
+  slotMode: "picked" | "fixed" | "multi_preview";
+  patternCount?: number;
   hasConflict: boolean;
   entry: ScheduleCourseEntry;
 }
@@ -169,12 +172,19 @@ export function WeeklyTimetable({
   );
 
   // Build grid blocks:
-  // 1. If a course has a picked teaching class -> place its exact slots on the grid.
-  // 2. If not picked yet, and all offered classes share a single fixed schedule pattern (typical required course!) -> place it on the grid as "待选老师".
-  // 3. Otherwise (flexible / multi-slot courses like 思政/通识/体育, or no catalog slots) -> show in the "自由时段 / 待选班次" shelf!
+  // 1. If a course has a picked teaching class -> place its exact slots on the grid (solid accent).
+  // 2. If not picked yet, and all offered classes share a single fixed schedule pattern -> place on the grid as "固定时段·待选老师".
+  // 3. If a course has multiple schedule patterns -> also place a smart conflict-free highest-rated preview class onto the grid
+  //    as a distinct amber dashed card ("多时段可选"), AND keep it in the top quick-switch shelf!
   const { gridBlocks, flexibleEntries, visibleDays } = React.useMemo(() => {
     const blocks: GridBlock[] = [];
     const flexible: ScheduleCourseEntry[] = [];
+    const occupiedSlots: TimeSlot[] = [];
+    const multiPending: Array<{
+      entry: ScheduleCourseEntry;
+      candidates: OfferedClassView[];
+      patternCount: number;
+    }> = [];
 
     // Helper: merge multiple week-segments of the SAME course at the SAME day+period into 1 card
     const pushMergedBlocks = (
@@ -219,6 +229,7 @@ export function WeeklyTimetable({
     for (const entry of schedule.entries) {
       const picked = entry.offeredClasses.find((c) => c.picked);
       if (picked && picked.lesson.timeSlots.length > 0) {
+        occupiedSlots.push(...picked.lesson.timeSlots);
         pushMergedBlocks(
           {
             code: entry.code,
@@ -228,6 +239,7 @@ export function WeeklyTimetable({
             bestScore: picked.matchedCourse?.rating.score ?? entry.bestOfferedScore,
             totalReviews: picked.matchedCourse?.rating.count ?? entry.totalReviews,
             isPicked: true,
+            slotMode: "picked",
             hasConflict: picked.conflictsWith.length > 0,
             entry,
           },
@@ -259,6 +271,7 @@ export function WeeklyTimetable({
             candidateClasses.length === 1
               ? rep.lesson.mainTeacher || rep.lesson.teachers || null
               : null;
+          occupiedSlots.push(...rep.lesson.timeSlots);
           pushMergedBlocks(
             {
               code: entry.code,
@@ -268,6 +281,7 @@ export function WeeklyTimetable({
               bestScore: entry.bestOfferedScore,
               totalReviews: entry.totalReviews,
               isPicked: false,
+              slotMode: "fixed",
               hasConflict: false,
               entry,
             },
@@ -277,9 +291,57 @@ export function WeeklyTimetable({
           );
           continue;
         }
+
+        // Multi-slot course: queue for smart preview placement after fixed/picked slots are recorded
+        flexible.push(entry);
+        multiPending.push({ entry, candidates: candidateClasses, patternCount: patterns.size });
+        continue;
       }
 
       flexible.push(entry);
+    }
+
+    // Place a conflict-free highest-rated preview slot onto the grid for each multi-slot course
+    for (const item of multiPending) {
+      const hasOccupiedConflict = (cls: OfferedClassView) =>
+        cls.conflictsWith.length > 0 ||
+        cls.lesson.timeSlots.some((s) => occupiedSlots.some((o) => slotsOverlap(s, o)));
+
+      const sorted = [...item.candidates].sort((a, b) => {
+        const aConf = hasOccupiedConflict(a) ? 1 : 0;
+        const bConf = hasOccupiedConflict(b) ? 1 : 0;
+        if (aConf !== bConf) return aConf - bConf;
+        const aScore = a.matchedCourse?.rating.score ?? 0;
+        const bScore = b.matchedCourse?.rating.score ?? 0;
+        if (bScore !== aScore) return bScore - aScore;
+        const aCount = a.matchedCourse?.rating.count ?? 0;
+        const bCount = b.matchedCourse?.rating.count ?? 0;
+        return bCount - aCount;
+      });
+      const preview = sorted[0];
+      if (!preview) continue;
+      occupiedSlots.push(...preview.lesson.timeSlots);
+      const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
+      pushMergedBlocks(
+        {
+          code: item.entry.code,
+          courseName: item.entry.courseName || item.entry.code,
+          pickedTeacher: previewTeacher
+            ? `${previewTeacher} · ${item.candidates.length}班可换`
+            : `${item.candidates.length} 个班次可选`,
+          teacherCount: item.candidates.length,
+          bestScore: preview.matchedCourse?.rating.score ?? item.entry.bestOfferedScore,
+          totalReviews: preview.matchedCourse?.rating.count ?? item.entry.totalReviews,
+          isPicked: false,
+          slotMode: "multi_preview",
+          patternCount: item.patternCount,
+          hasConflict: false,
+          entry: item.entry,
+        },
+        preview.lesson.timeSlots,
+        preview.lesson.location,
+        `${item.entry.code}-preview-${preview.lesson.jxbId}`
+      );
     }
 
     const maxDay = blocks.reduce((m, b) => Math.max(m, b.day), 5);
@@ -311,7 +373,7 @@ export function WeeklyTimetable({
                 多时段可选 / 自由排课（{flexibleEntries.length} 门）
               </span>
               <span className="text-[11.5px] text-muted">
-                点击课程查看本学期可选时段与老师，选定后自动排入下方课表
+                已自动暂排无冲突高分时段至下方课表（琥珀虚线），点击任意课程可切换时段与老师
               </span>
             </div>
           </div>
@@ -383,11 +445,15 @@ export function WeeklyTimetable({
               )}
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-accent/85" />
-                已选定老师
+                已选定
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-accent/60 bg-accent-soft" />
-                待选老师
+                固定时段
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-warn/70 bg-warn-soft" />
+                多时段可换
               </span>
             </div>
           </div>
@@ -483,9 +549,11 @@ export function WeeklyTimetable({
                               "group absolute overflow-hidden rounded-lg p-1.5 text-left transition-all cursor-pointer flex flex-col justify-between",
                               block.hasConflict
                                 ? "border border-bad bg-bad-soft text-bad"
-                                : block.isPicked
+                                : block.slotMode === "picked"
                                   ? "border border-accent/30 bg-accent text-white shadow-xs hover:brightness-105"
-                                  : "border border-dashed border-accent/45 bg-surface text-foreground hover:border-accent hover:bg-accent-soft/90",
+                                  : block.slotMode === "multi_preview"
+                                    ? "border border-dashed border-warn/65 bg-warn-soft/55 text-foreground hover:border-warn hover:bg-warn-soft/85"
+                                    : "border border-dashed border-accent/45 bg-surface text-foreground hover:border-accent hover:bg-accent-soft/90",
                               isSelected && "z-10 ring-2 ring-foreground/40 ring-offset-1 ring-offset-surface"
                             )}
                           >
@@ -514,10 +582,17 @@ export function WeeklyTimetable({
                                       "mt-0.5 shrink-0 rounded px-1 text-[9.5px] font-semibold leading-tight",
                                       block.isPicked && !block.hasConflict
                                         ? "bg-white/25 text-white"
-                                        : "bg-accent-soft text-accent"
+                                        : block.slotMode === "multi_preview"
+                                          ? "bg-warn/20 text-warn"
+                                          : "bg-accent-soft text-accent"
                                     )}
                                   >
                                     {parity}
+                                  </span>
+                                )}
+                                {block.slotMode === "multi_preview" && !block.hasConflict && (
+                                  <span className="mt-0.5 shrink-0 rounded bg-warn/18 px-1 text-[9.5px] font-semibold leading-tight text-warn">
+                                    多时段
                                   </span>
                                 )}
                                 <span className="line-clamp-2 break-words text-[11px] font-semibold leading-tight">

@@ -683,14 +683,18 @@ export function CourseDetailDrawer({
                 </div>
 
                 {filteredReviews.length === 0 ? (
-                  !isTauriRuntime() && data.reviews.length === 0 && data.course.rating.count > 0 ? (
+                  data.reviews.length === 0 && data.course.rating.count > 0 ? (
                     <Card className="p-6 text-center space-y-3">
                       <div className="space-y-1">
                         <p className="text-xs font-medium text-foreground">
-                          网页版暂未加载到完整评价正文
+                          {isTauriRuntime()
+                            ? "暂未拉取到完整评价正文"
+                            : "网页版暂未加载到完整评价正文"}
                         </p>
                         <p className="text-xs leading-relaxed text-muted">
-                          该课程共有 {data.course.rating.count} 条历史评分，可直接前往选课社区原站浏览全部点评，或下载桌面客户端在本地完整缓存与筛选。
+                          {isTauriRuntime()
+                            ? `该课程共有 ${data.course.rating.count} 条历史评分。在「偏好设置」中填入个人选课社区密钥后即可本地缓存完整评价与学期趋势，或直接前往原站浏览。`
+                            : `该课程共有 ${data.course.rating.count} 条历史评分，可直接前往选课社区原站浏览全部点评，或下载桌面客户端在本地完整缓存与筛选。`}
                         </p>
                       </div>
                       <div className="flex items-center justify-center gap-2">

@@ -484,11 +484,11 @@ export default function App() {
               <span
                 className={cn(
                   "h-2 w-2 shrink-0 rounded-full",
-                  hasJcourseKey ? "bg-ok" : "bg-warn"
+                  hasJcourseKey ? "bg-ok" : "bg-accent"
                 )}
               />
               <span className="truncate">
-                {hasJcourseKey ? statusQuery.data?.username || "社区已连接" : "未连接选课社区"}
+                {hasJcourseKey ? statusQuery.data?.username || "社区已连接" : "公开评分已就绪"}
               </span>
             </span>
             <span className="font-mono text-[10.5px] text-muted">v0.3.0</span>

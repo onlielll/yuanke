@@ -140,10 +140,6 @@ export function SearchPage({
   const runCommunitySearch = async (targetPage: number) => {
     const q = query.trim();
     if (!q) return;
-    if (!hasJcourseKey) {
-      setError("请先在「偏好设置」中连接选课社区密钥。");
-      return;
-    }
     setLoading(true);
     setError(null);
     teacherReqSeqRef.current += 1;
@@ -219,9 +215,9 @@ export function SearchPage({
   return (
     <div className="space-y-4 pb-10">
       {!hasJcourseKey && mode !== "catalog" && (
-        <Card className="flex items-center justify-between gap-3 border-warn/30 bg-warn-soft/50 px-4 py-3 text-xs text-warn">
-          <span>连接选课社区密钥后即可检索全部课程评分与教师评价。</span>
-          <Button variant="primary" size="sm" onClick={onOpenSettings}>
+        <Card className="flex items-center justify-between gap-3 border-accent/25 bg-accent-soft/35 px-4 py-2.5 text-xs text-foreground">
+          <span>当前使用公开评分快照检索；如需查看完整学生评价正文与学期趋势，可在设置中填入个人密钥。</span>
+          <Button variant="ghost" size="sm" onClick={onOpenSettings}>
             去设置
           </Button>
         </Card>

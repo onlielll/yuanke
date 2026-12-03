@@ -16,7 +16,7 @@ import { cn, extractErrorMessage } from "@/lib/utils";
 import type { CatalogGroupOption, CatalogSemester, JwExtractedEvent } from "@/types/ipc";
 import { Badge, Button, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
 
-type ImportTab = "catalog" | "jw" | "paste" | "jcourse";
+export type ImportTab = "catalog" | "jw" | "paste" | "jcourse";
 
 export function ImportWatchlistDialog({
   open,
@@ -24,6 +24,8 @@ export function ImportWatchlistDialog({
   watchlistId,
   watchlistName,
   initialTermId,
+  initialTab = "catalog",
+  isOnboarding = false,
   hasJcourseKey,
   onImported,
 }: {
@@ -32,11 +34,19 @@ export function ImportWatchlistDialog({
   watchlistId: string;
   watchlistName: string;
   initialTermId?: string;
+  initialTab?: ImportTab;
+  isOnboarding?: boolean;
   hasJcourseKey: boolean;
   onImported: (addedCodes: string[], autoSync: boolean) => void;
 }) {
-  const [tab, setTab] = React.useState<ImportTab>("catalog");
+  const [tab, setTab] = React.useState<ImportTab>(initialTab);
   const [autoSync, setAutoSync] = React.useState(true);
+
+  React.useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [info, setInfo] = React.useState<string | null>(null);
@@ -171,7 +181,7 @@ export function ImportWatchlistDialog({
         includeLimitedElective: includeLimited,
       });
       const codes = detail.groups.map((g) => g.code);
-      onImported(codes, autoSync && hasJcourseKey);
+      onImported(codes, autoSync);
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -210,7 +220,7 @@ export function ImportWatchlistDialog({
     try {
       await api.addCodesToWatchlist(watchlistId, jwResult.codes);
       await api.closeJwImportWindow().catch(() => {});
-      onImported(jwResult.codes, autoSync && hasJcourseKey);
+      onImported(jwResult.codes, autoSync);
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -254,7 +264,7 @@ export function ImportWatchlistDialog({
         if (intersection.length > 0) finalCodes = intersection;
       }
       await api.addCodesToWatchlist(watchlistId, finalCodes);
-      onImported(finalCodes, autoSync && hasJcourseKey);
+      onImported(finalCodes, autoSync);
       setRawText("");
       setExtractedCodes([]);
       setFileName(null);
@@ -294,8 +304,12 @@ export function ImportWatchlistDialog({
     <Modal
       open={open}
       onClose={onClose}
-      title={`导入课表 · ${watchlistName}`}
-      subtitle="按专业快速载入当学期开课、从教务网读取，或直接粘贴课号"
+      title={isOnboarding ? "欢迎使用源课 · 快速开始" : `导入课表 · ${watchlistName}`}
+      subtitle={
+        isOnboarding
+          ? "先选你的专业一键载入本学期周课表与公开评分，也可切换到教务读取或文件导入"
+          : "按专业快速载入当学期开课、从教务网读取，或直接粘贴课号"
+      }
       maxWidth="max-w-2xl"
       footer={
         <div className="flex w-full items-center justify-between gap-3">

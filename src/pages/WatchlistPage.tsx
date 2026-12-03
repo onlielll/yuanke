@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 import { WeeklyTimetable } from "@/components/WeeklyTimetable";
-import { ImportWatchlistDialog } from "@/components/ImportWatchlistDialog";
+import { ImportWatchlistDialog, type ImportTab } from "@/components/ImportWatchlistDialog";
 import { ExportDialog } from "@/components/ExportDialog";
 import { ScheduleToolsModal, type ScheduleToolTab } from "@/components/ScheduleToolsModal";
 
@@ -65,6 +65,9 @@ export function WatchlistPage({
   const [expandedCodes, setExpandedCodes] = React.useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = React.useState<Set<number>>(new Set());
   const [importOpen, setImportOpen] = React.useState(false);
+  const [importInitialTab, setImportInitialTab] = React.useState<ImportTab>("catalog");
+  const [isOnboardingImport, setIsOnboardingImport] = React.useState(false);
+  const onboardingCheckedRef = React.useRef(false);
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportInitialTab, setExportInitialTab] = React.useState<"ai_pack" | "excel">("ai_pack");
   const [toolsOpen, setToolsOpen] = React.useState(false);
@@ -113,6 +116,28 @@ export function WatchlistPage({
 
   const detail = detailQuery.data;
   const schedule = scheduleQuery.data;
+
+  // First-launch onboarding: when the default watchlist is empty, automatically guide the user to pick their major
+  React.useEffect(() => {
+    if (onboardingCheckedRef.current || !detail) return;
+    onboardingCheckedRef.current = true;
+    if (detail.totalCodes > 0) return;
+    try {
+      if (localStorage.getItem("yuanke_onboarding_seen_v1")) return;
+      localStorage.setItem("yuanke_onboarding_seen_v1", "1");
+    } catch {
+      // ignore storage errors
+    }
+    setImportInitialTab("catalog");
+    setIsOnboardingImport(true);
+    setImportOpen(true);
+  }, [detail]);
+
+  const openImportDialog = (tab: ImportTab, onboarding = false) => {
+    setImportInitialTab(tab);
+    setIsOnboardingImport(onboarding);
+    setImportOpen(true);
+  };
 
   React.useEffect(() => {
     if (!detail) return;
@@ -191,10 +216,6 @@ export function WatchlistPage({
 
   const runSyncCodes = async (codes: string[] | null, forceRefresh: boolean) => {
     if (!activeWatchlistId) return;
-    if (!hasJcourseKey) {
-      setBanner({ tone: "warn", text: "请先前往「偏好设置」连接选课社区密钥，才能拉取评分。" });
-      return;
-    }
     setBusySync(true);
     setBanner(null);
     try {
@@ -448,43 +469,87 @@ export function WatchlistPage({
 
       {/* Stable Connection Banner (identical geometry in both views) */}
       {!hasJcourseKey && detail && detail.totalCodes > 0 && (
-        <Card className="flex items-center justify-between gap-3 border-accent/25 bg-accent-soft/35 px-4 py-3">
+        <Card className="flex items-center justify-between gap-3 border-accent/25 bg-accent-soft/35 px-4 py-2.5">
           <span className="text-xs text-foreground">
-            连接选课社区密钥后，即可为课表中的每一位老师自动匹配评分与学生评价。
+            已自动展示公开课程评分摘要；如需本地缓存完整学生评价正文与学期趋势，可在设置中填入个人密钥。
           </span>
-          <Button variant="primary" size="sm" onClick={onOpenSettings}>
-            前往连接
+          <Button variant="ghost" size="sm" onClick={onOpenSettings}>
+            去设置（可选）
           </Button>
         </Card>
       )}
 
       {/* Welcome Empty State */}
       {detail && detail.totalCodes === 0 && (
-        <Card className="mx-auto mt-8 max-w-xl p-8 text-center view-enter">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
-            <GraduationCap className="h-6 w-6" />
+        <Card className="mx-auto mt-6 max-w-2xl p-8 view-enter">
+          <div className="text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+              <GraduationCap className="h-6 w-6" />
+            </div>
+            <h2 className="mt-4 text-base font-semibold text-foreground">
+              欢迎使用源课，先导入你的本学期课表
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted">
+              已内置全校 15,502 门课公开评分，无需配置即可直接排课、对比老师评分和查看多时段方案。
+            </p>
           </div>
-          <h2 className="mt-4 text-base font-semibold text-foreground">
-            开始规划这学期的选课方案
-          </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            按专业快速载入本学期周课表，或从教务网读取你的课表。点开任意时间格子，就能对比当期开课老师评分、查看评价和生成 AI 选课建议。
-          </p>
 
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-            <Button variant="primary" onClick={() => setImportOpen(true)}>
-              <Upload className="h-3.5 w-3.5" />
-              载入本学期课表
-            </Button>
-            <Button variant="outline" onClick={onGoSearch}>
-              <Search className="h-3.5 w-3.5" />
-              浏览全校开课与搜索
-            </Button>
-            {!hasJcourseKey && (
-              <Button variant="ghost" onClick={onOpenSettings}>
-                先连接选课社区密钥 →
-              </Button>
-            )}
+          <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => openImportDialog("catalog", true)}
+              className="flex flex-col items-start gap-1 rounded-xl border border-accent/40 bg-accent-soft/50 p-4 text-left transition-all hover:border-accent hover:bg-accent-soft/80 cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-accent">
+                <GraduationCap className="h-4 w-4" />
+                按专业一键载入（推荐）
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-secondary">
+                选择你的学院与专业，3 秒生成整张推荐周课表并自动匹配评分
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openImportDialog("jw")}
+              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <Upload className="h-4 w-4 text-accent" />
+                从交大教务系统读取
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-muted">
+                在内置教务窗口中打开已选或推荐课表，一键读取全部课号
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openImportDialog("paste")}
+              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <List className="h-4 w-4 text-accent" />
+                粘贴课表文本 / 导入文件
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-muted">
+                直接粘贴整段课表文字，或导入教务导出的 .xlsx / .csv 文件
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={onGoSearch}
+              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                <Search className="h-4 w-4 text-accent" />
+                浏览全校开课与自由检索
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-muted">
+                按课号、课名、院系或教师搜索全校课程并逐门加入方案
+              </p>
+            </button>
           </div>
         </Card>
       )}
@@ -868,10 +933,15 @@ export function WatchlistPage({
         <>
           <ImportWatchlistDialog
             open={importOpen}
-            onClose={() => setImportOpen(false)}
+            onClose={() => {
+              setImportOpen(false);
+              setIsOnboardingImport(false);
+            }}
             watchlistId={activeWatchlistId}
             watchlistName={detail.name}
             initialTermId={detail.termId}
+            initialTab={importInitialTab}
+            isOnboarding={isOnboardingImport}
             hasJcourseKey={hasJcourseKey}
             onImported={async (addedCodes, autoSync) => {
               await refreshAll();

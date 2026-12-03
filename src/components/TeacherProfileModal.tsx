@@ -55,10 +55,6 @@ export function TeacherProfileModal({
       setError(null);
       return;
     }
-    if (!hasJcourseKey) {
-      setError("请先在「偏好设置」连接选课社区密钥，才能查看该老师的其他课程评分。");
-      return;
-    }
 
     let cancelled = false;
     setPayload(null);
