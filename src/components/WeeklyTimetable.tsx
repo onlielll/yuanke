@@ -165,6 +165,12 @@ export function WeeklyTimetable({
 }) {
   const [activeCode, setActiveCode] = React.useState<string | null>(null);
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
+  const [mobileShelfOpen, setMobileShelfOpen] = React.useState(false);
+  const [mobileViewMode, setMobileViewMode] = React.useState<"day" | "week">("day");
+  const [selectedDay, setSelectedDay] = React.useState<number>(() => {
+    const d = new Date().getDay();
+    return d >= 1 && d <= 5 ? d : 1;
+  });
 
   const activeEntry = React.useMemo(
     () => schedule.entries.find((e) => e.code === activeCode) ?? null,
@@ -363,21 +369,36 @@ export function WeeklyTimetable({
 
   return (
     <div className="space-y-4">
-      {/* Flexible / Multi-slot courses shelf */}
+      {/* Flexible / Multi-slot courses shelf (collapsed by default on mobile, expanded on desktop) */}
       {flexibleEntries.length > 0 && (
-        <Card className="p-3.5">
-          <div className="mb-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock className="h-3.5 w-3.5 text-accent" />
-              <span className="text-xs font-semibold text-foreground">
-                多时段可选 / 自由排课（{flexibleEntries.length} 门）
+        <Card className="p-3 md:p-3.5">
+          <button
+            type="button"
+            onClick={() => setMobileShelfOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 text-left md:cursor-default"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="text-xs font-semibold text-foreground whitespace-nowrap">
+                多时段课程（{flexibleEntries.length} 门）
               </span>
-              <span className="text-[11.5px] text-muted">
-                已自动暂排无冲突高分时段至下方课表（琥珀虚线），点击任意课程可切换时段与老师
-              </span>
+              <span className="truncate text-[11.5px] text-muted">点选换时段</span>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
+            <span className="md:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
+              {mobileShelfOpen ? "收起" : "展开"}
+              {mobileShelfOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+            </span>
+          </button>
+          <div
+            className={cn(
+              "mt-2.5 flex-wrap gap-2",
+              mobileShelfOpen ? "flex" : "hidden md:flex"
+            )}
+          >
             {flexibleEntries.map((entry) => {
               const selected = activeCode === entry.code;
               return (
@@ -417,33 +438,56 @@ export function WeeklyTimetable({
         </Card>
       )}
 
-      {/* Main Split: Weekly Grid + Inspector */}
+      {/* Main Split: Weekly Grid / Mobile Day View + Inspector */}
       <div
         className={cn(
           "grid gap-4 items-start",
           activeEntry ? "grid-cols-1 xl:grid-cols-[1fr_340px]" : "grid-cols-1"
         )}
       >
-        {/* Weekly Grid */}
+        {/* Timetable Card */}
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 md:px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
               <Calendar className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="font-semibold text-foreground whitespace-nowrap">
-                {schedule.termId ? `${schedule.termId.replace("_", " 第")}学期周课表` : "周课表"}
+                {schedule.termId ? `${schedule.termId.replace("_", " 第")}学期` : "周课表"}
               </span>
               {schedule.groupName && <Badge tone="accent">{schedule.groupName}</Badge>}
-              {schedule.termUpdatedAt && (
-                <span className="text-[11.5px] text-muted whitespace-nowrap">
-                  目录更新于 {schedule.termUpdatedAt.slice(0, 10)}
-                </span>
-              )}
             </div>
-            <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-muted whitespace-nowrap">
+
+            {/* Mobile Day / Week Switcher */}
+            <div className="flex md:hidden items-center rounded-lg border border-border bg-surface-subtle p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setMobileViewMode("day")}
+                className={cn(
+                  "rounded-md px-2.5 py-0.5 font-medium transition-colors",
+                  mobileViewMode === "day"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "text-muted"
+                )}
+              >
+                按天
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileViewMode("week")}
+                className={cn(
+                  "rounded-md px-2.5 py-0.5 font-medium transition-colors",
+                  mobileViewMode === "week"
+                    ? "bg-surface text-foreground shadow-xs"
+                    : "text-muted"
+                )}
+              >
+                整周
+              </button>
+            </div>
+
+            <div className="hidden md:flex shrink-0 items-center gap-3 text-[11.5px] text-muted whitespace-nowrap">
               {onBrowseSlot && (
                 <span className="hidden lg:inline text-muted/85">点空白格按时段找课</span>
               )}
-              <span className="md:hidden text-muted/85">左右滑动看整周</span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-accent/85" />
                 已选定
@@ -459,8 +503,133 @@ export function WeeklyTimetable({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <div style={{ minWidth: `${Math.max(720, visibleDays * 130)}px` }}>
+          {/* Mobile Apple-Calendar Style Day View */}
+          {mobileViewMode === "day" && (
+            <div className="md:hidden p-3 space-y-3">
+              {/* Day selector pills */}
+              <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${visibleDays}, minmax(0, 1fr))` }}>
+                {Array.from({ length: visibleDays }, (_, idx) => {
+                  const dayNum = idx + 1;
+                  const count = gridBlocks.filter((b) => b.day === dayNum).length;
+                  const active = selectedDay === dayNum;
+                  return (
+                    <button
+                      key={dayNum}
+                      type="button"
+                      onClick={() => setSelectedDay(dayNum)}
+                      className={cn(
+                        "flex flex-col items-center justify-center rounded-xl border py-2 text-xs transition-all",
+                        active
+                          ? "border-accent bg-accent text-white font-semibold shadow-xs"
+                          : "border-border bg-surface-subtle/60 text-foreground"
+                      )}
+                    >
+                      <span>{DAYS[idx]}</span>
+                      <span
+                        className={cn(
+                          "mt-0.5 text-[10px]",
+                          active ? "text-white/80" : "text-muted"
+                        )}
+                      >
+                        {count > 0 ? `${count} 门` : "空"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Day courses list */}
+              {(() => {
+                const dayList = gridBlocks
+                  .filter((b) => b.day === selectedDay)
+                  .sort((a, b) => a.startPeriod - b.startPeriod || a.endPeriod - b.endPeriod);
+                if (dayList.length === 0) {
+                  return (
+                    <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted">
+                      {DAYS[selectedDay - 1]}暂无排课
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    {dayList.map((block) => {
+                      const parity = parityBadge(block.weeksText);
+                      const startTime = PERIOD_TIMES[Math.max(0, block.startPeriod - 1)] || "";
+                      return (
+                        <button
+                          key={block.key}
+                          type="button"
+                          onClick={() => setActiveCode(block.code)}
+                          className={cn(
+                            "flex w-full items-stretch gap-3 rounded-xl border p-3 text-left transition-all",
+                            block.hasConflict
+                              ? "border-bad bg-bad-soft/60 text-bad"
+                              : block.slotMode === "picked"
+                                ? "border-accent/35 bg-accent-soft/45 text-foreground"
+                                : block.slotMode === "multi_preview"
+                                  ? "border-dashed border-warn/70 bg-warn-soft/45 text-foreground"
+                                  : "border-dashed border-accent/50 bg-surface text-foreground"
+                          )}
+                        >
+                          <div className="flex w-13 shrink-0 flex-col items-center justify-center rounded-lg bg-surface/85 px-1.5 py-1 text-center">
+                            <span className="font-mono text-xs font-semibold text-foreground">
+                              {block.startPeriod}-{block.endPeriod}节
+                            </span>
+                            <span className="font-mono text-[10px] text-muted">{startTime}</span>
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[13px] font-semibold leading-snug text-foreground">
+                                  {block.courseName}
+                                </span>
+                                {parity && <Badge tone="accent">{parity}周</Badge>}
+                              </div>
+                              {block.bestScore !== null && block.totalReviews > 0 && (
+                                <RatingBadge
+                                  score={block.bestScore}
+                                  count={block.totalReviews}
+                                  size="sm"
+                                />
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-secondary">
+                              <span>
+                                {block.pickedTeacher || `${block.teacherCount} 位老师可选`}
+                              </span>
+                              {block.location && (
+                                <span className="inline-flex items-center gap-0.5 text-muted">
+                                  <MapPin className="h-3 w-3" />
+                                  {block.location}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              {block.slotMode === "picked" ? (
+                                <Badge tone="accent">已选定</Badge>
+                              ) : block.slotMode === "multi_preview" ? (
+                                <Badge tone="warn">多时段 · 点此换班</Badge>
+                              ) : (
+                                <Badge tone="neutral">固定时段</Badge>
+                              )}
+                              {block.weeksText && (
+                                <span className="truncate text-[10.5px] text-muted">
+                                  {block.weeksText}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          <div className={cn("overflow-x-auto", mobileViewMode === "day" && "hidden md:block")}>
+            <div style={{ minWidth: `${Math.max(760, visibleDays * 145)}px` }}>
               {/* Day headers */}
               <div
                 className="grid border-b border-border bg-surface-subtle/50 text-xs font-semibold text-secondary"
@@ -591,7 +760,7 @@ export function WeeklyTimetable({
                                     {parity}
                                   </span>
                                 )}
-                                {block.slotMode === "multi_preview" && !block.hasConflict && (
+                                {block.slotMode === "multi_preview" && !block.hasConflict && block.colCount < 2 && (
                                   <span className="mt-0.5 shrink-0 rounded bg-warn/18 px-1 text-[9.5px] font-semibold leading-tight text-warn">
                                     多时段
                                   </span>
@@ -651,25 +820,34 @@ export function WeeklyTimetable({
           </div>
         </Card>
 
-        {/* Right-Side Teacher Inspector for Selected Course */}
+        {/* Teacher Inspector: Bottom Sheet on < xl, Side Panel on xl+ */}
         {activeEntry && (
-          <CourseSlotInspector
-            entry={activeEntry}
-            groupName={schedule.groupName}
-            busyJxb={busyJxb}
-            onClose={() => setActiveCode(null)}
-            onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
-            onToggleStar={onToggleStar}
-            onOpenCourse={onOpenCourse}
-            onOpenTeacher={onOpenTeacher}
-            onBrowseSlot={onBrowseSlot}
-            onCompareCourses={onCompareCourses}
-            onRemoveCode={async () => {
-              const code = activeEntry.code;
-              setActiveCode(null);
-              await onRemoveCode(code);
+          <div
+            className="fixed inset-0 z-40 flex items-end bg-black/35 backdrop-blur-[2px] xl:static xl:inset-auto xl:z-auto xl:block xl:bg-transparent xl:backdrop-blur-none"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setActiveCode(null);
             }}
-          />
+          >
+            <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background shadow-2xl xl:max-h-none xl:overflow-visible xl:rounded-none xl:bg-transparent xl:shadow-none">
+              <CourseSlotInspector
+                entry={activeEntry}
+                groupName={schedule.groupName}
+                busyJxb={busyJxb}
+                onClose={() => setActiveCode(null)}
+                onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
+                onToggleStar={onToggleStar}
+                onOpenCourse={onOpenCourse}
+                onOpenTeacher={onOpenTeacher}
+                onBrowseSlot={onBrowseSlot}
+                onCompareCourses={onCompareCourses}
+                onRemoveCode={async () => {
+                  const code = activeEntry.code;
+                  setActiveCode(null);
+                  await onRemoveCode(code);
+                }}
+              />
+            </div>
+          </div>
         )}
       </div>
     </div>

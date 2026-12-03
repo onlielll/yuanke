@@ -37,10 +37,10 @@ const NATURE_FILTERS = [
 
 export function SearchPage({
   activeWatchlistId,
-  hasJcourseKey,
+  hasJcourseKey: _hasJcourseKey,
   onOpenCourse,
   onCompareCourses,
-  onOpenSettings,
+  onOpenSettings: _onOpenSettings,
 }: {
   activeWatchlistId: string | null;
   hasJcourseKey: boolean;
@@ -214,15 +214,6 @@ export function SearchPage({
 
   return (
     <div className="space-y-4 pb-10">
-      {!hasJcourseKey && mode !== "catalog" && (
-        <Card className="flex items-center justify-between gap-3 border-accent/25 bg-accent-soft/35 px-4 py-2.5 text-xs text-foreground">
-          <span>当前使用公开评分快照检索；如需查看完整学生评价正文与学期趋势，可在设置中填入个人密钥。</span>
-          <Button variant="ghost" size="sm" onClick={onOpenSettings}>
-            去设置
-          </Button>
-        </Card>
-      )}
-
       {/* Search Controls */}
       <Card className="p-4">
         <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2.5">

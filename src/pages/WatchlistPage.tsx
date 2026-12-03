@@ -42,7 +42,7 @@ export function WatchlistPage({
   onOpenCourse,
   onOpenTeacher,
   onCompareCourses,
-  onOpenSettings,
+  onOpenSettings: _onOpenSettings,
   onGoSearch,
 }: {
   activeWatchlistId: string | null;
@@ -336,9 +336,9 @@ export function WatchlistPage({
 
   return (
     <div className="space-y-4 pb-20">
-      {/* Stable Single-Row Toolbar (zero wrapping, zero shifting across view switches) */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* Responsive Toolbar (stacked + horizontal scroll on mobile, single row on desktop) */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
           {detail && detail.totalCodes > 0 ? (
             <SegmentedControl
               value={viewMode}
@@ -353,15 +353,29 @@ export function WatchlistPage({
               {detail ? `${detail.name}` : "加载中…"}
             </span>
           )}
+          <Button
+            variant="primary"
+            size="sm"
+            className="lg:hidden shrink-0"
+            onClick={() => openImportDialog("catalog")}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            导入课表
+          </Button>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <Button variant="primary" onClick={() => setImportOpen(true)}>
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 lg:overflow-visible lg:pb-0 lg:shrink-0">
+          <Button
+            variant="primary"
+            className="hidden lg:inline-flex shrink-0"
+            onClick={() => openImportDialog("catalog")}
+          >
             <Upload className="h-3.5 w-3.5" />
             导入课表
           </Button>
           <Button
             variant="outline"
+            className="shrink-0"
             onClick={() => {
               setToolsTab("smart_pick");
               setToolsCategory("人文学科");
@@ -374,6 +388,7 @@ export function WatchlistPage({
           </Button>
           <Button
             variant="outline"
+            className="shrink-0"
             onClick={() => {
               setToolsTab("smart_pick");
               setToolsCategory("__PE__");
@@ -385,6 +400,7 @@ export function WatchlistPage({
           </Button>
           <Button
             variant="outline"
+            className="shrink-0"
             disabled={isSyncRunning || !detail || detail.totalCodes === 0}
             onClick={() => runSyncCodes(null, false)}
           >
@@ -393,6 +409,7 @@ export function WatchlistPage({
           </Button>
           <Button
             variant="outline"
+            className="shrink-0"
             disabled={allCourseIds.length === 0}
             onClick={() => {
               setExportInitialTab("ai_pack");
@@ -404,6 +421,7 @@ export function WatchlistPage({
           </Button>
           <Button
             variant="secondary"
+            className="shrink-0"
             disabled={allCourseIds.length === 0}
             onClick={() => {
               setExportInitialTab("excel");
@@ -465,18 +483,6 @@ export function WatchlistPage({
             ✕
           </button>
         </div>
-      )}
-
-      {/* Stable Connection Banner (identical geometry in both views) */}
-      {!hasJcourseKey && detail && detail.totalCodes > 0 && (
-        <Card className="flex items-center justify-between gap-3 border-accent/25 bg-accent-soft/35 px-4 py-2.5">
-          <span className="text-xs text-foreground">
-            已自动展示公开课程评分摘要；如需本地缓存完整学生评价正文与学期趋势，可在设置中填入个人密钥。
-          </span>
-          <Button variant="ghost" size="sm" onClick={onOpenSettings}>
-            去设置（可选）
-          </Button>
-        </Card>
       )}
 
       {/* Welcome Empty State */}
