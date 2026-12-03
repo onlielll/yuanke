@@ -279,7 +279,7 @@ export function CourseDetailDrawer({
     >
       <div className="flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-border bg-surface px-6 py-4">
+        <div className="flex items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
           <div className="min-w-0">
             {data ? (
               <>
@@ -293,7 +293,7 @@ export function CourseDetailDrawer({
                     <span className="text-xs text-muted">最近开课 {data.course.lastSemester}</span>
                   )}
                 </div>
-                <h2 className="mt-1.5 truncate text-[17px] font-semibold tracking-tight text-foreground">
+                <h2 className="mt-1.5 line-clamp-2 md:truncate text-[16px] md:text-[17px] font-semibold tracking-tight text-foreground">
                   {data.course.name}
                   {onOpenTeacher && data.course.mainTeacher?.name ? (
                     <button
@@ -362,7 +362,7 @@ export function CourseDetailDrawer({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+        <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5 space-y-5">
           {isLoading && (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />

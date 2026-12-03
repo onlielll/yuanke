@@ -222,9 +222,9 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
-      {/* Native-Style Rich macOS Sidebar (collapsible for wide timetable view) */}
+      {/* Native-Style Rich macOS Sidebar (collapsible on desktop, bottom tab bar on mobile) */}
       {!sidebarCollapsed && (
-      <aside className="flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
+      <aside className="hidden md:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
         {/* Top macOS traffic-light drag bar */}
         <div data-tauri-drag-region className="h-10 shrink-0" />
 
@@ -520,17 +520,17 @@ export default function App() {
 
       {/* Main Content Stage */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        {/* Draggable macOS Title Bar */}
+        {/* Draggable macOS Title Bar / Mobile Header */}
         <header
           data-tauri-drag-region
-          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/75 px-5 backdrop-blur-md"
+          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/75 px-3.5 md:px-5 backdrop-blur-md"
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
               title={sidebarCollapsed ? "展开左侧边栏" : "收起左侧边栏以扩大课表视野"}
-              className="rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer"
+              className="hidden md:inline-flex rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -538,18 +538,57 @@ export default function App() {
                 <PanelLeftClose className="h-4 w-4" />
               )}
             </button>
+            <div className="md:hidden shrink-0">
+              <YuanKeLogo size={24} />
+            </div>
             <h1
               data-tauri-drag-region
-              className="text-[15px] font-semibold tracking-tight text-foreground"
+              className="truncate text-[15px] font-semibold tracking-tight text-foreground"
             >
               {pageTitle}
             </h1>
           </div>
           <div data-tauri-drag-region className="flex-1 h-full" />
+          {/* Mobile quick actions */}
+          <div className="flex md:hidden shrink-0 items-center gap-1">
+            {(watchlistsQuery.data?.length ?? 0) > 1 && tab === "watchlist" && (
+              <select
+                aria-label="切换选课方案"
+                value={activeWatchlistId || ""}
+                onChange={(e) => setActiveWatchlistId(e.target.value)}
+                className="max-w-[110px] truncate rounded-lg border border-border bg-surface-subtle px-2 py-1 text-xs text-foreground"
+              >
+                {(watchlistsQuery.data ?? []).map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setInitialSyncToken("");
+                setSyncModalOpen(true);
+              }}
+              aria-label="跨设备同步"
+              className="rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <ArrowRightLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              aria-label={dark ? "切换浅色外观" : "切换深色外观"}
+              className="rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </header>
 
         {/* Scroll container with scrollbar-gutter: stable so content NEVER shifts horizontally */}
-        <div className="stable-scroll flex-1 overflow-y-auto px-6 py-5">
+        <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 md:px-6 md:py-5 md:pb-5">
           {tab === "watchlist" && (
             <WatchlistPage
               activeWatchlistId={activeWatchlistId}
@@ -582,6 +621,48 @@ export default function App() {
 
           {tab === "settings" && <SettingsPage />}
         </div>
+
+        {/* Mobile Bottom Tab Bar */}
+        <nav
+          aria-label="主导航"
+          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface/92 px-2 py-1.5 backdrop-blur-md pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+        >
+          {[
+            { id: "watchlist" as const, label: "课表", icon: BookMarked, badge: null },
+            { id: "search" as const, label: "检索", icon: Search, badge: null },
+            {
+              id: "starred" as const,
+              label: "星标",
+              icon: Star,
+              badge: starredCount > 0 ? starredCount : null,
+            },
+            { id: "settings" as const, label: "设置", icon: Settings, badge: null },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  "relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-medium transition-colors",
+                  active ? "text-accent" : "text-muted"
+                )}
+              >
+                <span className="relative">
+                  <Icon className="h-4.5 w-4.5" />
+                  {item.badge !== null && (
+                    <span className="absolute -right-2.5 -top-1 rounded-full bg-accent px-1 text-[9px] font-mono leading-tight text-white">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </main>
 
       {/* Global Overlays */}

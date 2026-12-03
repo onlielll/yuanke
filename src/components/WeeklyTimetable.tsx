@@ -443,6 +443,7 @@ export function WeeklyTimetable({
               {onBrowseSlot && (
                 <span className="hidden lg:inline text-muted/85">点空白格按时段找课</span>
               )}
+              <span className="md:hidden text-muted/85">左右滑动看整周</span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-accent/85" />
                 已选定
