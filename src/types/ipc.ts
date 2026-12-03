@@ -135,7 +135,7 @@ export interface WatchlistSummary {
   name: string;
   codeCount: number;
   courseCount: number;
-  termId: string;
+  termId: string | null;
   groupName: string;
   createdAt: string;
   updatedAt: string;
@@ -158,7 +158,7 @@ export interface WatchlistCodeGroup {
 export interface WatchlistDetail {
   id: string;
   name: string;
-  termId: string;
+  termId: string | null;
   groupName: string;
   groups: WatchlistCodeGroup[];
   totalCodes: number;
@@ -252,6 +252,7 @@ export interface TimeSlot {
 }
 
 export interface CatalogSemester {
+  installedUpdatedAt: string;
   termId: string;
   year: string;
   semester: string;
@@ -263,6 +264,7 @@ export interface CatalogSemester {
 }
 
 export interface CatalogSyncResult {
+  fetchedAt: string | null;
   termId: string;
   lessonCount: number;
   courseCodeCount: number;

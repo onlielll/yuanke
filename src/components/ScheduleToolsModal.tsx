@@ -27,6 +27,7 @@ import {
   encodeBuddySchedule,
   generateAutoSchedules,
   type GeneratedSchedulePlan,
+  type AutoScheduleResult,
   isPeCourse,
   lessonConflictsWithSlots,
 } from "@/lib/scheduleEngine";
@@ -177,7 +178,7 @@ export function ScheduleToolsModal({
     preferHighScore: true,
     avoidLongStreak: true,
   });
-  const [plans, setPlans] = React.useState<GeneratedSchedulePlan[] | null>(null);
+  const [result, setResult] = React.useState<AutoScheduleResult | null>(null);
   const [applyingPlanId, setApplyingPlanId] = React.useState<string | null>(null);
 
   // Tab 3: Buddy Schedule
@@ -219,13 +220,13 @@ export function ScheduleToolsModal({
   }, [open, initialTab, initialCategory, initialSlotFilter, initialBuddyToken]);
 
   React.useEffect(() => {
+    setResult(null);
     if (!open || !schedule) return;
     const initial = new Set(
       schedule.entries.filter((e) => e.offeredClasses.length > 0).map((e) => e.code)
     );
     setSelectedCodes(initial);
-    setPlans(null);
-  }, [open, schedule?.watchlistId, schedule?.entries.length]);
+  }, [open, watchlistId, schedule?.watchlistId, schedule?.termId, schedule?.entries]);
 
   // Load ALL semester lessons for Tab 1 & Tab 3 (paginated until total, race-safe across term switches)
   React.useEffect(() => {
@@ -503,7 +504,7 @@ export function ScheduleToolsModal({
     if (!schedule) return;
     setError(null);
     const res = generateAutoSchedules(schedule.entries, selectedCodes, prefs, 5);
-    setPlans(res);
+    setResult(res);
   };
 
   const handleApplyPlan = async (plan: GeneratedSchedulePlan) => {
@@ -511,9 +512,9 @@ export function ScheduleToolsModal({
     setApplyingPlanId(plan.id);
     setError(null);
     try {
-      for (const p of plan.picks) {
-        await api.setWatchlistPick(watchlistId, p.code, schedule.termId, p.offered.lesson.jxbId);
-      }
+      const picks = Object.fromEntries(plan.picks.map(p => [p.code, p.offered.lesson.jxbId]));
+      const expected = Object.fromEntries(schedule.entries.map(e => [e.code, e.pickedJxbId]));
+      await api.applySchedulePicks(watchlistId, schedule.termId, picks, expected, plan.hasUnknownTime);
       await onApplied();
       onClose();
     } catch (e) {
@@ -804,7 +805,7 @@ export function ScheduleToolsModal({
                           type="button"
                           disabled={disabled}
                           onClick={() => {
-                            setPlans(null);
+                            setResult(null);
                             setSelectedCodes((prev) => {
                               const next = new Set(prev);
                               if (next.has(e.code)) next.delete(e.code);
@@ -842,7 +843,7 @@ export function ScheduleToolsModal({
                             type="checkbox"
                             checked={prefs[opt.key]}
                             onChange={(e) => {
-                              setPlans(null);
+                              setResult(null);
                               setPrefs((prev) => ({ ...prev, [opt.key]: e.target.checked }));
                             }}
                             className="rounded border-border accent-accent"
@@ -858,28 +859,31 @@ export function ScheduleToolsModal({
                       onClick={handleGeneratePlans}
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      生成无冲突方案
+                      生成排课方案
                     </Button>
                   </div>
                 </Card>
 
-                {plans !== null && plans.length === 0 && (
+                {result && result.status !== "found" && (
                   <div className="rounded-xl border border-warn/30 bg-warn-soft/40 p-4 text-xs text-warn">
-                    所选课程之间存在硬性时间冲突，无法同时排入同一套课表。可以取消勾选其中一两门冲突课再试。
+                    {result.status === "limited" ? "班次组合较多，这次还没找出合适的排法。可以先选定几门课的班次，再排其余课程。"
+                      : result.status === "unavailable" ? "请勾选本学期有开班的课程。"
+                      : "这些课程和想保留的班次无法全部错开。可以把已选班次也勾上重新排，或移除一门撞课的课程。"}
                   </div>
                 )}
 
-                {plans && plans.length > 0 && (
+                {result?.status === "found" && (
                   <div className="max-h-[340px] overflow-y-auto space-y-2.5 pr-1">
-                    {plans.map((plan, idx) => (
+                    {result.plans.map((plan, idx) => (
                       <Card key={plan.id} className="p-3.5 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge tone="accent">推荐方案 #{idx + 1}</Badge>
+                            {plan.hasUnknownTime && <Badge tone="warn">有班次时间待定，仍可能撞课</Badge>}
                             <Badge tone={plan.early8Count === 0 ? "ok" : "warn"}>
                               早八 {plan.early8Count} 次
                             </Badge>
-                            <Badge tone="neutral">空闲半天 {plan.freeHalfDays} 个</Badge>
+                            {!plan.hasUnknownTime && <Badge tone="neutral">空闲半天 {plan.freeHalfDays} 个</Badge>}
                             {plan.avgScore !== null && (
                               <Badge tone="ok">均分 {plan.avgScore.toFixed(2)}</Badge>
                             )}

@@ -241,7 +241,11 @@ export function WeeklyTimetable({
 
     for (const entry of schedule.entries) {
       const picked = entry.offeredClasses.find((c) => c.picked);
-      if (picked && picked.lesson.timeSlots.length > 0) {
+      if (picked) {
+        if (!picked.lesson.timeSlots.length) {
+          flexible.push(entry);
+          continue;
+        }
         occupiedSlots.push(...picked.lesson.timeSlots);
         pushMergedBlocks(
           {
@@ -284,6 +288,8 @@ export function WeeklyTimetable({
             candidateClasses.length === 1
               ? rep.lesson.mainTeacher || rep.lesson.teachers || null
               : null;
+          const hasConflict = rep.conflictsWith.length > 0 ||
+            rep.lesson.timeSlots.some(s => occupiedSlots.some(o => slotsOverlap(s, o)));
           occupiedSlots.push(...rep.lesson.timeSlots);
           pushMergedBlocks(
             {
@@ -295,7 +301,7 @@ export function WeeklyTimetable({
               totalReviews: entry.totalReviews,
               isPicked: false,
               slotMode: "fixed",
-              hasConflict: false,
+              hasConflict,
               entry,
             },
             rep.lesson.timeSlots,
@@ -333,6 +339,7 @@ export function WeeklyTimetable({
       });
       const preview = sorted[0];
       if (!preview) continue;
+      const hasConflict = hasOccupiedConflict(preview);
       occupiedSlots.push(...preview.lesson.timeSlots);
       const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
       pushMergedBlocks(
@@ -348,7 +355,7 @@ export function WeeklyTimetable({
           isPicked: false,
           slotMode: "multi_preview",
           patternCount: item.patternCount,
-          hasConflict: false,
+          hasConflict,
           entry: item.entry,
         },
         preview.lesson.timeSlots,
@@ -393,7 +400,7 @@ export function WeeklyTimetable({
             <div className="flex items-center gap-2 min-w-0">
               <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="text-xs font-semibold text-foreground whitespace-nowrap">
-                多时段课程（{flexibleEntries.length} 门）
+                待定或可换时段的课程（{flexibleEntries.length} 门）
               </span>
               <span className="truncate text-[11.5px] text-muted">点选换时段</span>
             </div>
@@ -436,7 +443,7 @@ export function WeeklyTimetable({
                   ) : null}
                   {entry.offeredClasses.length > 0 && (
                     <span className="text-[11px] text-muted">
-                      {entry.offeredClasses.length} 班
+                      {entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length) ? "已选班次时间待定" : `${entry.offeredClasses.length} 班`}
                     </span>
                   )}
                   {entry.bestOfferedScore !== null && entry.totalReviews > 0 && (
@@ -979,8 +986,8 @@ function CourseSlotInspector({
   }, [entry.offeredClasses, groupName, onlyNonConflicting]);
 
   const firstSlot = React.useMemo(() => {
-    const picked = entry.offeredClasses.find((c) => c.picked && c.lesson.timeSlots.length > 0);
-    if (picked) return picked.lesson.timeSlots[0];
+    const picked = entry.offeredClasses.find((c) => c.picked);
+    if (picked) return picked.lesson.timeSlots[0] ?? null;
     const first = majorOffered.find((c) => c.lesson.timeSlots.length > 0);
     return first?.lesson.timeSlots[0] ?? null;
   }, [entry.offeredClasses, majorOffered]);

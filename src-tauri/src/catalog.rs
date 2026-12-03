@@ -17,8 +17,11 @@ const MAX_PERIOD: u8 = 14;
 static TERM_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[0-9]{4}-[0-9]{4}_[123]\z").expect("valid term ID pattern"));
 static SCHEDULE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:星期|礼拜|周)(?<day>[一二三四五六日天1-7])第?(?<start>[0-9]{1,2})(?:[-~至到]第?(?<end>[0-9]{1,2}))?节")
+    Regex::new(r"(?:星期|礼拜|周)(?<day>[一二三四五六日天1-7])(?<periods>[第0-9至到~节,、-]+节)(?:\{(?<brace>[^}]*)\}|\((?<paren>(?:[^()]|\([单双]周?\))*)\))?")
         .expect("valid schedule pattern")
+});
+static PERIOD_RANGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A第?([0-9]{1,2})(?:[-~至到]第?([0-9]{1,2}))?节?\z").expect("valid period range")
 });
 static WEEK_RANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A第?(?<start>[0-9]{1,2})周?(?:[-~至到]第?(?<end>[0-9]{1,2})周?)?(?:\((?<paren_parity>[单双])周?\)|(?<bare_parity>[单双]))?周?\z")
@@ -154,22 +157,37 @@ impl LessonApi {
         let jxbmc = self.jxbmc.unwrap_or_default();
         let main_teacher = self.zjs.unwrap_or_default();
         let schedule_text = self.sksj.unwrap_or_default();
+        let jxdd = self.jxdd.unwrap_or_default();
+        let cdmc = self.cdmc.unwrap_or_default();
+        let location = if jxdd.trim().is_empty() {
+            cdmc.trim()
+        } else {
+            jxdd.trim()
+        };
+        let teachers = self.jszc.unwrap_or_default();
         let jxb_id = self
             .jxb_id
             .as_deref()
-            .into_iter()
-            .chain([jxbmc.as_str()])
             .map(str::trim)
-            .find(|id| !id.is_empty())
-            .map_or_else(
-                || {
-                    let key = serde_json::json!([code, main_teacher, schedule_text]);
-                    hex::encode(Sha256::digest(key.to_string()))
-                },
-                str::to_owned,
-            );
-        let jxdd = self.jxdd.unwrap_or_default();
-        let cdmc = self.cdmc.unwrap_or_default();
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                format!(
+                    "class:{}",
+                    serde_json::json!([
+                        term_id,
+                        code,
+                        jxbmc.trim(),
+                        main_teacher.trim(),
+                        teachers.trim(),
+                        schedule_text.trim(),
+                        self.xqj,
+                        self.jc,
+                        self.zcd,
+                        location
+                    ])
+                )
+            });
         let time_slots =
             parse_schedule_slots(&schedule_text, &jxdd, &cdmc, self.xqj, self.jc, self.zcd);
         let credit = self
@@ -185,10 +203,10 @@ impl LessonApi {
             credit,
             department: self.kkxy.unwrap_or_default(),
             main_teacher: repair_teacher_name(main_teacher),
-            teachers: repair_teacher_name(self.jszc.unwrap_or_default()),
+            teachers: repair_teacher_name(teachers),
             schedule_text,
             time_slots,
-            location: if jxdd.trim().is_empty() { cdmc } else { jxdd },
+            location: location.into(),
             campus: self.xqmc.unwrap_or_default(),
             jxbzc: self.jxbzc.unwrap_or_default(),
             course_nature: self.kcxzmc.unwrap_or_default(),
@@ -197,6 +215,15 @@ impl LessonApi {
             capacity: self.jxbrs.unwrap_or_default(),
         })
     }
+}
+
+// Recognize picks saved with the previous desktop fallback when the term is reinstalled.
+pub fn legacy_class_id(lesson: &CatalogLesson) -> String {
+    if !lesson.jxbmc.trim().is_empty() {
+        return lesson.jxbmc.trim().to_owned();
+    }
+    let key = serde_json::json!([lesson.code, lesson.main_teacher, lesson.schedule_text]);
+    hex::encode(Sha256::digest(key.to_string()))
 }
 
 fn normalize_schedule(text: &str) -> String {
@@ -208,6 +235,9 @@ fn normalize_schedule(text: &str) -> String {
             }
             '－' | '–' | '—' | '−' => '-',
             '～' | '〜' => '~',
+            '｛' => '{',
+            '｝' => '}',
+            '，' => ',',
             '（' => '(',
             '）' => ')',
             ch => ch,
@@ -240,13 +270,6 @@ fn parse_week_mask(weeks: &str) -> Option<u32> {
     Some(mask)
 }
 
-fn braced_weeks(segment: &str) -> &str {
-    segment
-        .split_once(['{', '｛'])
-        .and_then(|(_, tail)| tail.split_once(['}', '｝']))
-        .map_or("", |(weeks, _)| weeks)
-}
-
 pub fn parse_schedule_slots(
     sksj: &str,
     jxdd: &str,
@@ -256,8 +279,8 @@ pub fn parse_schedule_slots(
     zcd: Option<u32>,
 ) -> Vec<TimeSlot> {
     let fallback_weeks = zcd.unwrap_or(DEFAULT_WEEK_MASK);
-    let locations: Vec<_> = jxdd.split([';', '；']).map(str::trim).collect();
-    let rooms: Vec<_> = cdmc.split([';', '；']).map(str::trim).collect();
+    let locations: Vec<_> = jxdd.split([';', '；', '\n']).map(str::trim).collect();
+    let rooms: Vec<_> = cdmc.split([';', '；', '\n']).map(str::trim).collect();
     let location = |index: usize| {
         locations
             .get(index)
@@ -269,9 +292,14 @@ pub fn parse_schedule_slots(
             .to_owned()
     };
     let mut slots = Vec::new();
-    for (index, segment) in sksj.split([';', '；']).enumerate() {
+    let mut incomplete = false;
+    for (index, segment) in sksj.split([';', '；', '\n']).enumerate() {
         let normalized = normalize_schedule(segment);
+        if normalized.is_empty() {
+            continue;
+        }
         let Some(fields) = SCHEDULE.captures(&normalized) else {
+            incomplete = true;
             continue;
         };
         let day = match &fields["day"] {
@@ -283,46 +311,68 @@ pub fn parse_schedule_slots(
             "六" | "6" => 6,
             _ => 7,
         };
-        let start_period = fields["start"].parse::<u8>().expect("one or two digits");
-        let end_period = fields.name("end").map_or(start_period, |field| {
-            field.as_str().parse().expect("one or two digits")
-        });
-        if start_period == 0 || start_period > end_period || end_period > MAX_PERIOD {
-            continue;
+        let weeks_text = fields
+            .name("brace")
+            .or_else(|| fields.name("paren"))
+            .map_or("", |m| m.as_str());
+        let parsed_weeks = parse_week_mask(weeks_text);
+        incomplete |= fields[0] != normalized || (!weeks_text.is_empty() && parsed_weeks.is_none());
+        for part in fields["periods"].split([',', '、']) {
+            let Some(bounds) = PERIOD_RANGE.captures(part) else {
+                incomplete = true;
+                continue;
+            };
+            let start_period: u8 = bounds[1].parse().expect("one or two digits");
+            let end_period = bounds.get(2).map_or(start_period, |m| {
+                m.as_str().parse().expect("one or two digits")
+            });
+            if start_period == 0 || start_period > end_period || end_period > MAX_PERIOD {
+                incomplete = true;
+                continue;
+            }
+            slots.push(TimeSlot {
+                day,
+                start_period,
+                end_period,
+                weeks_text: weeks_text.into(),
+                week_mask: parsed_weeks.unwrap_or(fallback_weeks),
+                location: location(index),
+            });
         }
-        let weeks_text = braced_weeks(segment);
-        slots.push(TimeSlot {
-            day,
-            start_period,
-            end_period,
-            weeks_text: weeks_text.into(),
-            week_mask: parse_week_mask(weeks_text).unwrap_or(fallback_weeks),
-            location: location(index),
-        });
     }
-    if !slots.is_empty() {
+    if !incomplete && !slots.is_empty() {
         return slots;
     }
-
     if let Some(day) = xqj.filter(|day| (1..=7).contains(day)) {
-        let periods = jc.unwrap_or_default();
-        let mut start_period = None;
-        // The extra unset period closes an interval ending at MAX_PERIOD.
-        for period in 1..=MAX_PERIOD + 1 {
-            let is_set = period <= MAX_PERIOD && periods & (1 << (period - 1)) != 0;
-            if is_set {
-                start_period.get_or_insert(period);
-            } else if let Some(start_period) = start_period.take() {
-                slots.push(TimeSlot {
+        let mut extra: Vec<TimeSlot> = Vec::new();
+        for p in 1..=MAX_PERIOD {
+            if jc.unwrap_or_default() & (1 << (p - 1)) == 0 {
+                continue;
+            }
+            let missing = slots
+                .iter()
+                .filter(|s| s.day == day && (s.start_period..=s.end_period).contains(&p))
+                .fold(fallback_weeks, |mask, s| mask & !s.week_mask);
+            if missing == 0 {
+                continue;
+            }
+            if let Some(previous) = extra
+                .last_mut()
+                .filter(|s| s.end_period + 1 == p && s.week_mask == missing)
+            {
+                previous.end_period = p;
+            } else {
+                extra.push(TimeSlot {
                     day,
-                    start_period,
-                    end_period: period - 1,
+                    start_period: p,
+                    end_period: p,
                     weeks_text: String::new(),
-                    week_mask: fallback_weeks,
+                    week_mask: missing,
                     location: location(0),
                 });
             }
         }
+        slots.extend(extra);
     }
     slots
 }
@@ -433,6 +483,31 @@ mod tests {
     }
 
     #[test]
+    fn multiple_periods_share_week_parity_and_keep_the_other_segments() {
+        for (text, mask) in [
+            ("星期一第1-2,9-10节(1-16周(单))", 0x5555),
+            ("星期一第1-2节,9-10节{1-16周(双)}", 0xaaaa),
+        ] {
+            let text = format!("{text}；星期三第3-4节(1-16周)\n待公布");
+            let slots = parse_schedule_slots(&text, "", "", Some(5), Some(8), Some(3));
+            assert_eq!(
+                slots
+                    .iter()
+                    .map(|s| (s.day, s.start_period, s.end_period, s.week_mask))
+                    .collect::<Vec<_>>(),
+                [
+                    (1, 1, 2, mask),
+                    (1, 9, 10, mask),
+                    (3, 3, 4, 0xffff),
+                    (5, 4, 4, 3)
+                ]
+            );
+            let monday = parse_schedule_slots("星期一第10节(1周)", "", "", None, None, None);
+            assert_eq!(slots_conflict(&slots, &monday), mask == 0x5555);
+        }
+    }
+
+    #[test]
     fn detects_conflicts_only_when_day_period_and_week_all_intersect() {
         let slots = |text| parse_schedule_slots(text, "", "", None, None, None);
         let a = slots("星期一第1-2节{1-16周(单)};星期三第3节{2-16周(双)}");
@@ -459,7 +534,7 @@ mod tests {
             "jxbzc": "电院；机动", "xkrs": null, "jxbrs": 80
         }));
         assert_eq!(lesson.code, "MATH1205H");
-        assert_eq!(lesson.jxb_id, "(2026-2027-1)-MATH1205H-01");
+        assert!(lesson.jxb_id.contains("(2026-2027-1)-MATH1205H-01"));
         assert_eq!(lesson.credit, 3.5);
         assert!(lesson.main_teacher.is_empty());
         assert_eq!(lesson.capacity, 80);
@@ -469,8 +544,16 @@ mod tests {
         let raw = json!({"kch": "CS1501", "kcmc": "课程", "xf": 2.0, "zjs": "姓名"});
         let hashed = convert(raw.clone());
         assert_eq!(hashed.credit, 2.0);
-        assert_eq!(hashed.jxb_id.len(), 64);
-        assert_eq!(hashed.jxb_id, convert(raw).jxb_id);
+        assert_eq!(
+            hashed.jxb_id,
+            r#"class:["2026-2027_1","CS1501","","姓名","","",null,null,null,""]"#
+        );
+        assert_eq!(hashed.jxb_id, convert(raw.clone()).jxb_id);
+        for field in ["jxbmc", "sksj", "jszc"] {
+            let mut other = raw.clone();
+            other[field] = json!("另一班");
+            assert_ne!(hashed.jxb_id, convert(other).jxb_id);
+        }
         assert_ne!(
             hashed.jxb_id,
             convert(json!({"kch": "CS1501", "kcmc": "课程", "zjs": "另一个姓名"})).jxb_id

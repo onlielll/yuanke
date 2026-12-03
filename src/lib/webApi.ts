@@ -39,6 +39,7 @@ import type {
   WatchlistSchedulePayload,
   WatchlistSummary,
 } from "@/types/ipc";
+import { normalizeCatalogLesson, repairTeacherName } from "@/lib/catalogParser";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
 import { lessonConflictsWithSlots } from "@/lib/scheduleEngine";
 
@@ -61,7 +62,7 @@ const STORE_AI = "ai_summaries";
 interface StoredWatchlist {
   id: string;
   name: string;
-  termId: string;
+  termId: string | null;
   groupName: string;
   codes: Array<{ code: string; note: string; addedAt: string }>;
   createdAt: string;
@@ -71,11 +72,15 @@ interface StoredWatchlist {
 interface StoredCatalog {
   termId: string;
   lessons: CatalogLesson[];
-  updatedAt: string;
+  updatedAt?: string; // Fetch time in legacy records.
+  fetchedAt?: string;
+  installedUpdatedAt?: string;
+  rawRows?: Record<string, unknown>[];
+  legacyPickIds?: Record<string, string>;
   scheduleParsingVersion?: number;
 }
 
-const SCHEDULE_PARSING_VERSION = 1;
+const SCHEDULE_PARSING_VERSION = 2;
 
 interface StoredAiProvider {
   provider: AiProviderId;
@@ -337,171 +342,8 @@ function toAiConfigView(cfg: StoredAiConfig): AiConfigView {
 
 // ---------- Course+ & jCourse API Normalization ----------
 
-const DAY_CHAR: Record<string, number> = {
-  一: 1,
-  二: 2,
-  三: 3,
-  四: 4,
-  五: 5,
-  六: 6,
-  日: 7,
-  天: 7,
-  "1": 1,
-  "2": 2,
-  "3": 3,
-  "4": 4,
-  "5": 5,
-  "6": 6,
-  "7": 7,
-};
-
-function parseWeekMask(weeksText: string): number | null {
-  let mask = 0;
-  for (const range of weeksText.replace(/\s/g, "").split(/[,，、]/)) {
-    const match = range.match(/^第?(\d{1,2})周?(?:[-~至到]第?(\d{1,2})周?)?(?:\(([单双])周?\)|([单双]))?周?$/);
-    if (!match) return null;
-    const start = Number(match[1]);
-    const end = Number(match[2] ?? match[1]);
-    if (start < 1 || end < start || end > 32) return null;
-    const parity = match[3] ?? match[4];
-    for (let week = start; week <= end; week++) {
-      if (!parity || (week % 2 === 1) === (parity === "单")) mask |= 1 << (week - 1);
-    }
-  }
-  return mask >>> 0;
-}
-
-function parseScheduleText(text: string, fallbackLocation: string, fallbackWeeks = 0xffff): TimeSlot[] {
-  const slots: TimeSlot[] = [];
-  const normalized = text.normalize("NFKC").replace(/[–—−]/g, "-").replace(/〜/g, "~");
-  const regex =
-    /(?:星期|礼拜|周)\s*([一二三四五六日天1-7])\s*第?\s*(\d{1,2})(?:\s*[-~至到]\s*第?\s*(\d{1,2}))?\s*节(?:\s*(?:\{([^}]*)\}|\(((?:[^()]|\([单双]周?\))*)\)))?/g;
-  for (const match of normalized.matchAll(regex)) {
-    const day = DAY_CHAR[match[1]] ?? 0;
-    const startPeriod = Number(match[2]);
-    const endPeriod = Number(match[3] ?? match[2]);
-    if (startPeriod < 1 || endPeriod < startPeriod || endPeriod > 14) continue;
-    const weeksText = (match[4] ?? match[5] ?? "").trim();
-    slots.push({
-      day,
-      startPeriod,
-      endPeriod,
-      weeksText,
-      weekMask: parseWeekMask(weeksText) ?? fallbackWeeks,
-      location: fallbackLocation,
-    });
-  }
-  return slots;
-}
-
-function repairTeacherName(name: string): string {
-  // Course+ ships this spelling with replacement question marks.
-  return name.replace(/Miko[？?]aj[？?]Bojańczyk/g, "Mikołaj Bojańczyk");
-}
-
 function teacherToken(name: string): string {
   return name.normalize("NFC").trim().replace(/\s+/g, " ");
-}
-
-async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
-  const catalog = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  if (!catalog || catalog.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return catalog;
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_CATALOG, "readwrite");
-    const store = tx.objectStore(STORE_CATALOG);
-    // Read within the write transaction in case the term was refreshed or cleared.
-    const request = store.get(termId);
-    let current: StoredCatalog | null = null;
-    request.onsuccess = () => {
-      current = (request.result as StoredCatalog | undefined) ?? null;
-      if (!current || current.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return;
-      for (const lesson of current.lessons) {
-        lesson.mainTeacher = repairTeacherName(lesson.mainTeacher);
-        lesson.teachers = repairTeacherName(lesson.teachers);
-        const slots = parseScheduleText(lesson.scheduleText, lesson.location).map((slot) => {
-          const previous = lesson.timeSlots.find((oldSlot) =>
-            oldSlot.day === slot.day && oldSlot.startPeriod === slot.startPeriod && oldSlot.endPeriod === slot.endPeriod
-          );
-          if (previous && parseWeekMask(slot.weeksText) === null) {
-            return { ...slot, weekMask: previous.weekMask };
-          }
-          return slot;
-        });
-        if (slots.length > 0) lesson.timeSlots = slots;
-      }
-      current.scheduleParsingVersion = SCHEDULE_PARSING_VERSION;
-      store.put(current, termId);
-    };
-    tx.oncomplete = () => resolve(current);
-    tx.onabort = () => reject(tx.error);
-  });
-}
-
-function parseJcBitmaskRuns(jc: number): Array<[number, number]> {
-  const runs: Array<[number, number]> = [];
-  if (!jc || jc <= 0) return runs;
-  let start = 0;
-  for (let p = 1; p <= 14; p++) {
-    const on = (jc & (1 << (p - 1))) !== 0;
-    if (on && start === 0) {
-      start = p;
-    } else if (!on && start > 0) {
-      runs.push([start, p - 1]);
-      start = 0;
-    }
-  }
-  if (start > 0) runs.push([start, 14]);
-  return runs;
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function normalizeCatalogLesson(row: any, termId: string): CatalogLesson | null {
-  const code = String(row.kch || "").trim().toUpperCase();
-  if (!code) return null;
-  const location = String(row.cdmc || row.jxdd || "").trim();
-  const scheduleText = String(row.sksj || "").trim();
-  const rawWeekMask = row.zcd == null || String(row.zcd).trim() === "" ? NaN : Number(row.zcd);
-  const fallbackWeeks = Number.isInteger(rawWeekMask) && rawWeekMask >= 0 && rawWeekMask <= 0xffffffff
-    ? rawWeekMask : 0xffff;
-  let timeSlots = parseScheduleText(scheduleText, location, fallbackWeeks);
-  if (timeSlots.length === 0 && Number(row.xqj) >= 1 && Number(row.xqj) <= 7) {
-    const runs = parseJcBitmaskRuns(Number(row.jc || 0));
-    timeSlots = runs.map(([s, e]) => ({
-      day: Number(row.xqj),
-      startPeriod: s,
-      endPeriod: e,
-      weeksText: "",
-      weekMask: fallbackWeeks,
-      location,
-    }));
-  }
-  const jxbmc = String(row.jxbmc || "").trim();
-  const rawMainTeacher = String(row.zjs || "").trim();
-  const jxbId =
-    String(row.jxb_id || "").trim() ||
-    `${termId}_${code}_${jxbmc || rawMainTeacher || Math.random().toString(36).slice(2, 8)}`;
-
-  return {
-    termId,
-    jxbId,
-    jxbmc,
-    code,
-    name: String(row.kcmc || code).trim(),
-    credit: Number(row.xf || 0) || 0,
-    department: String(row.kkxy || "").trim(),
-    mainTeacher: repairTeacherName(rawMainTeacher),
-    teachers: repairTeacherName(String(row.jszc || rawMainTeacher).trim()),
-    scheduleText,
-    timeSlots,
-    location,
-    campus: String(row.xqmc || "").trim(),
-    jxbzc: String(row.jxbzc || "").trim(),
-    courseNature: String(row.kcxzmc || "").trim(),
-    note: String(row.xkbz || "").trim(),
-    enrolledCount: Number(row.xkrs || 0) || 0,
-    capacity: Number(row.jxbrs || 0) || 0,
-  };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -786,6 +628,105 @@ function catalogGroupNames(composition: string): string[] {
 
 // ---------- Web API Implementation ----------
 
+interface IndexTerm {
+  year: string;
+  semester: string;
+  updated_at?: string;
+  first_day?: string;
+}
+
+const INDEX_KEY = LS_PREFIX + "catalog_index";
+let retryIndexAfter = 0;
+let indexRequest: Promise<IndexTerm[]> | null = null;
+function catalogIndex(force: boolean): Promise<IndexTerm[]> {
+  if (indexRequest) {
+    return force ? indexRequest.catch(() => []).then(() => catalogIndex(true)) : indexRequest;
+  }
+  indexRequest = (async () => {
+    const stored = localStorage.getItem(INDEX_KEY);
+    const cached = stored ? JSON.parse(stored) as { checkedAt: number; rows: IndexTerm[] } : null;
+    if (!force && cached && (Date.now() < retryIndexAfter || Date.now() - cached.checkedAt < 15 * 60_000)) return cached.rows;
+    try {
+      const rows = await fetchJson<IndexTerm[]>(apiUrl("/api/catalog/index"));
+      localStorage.setItem(INDEX_KEY, JSON.stringify({ rows, checkedAt: Date.now() }));
+      return rows;
+    } catch (error) {
+      retryIndexAfter = Date.now() + 60_000;
+      if (!force && cached) return cached.rows;
+      throw error;
+    }
+  })().finally(() => { indexRequest = null; });
+  return indexRequest;
+}
+
+const pendingCatalogs = new Map<string, Promise<StoredCatalog>>();
+async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> {
+  const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
+  const current = existing?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION;
+  const index = await catalogIndex(force).catch(() => []);
+  const published = index.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
+  const changed = !!published && existing?.installedUpdatedAt !== published;
+  if (!force && current && !changed) return existing;
+  // Old normalized records omitted source IDs and masks, so only original rows can be reparsed.
+  const reusable = !force && !changed && existing?.rawRows;
+  let rows: Record<string, unknown>[];
+  try {
+    rows = reusable || await fetchJson<Record<string, unknown>[]>(apiUrl(`/api/catalog/term/${encodeURIComponent(termId)}`));
+  } catch (error) {
+    if (!force && current) return existing;
+    if (!force && existing?.rawRows) rows = existing.rawRows;
+    else throw error;
+  }
+  const reparsed = rows === existing?.rawRows;
+  const lessons = new Map<string, CatalogLesson>();
+  for (const row of rows) {
+    const lesson = normalizeCatalogLesson(row, termId);
+    if (lesson && !lessons.has(lesson.jxbId)) lessons.set(lesson.jxbId, lesson);
+  }
+  const legacyPickIds = existing?.legacyPickIds ?? {};
+  if (existing && !current) {
+    // Older browsers sometimes used a random ID. Identify the saved class by its
+    // original description and retain the alias with the refreshed catalog.
+    const identity = (l: CatalogLesson) => JSON.stringify([
+      l.code.replace(/\s/g, ""), l.jxbmc, l.mainTeacher, l.teachers, l.scheduleText,
+    ]);
+    const byIdentity = new Map<string, string | null>();
+    for (const lesson of lessons.values()) {
+      const key = identity(lesson);
+      byIdentity.set(key, byIdentity.has(key) ? null : lesson.jxbId);
+    }
+    for (const old of existing.lessons) {
+      if (lessons.has(old.jxbId)) continue;
+      const match = byIdentity.get(identity(old));
+      if (match) legacyPickIds[old.jxbId] = match;
+    }
+  }
+  const catalog = {
+    termId, lessons: Array.from(lessons.values()), rawRows: rows, legacyPickIds,
+    scheduleParsingVersion: SCHEDULE_PARSING_VERSION,
+    fetchedAt: reparsed ? existing?.fetchedAt ?? existing?.updatedAt : nowIso(),
+    installedUpdatedAt: reparsed ? existing?.installedUpdatedAt : published,
+  };
+  await idbPut(STORE_CATALOG, termId, catalog);
+  return catalog;
+}
+
+function syncCatalog(termId: string, force: boolean): Promise<StoredCatalog> {
+  const pending = pendingCatalogs.get(termId);
+  if (pending) {
+    return force ? pending.catch(() => null).then(() => syncCatalog(termId, true)) : pending;
+  }
+  const request = syncTerm(termId, force).finally(() => pendingCatalogs.delete(termId));
+  pendingCatalogs.set(termId, request);
+  return request;
+}
+
+async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
+  const cached = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
+  if (!cached || cached.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return cached;
+  return syncCatalog(termId, false);
+}
+
 export const webApi = {
   async getAppStatus(): Promise<AppStatus> {
     const health = await checkWorkerHealth();
@@ -903,6 +844,7 @@ export const webApi = {
       await idbClear(STORE_COURSES);
       await idbClear(STORE_CATALOG);
       localStorage.removeItem(LS_SYNCED_CODES);
+      localStorage.removeItem(INDEX_KEY);
     }
     return this.getCacheStats();
   },
@@ -931,7 +873,7 @@ export const webApi = {
     const item: StoredWatchlist = {
       id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: name.trim() || "新选课方案",
-      termId: list[0]?.termId ?? "",
+      termId: null,
       groupName: "",
       codes: [],
       createdAt: nowIso(),
@@ -1557,71 +1499,42 @@ export const webApi = {
 
   // ---------- Course+ Catalog ----------
 
-  async listCatalogSemesters(_forceRefresh = false): Promise<CatalogSemester[]> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rows = await fetchJson<any[]>(apiUrl("/api/catalog/index"));
-    const cachedTerms = new Set(
-      (await idbGetAll<{ termId: string }>(STORE_CATALOG)).map((t) => t.termId)
-    );
-    const semesters: CatalogSemester[] = rows
-      .map((r) => {
-        const termId = `${r.year}_${r.semester}`;
-        return {
-          termId,
-          year: String(r.year || ""),
-          semester: String(r.semester || ""),
-          updatedAt: String(r.updated_at || ""),
-          firstDay: String(r.first_day || ""),
-          fetchedAt: cachedTerms.has(termId) ? nowIso() : null,
-          lessonCount: 0,
-          cached: cachedTerms.has(termId),
-        };
-      })
-      .sort((a, b) => b.termId.localeCompare(a.termId));
-    return semesters;
+  async listCatalogSemesters(forceRefresh = false): Promise<CatalogSemester[]> {
+    const local = await idbGetAll<StoredCatalog>(STORE_CATALOG);
+    const byTerm = new Map(local.map(term => [term.termId, term]));
+    const rows = await catalogIndex(forceRefresh).catch(error => {
+      if (!local.length || forceRefresh) throw error;
+      return [] as IndexTerm[];
+    });
+    const index = new Map(rows.map(r => [`${r.year}_${r.semester}`, r]));
+    for (const term of local) {
+      const [year, semester] = term.termId.split("_");
+      if (!index.has(term.termId)) index.set(term.termId, { year, semester });
+    }
+    return Array.from(index, ([termId, r]) => {
+      const term = byTerm.get(termId);
+      return {
+        termId, year: r.year, semester: String(r.semester), updatedAt: r.updated_at ?? "",
+        firstDay: r.first_day ?? "", installedUpdatedAt: term?.installedUpdatedAt ?? "",
+        fetchedAt: term?.fetchedAt ?? term?.updatedAt ?? null,
+        lessonCount: term?.lessons.length ?? 0,
+        cached: term?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION,
+      };
+    }).sort((a, b) => b.termId.localeCompare(a.termId));
   },
 
   async syncCatalogSemester(termId: string, forceRefresh = false): Promise<CatalogSyncResult> {
-    if (!forceRefresh) {
-      const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-      if (existing && existing.lessons.length > 0) {
-        const codes = new Set(existing.lessons.map((l) => l.code));
-        return {
-          termId,
-          lessonCount: existing.lessons.length,
-          courseCodeCount: codes.size,
-          groupCount: 0,
-          updatedAt: existing.updatedAt,
-        };
-      }
-    }
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rows = await fetchJson<any[]>(apiUrl(`/api/catalog/term/${encodeURIComponent(termId)}`));
-    const dedup = new Map<string, CatalogLesson>();
-    for (const r of rows) {
-      const lesson = normalizeCatalogLesson(r, termId);
-      if (lesson && !dedup.has(lesson.jxbId)) {
-        dedup.set(lesson.jxbId, lesson);
-      }
-    }
-    const lessons = Array.from(dedup.values());
-    const updatedAt = nowIso();
-    await idbPut<StoredCatalog>(STORE_CATALOG, termId, {
-      termId, lessons, updatedAt, scheduleParsingVersion: SCHEDULE_PARSING_VERSION,
-    });
-    const codes = new Set(lessons.map((l) => l.code));
+    const term = await syncCatalog(termId, forceRefresh);
     return {
-      termId,
-      lessonCount: lessons.length,
-      courseCodeCount: codes.size,
-      groupCount: 0,
-      updatedAt,
+      termId, lessonCount: term.lessons.length,
+      courseCodeCount: new Set(term.lessons.map(l => l.code)).size,
+      groupCount: new Set(term.lessons.flatMap(l => catalogGroupNames(l.jxbzc))).size,
+      updatedAt: term.installedUpdatedAt ?? "", fetchedAt: term.fetchedAt ?? null,
     };
   },
 
   async listCatalogGroups(termId: string, query?: string | null): Promise<CatalogGroupOption[]> {
-    const data = await idbGet<{ lessons: CatalogLesson[] }>(STORE_CATALOG, termId);
+    const data = await getCachedCatalog(termId);
     if (!data) return [];
     const q = (query || "").trim().toLowerCase();
     const map = new Map<string, { lessons: number; codes: Set<string> }>();
@@ -1675,7 +1588,7 @@ export const webApi = {
     includeLimitedElective: boolean;
     replaceExisting?: boolean;
   }): Promise<WatchlistDetail> {
-    const data = await idbGet<{ lessons: CatalogLesson[] }>(STORE_CATALOG, params.termId);
+    const data = await getCachedCatalog(params.termId);
     const codes = new Set<string>();
     for (const l of data?.lessons ?? []) {
       if (!catalogGroupNames(l.jxbzc).includes(params.groupName)) continue;
@@ -1756,7 +1669,8 @@ export const webApi = {
     // Compare every offered class with the other classes already picked in this plan.
     const pickedLessons = new Map<string, CatalogLesson>();
     for (const item of found.codes) {
-      const pickedJxb = planPicks[item.code];
+      const savedId = planPicks[item.code];
+      const pickedJxb = catalogData?.legacyPickIds?.[savedId] ?? savedId;
       if (!pickedJxb) continue;
       const lesson = (lessonsByCode.get(item.code) ?? []).find((l) => l.jxbId === pickedJxb);
       if (lesson) pickedLessons.set(item.code, lesson);
@@ -1824,9 +1738,9 @@ export const webApi = {
     return {
       watchlistId: found.id,
       termId: targetTerm,
-      termUpdatedAt: catalogData?.updatedAt ?? "",
+      termUpdatedAt: catalogData?.installedUpdatedAt ?? "",
       groupName: found.groupName,
-      catalogSynced: !!catalogData && catalogData.lessons.length > 0,
+      catalogSynced: !!catalogData,
       entries,
     };
   },
@@ -1842,6 +1756,36 @@ export const webApi = {
       await upsertCourseCache({ ...existing, starred: next });
     }
     return next;
+  },
+
+  async applySchedulePicks(watchlistId: string, termId: string, picks: Record<string, string>,
+    expected: Record<string, string | null>, allowUnknown: boolean): Promise<void> {
+    const catalog = await getCachedCatalog(termId);
+    const plan = loadWatchlists().find(w => w.id === watchlistId);
+    if (!catalog || !plan || plan.termId !== termId) throw new Error("方案或学期已变更，请重新排课。");
+    const store = loadPicks();
+    const current = store[watchlistId]?.[termId] ?? {};
+    const lessons = new Map(catalog.lessons.map(l => [l.jxbId, l]));
+    const targets = Object.entries(picks);
+    if (!targets.length || targets.some(([code, id]) => !id || !Object.prototype.hasOwnProperty.call(expected, code))
+        || plan.codes.length !== Object.keys(expected).length) throw new Error("候选课程已变更，请重新排课。");
+    const occupied: TimeSlot[] = [];
+    for (const { code } of plan.codes) {
+      const savedId = current[code];
+      const old = lessons.get(catalog.legacyPickIds?.[savedId] ?? savedId);
+      const previous = old?.code === code ? old.jxbId : null;
+      if (expected[code] !== previous) throw new Error("已选班次有变化，请重新排课。");
+      const target = picks[code] ?? previous;
+      if (!target) continue;
+      const lesson = lessons.get(target);
+      if (!lesson || lesson.code !== code) throw new Error("有班次已停开或换班，请重新排课。");
+      if (!allowUnknown && !lesson.timeSlots.length) throw new Error("有班次的上课时间待定，请重新排课。");
+      if (lessonConflictsWithSlots(lesson, occupied)) throw new Error("有班次的上课时间重叠，请重新排课。");
+      occupied.push(...lesson.timeSlots);
+    }
+    store[watchlistId] ??= {};
+    store[watchlistId][termId] = { ...current, ...picks };
+    savePicks(store);
   },
 
   async setWatchlistPick(

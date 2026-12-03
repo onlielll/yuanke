@@ -347,6 +347,7 @@ pub struct CatalogSemester {
     pub year: String,
     pub semester: String,
     pub updated_at: String,
+    pub installed_updated_at: String,
     pub first_day: String,
     pub fetched_at: Option<String>,
     pub lesson_count: i64,
@@ -356,6 +357,7 @@ pub struct CatalogSemester {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSyncResult {
+    pub fetched_at: Option<String>,
     pub term_id: String,
     pub lesson_count: i64,
     pub course_code_count: i64,

@@ -130,7 +130,7 @@ const WATCHLIST_SELECT: &str = "
     FROM watchlists w";
 const AI_COLUMNS: &str = "cache_key, scope_key, provider, model, sample_count, content, created_at";
 const SEMESTER_COLUMNS: &str = "term_id, year, semester, updated_at, first_day,
-    NULLIF(fetched_at, ''), lesson_count";
+    NULLIF(fetched_at, ''), lesson_count, installed_updated_at";
 const LESSON_COLUMNS: &str = "term_id, jxb_id, jxbmc, code, name, credit, department,
     main_teacher, teachers, schedule_text, time_slots_json, location, campus, jxbzc, course_nature,
     note, enrolled_count, capacity";
@@ -177,6 +177,25 @@ impl Db {
                     "ALTER TABLE watchlists ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
                 ))?;
             }
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('catalog_semesters') WHERE name='installed_updated_at')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE catalog_semesters ADD COLUMN installed_updated_at TEXT NOT NULL DEFAULT ''")?;
+        }
+        // Earlier rows did not retain the source masks. Refill them on the next sync.
+        let version: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='catalog_parser_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if version.as_deref() != Some("2") {
+            tx.execute_batch("DELETE FROM catalog_lessons;
+                UPDATE catalog_semesters SET installed_updated_at='', fetched_at='', lesson_count=0;")?;
+            set_setting(&tx, "catalog_parser_version", "2")?;
         }
         ensure_watchlist(&tx)?;
         tx.commit()?;
@@ -425,7 +444,10 @@ impl Db {
     }
 
     pub fn catalog_index_cached(&self) -> Result<bool> {
-        Ok(self.setting(CATALOG_INDEX_FETCHED)?.is_some())
+        Ok(self
+            .setting(CATALOG_INDEX_FETCHED)?
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+            .is_some_and(|t| (0..900).contains(&(Utc::now() - t.to_utc()).num_seconds())))
     }
 
     pub fn list_catalog_semesters(&self) -> Result<Vec<CatalogSemester>> {
@@ -490,10 +512,35 @@ impl Db {
                 ])?;
             }
         }
+        // Existing explicit IDs already match. Translate an old generated ID only when
+        // precisely one of the new classes for that course could have produced it.
+        let mut missing = {
+            let mut stmt = tx.prepare("SELECT DISTINCT code,jxb_id FROM watchlist_picks p WHERE term_id=?1
+                AND NOT EXISTS(SELECT 1 FROM catalog_lessons l WHERE l.term_id=p.term_id AND l.code=p.code AND l.jxb_id=p.jxb_id)")?;
+            let rows = stmt.query_map([term_id], |r| {
+                Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), Vec::new()))
+            })?;
+            rows.collect::<rusqlite::Result<BTreeMap<_, Vec<&str>>>>()?
+        };
+        if !missing.is_empty() {
+            for lesson in lessons.iter().filter(|l| l.jxb_id.starts_with("class:")) {
+                if let Some(matches) =
+                    missing.get_mut(&(lesson.code.clone(), crate::catalog::legacy_class_id(lesson)))
+                {
+                    matches.push(&lesson.jxb_id);
+                }
+            }
+            for ((code, old), matches) in missing {
+                if let [new] = matches.as_slice() {
+                    tx.execute("UPDATE watchlist_picks SET jxb_id=?4 WHERE term_id=?1 AND code=?2 AND jxb_id=?3",
+                        params![term_id, code, old, new])?;
+                }
+            }
+        }
         tx.execute(
-            "INSERT INTO catalog_semesters (term_id,year,semester,updated_at,fetched_at,lesson_count)
-             VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(term_id) DO UPDATE SET
-                updated_at=excluded.updated_at, fetched_at=excluded.fetched_at,
+            "INSERT INTO catalog_semesters (term_id,year,semester,updated_at,fetched_at,lesson_count,installed_updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?4) ON CONFLICT(term_id) DO UPDATE SET
+                installed_updated_at=excluded.installed_updated_at, fetched_at=excluded.fetched_at,
                 lesson_count=excluded.lesson_count",
             params![term_id, year, semester, updated_at, now(), lessons.len() as i64],
         )?;
@@ -512,7 +559,8 @@ impl Db {
             term_id: term.term_id,
             lesson_count: term.lesson_count,
             course_code_count,
-            updated_at: term.updated_at,
+            updated_at: term.installed_updated_at,
+            fetched_at: term.fetched_at,
         })
     }
 
@@ -635,6 +683,70 @@ impl Db {
     ) -> Result<WatchlistSummary> {
         bind_watchlist_term(&self.connection, id, term_id, group)?;
         self.watchlist(id)
+    }
+
+    pub fn apply_schedule_picks(
+        &mut self,
+        id: &str,
+        term_id: &str,
+        picks: &BTreeMap<String, String>,
+        expected: &BTreeMap<String, Option<String>>,
+        allow_unknown: bool,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let bound: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM watchlists WHERE id=?1 AND term_id=?2)",
+            params![id, term_id],
+            |r| r.get(0),
+        )?;
+        if !bound {
+            return Err(AppError::Input("方案或学期已变更，请重新排课。"));
+        }
+        let current = {
+            let mut stmt = tx.prepare("SELECT wc.code, l.jxb_id FROM watchlist_codes wc
+                LEFT JOIN watchlist_picks p ON p.watchlist_id=wc.watchlist_id AND p.code=wc.code AND p.term_id=?2
+                LEFT JOIN catalog_lessons l ON l.term_id=p.term_id AND l.code=p.code AND l.jxb_id=p.jxb_id
+                WHERE wc.watchlist_id=?1")?;
+            let rows = stmt.query_map(params![id, term_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<BTreeMap<String, Option<String>>>>()?
+        };
+        if &current != expected
+            || picks.is_empty()
+            || picks.keys().any(|code| !current.contains_key(code))
+        {
+            return Err(AppError::Input("候选课程或已选班次有变化，请重新排课。"));
+        }
+        let mut occupied = Vec::new();
+        for (code, old) in &current {
+            let Some(target) = picks.get(code).or(old.as_ref()) else {
+                continue;
+            };
+            let slots: Vec<crate::models::TimeSlot> = tx.query_row(
+                "SELECT time_slots_json FROM catalog_lessons WHERE term_id=?1 AND code=?2 AND jxb_id=?3",
+                params![term_id, code, target], |r| json_column(r, 0)
+            ).optional()?.ok_or(AppError::Input("有班次已停开或换班，请重新排课。"))?;
+            if !allow_unknown && slots.is_empty() {
+                return Err(AppError::Input("有班次的上课时间待定，请重新排课。"));
+            }
+            if crate::catalog::slots_conflict(&slots, &occupied) {
+                return Err(AppError::Input("有班次的上课时间重叠，请重新排课。"));
+            }
+            occupied.extend(slots);
+        }
+        let timestamp = now();
+        for (code, target) in picks {
+            tx.execute(
+                "INSERT INTO watchlist_picks(watchlist_id,code,term_id,jxb_id,updated_at)
+                VALUES (?1,?2,?3,?4,?5) ON CONFLICT(watchlist_id,code) DO UPDATE SET
+                term_id=excluded.term_id,jxb_id=excluded.jxb_id,updated_at=excluded.updated_at",
+                params![id, code, term_id, target, timestamp],
+            )?;
+        }
+        touch_watchlist(&tx, id, &timestamp)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_watchlist_pick(
@@ -1243,6 +1355,7 @@ fn semester_from_row(row: &Row<'_>) -> rusqlite::Result<CatalogSemester> {
         cached: fetched_at.is_some(),
         fetched_at,
         lesson_count: row.get(6)?,
+        installed_updated_at: row.get(7)?,
     })
 }
 
@@ -1465,6 +1578,84 @@ mod tests {
     }
 
     #[test]
+    fn reopening_with_an_old_parser_invalidates_only_the_course_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let lesson = catalog_lesson("a", "CS1501", "电院", "必修");
+        db.replace_catalog_lessons(TERM, &[lesson.clone()], "1")
+            .unwrap();
+        db.set_setting("catalog_parser_version", "1").unwrap();
+        drop(db);
+        let mut db = Db::open(dir.path()).unwrap();
+        let term = db.catalog_semester(TERM).unwrap().unwrap();
+        assert!(!term.cached);
+        assert_eq!(term.updated_at, "1");
+        assert!(db
+            .lessons_for_codes(TERM, &["CS1501".into()])
+            .unwrap()
+            .is_empty());
+        db.replace_catalog_lessons(TERM, &[lesson], "2").unwrap();
+        drop(db);
+        let db = Db::open(dir.path()).unwrap();
+        assert_eq!(
+            db.catalog_semester(TERM)
+                .unwrap()
+                .unwrap()
+                .installed_updated_at,
+            "2"
+        );
+        assert_eq!(
+            db.lessons_for_codes(TERM, &["CS1501".into()])
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn applying_a_schedule_validates_the_whole_selection_and_rolls_back_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.list_watchlists().unwrap()[0].id.clone();
+        let first = catalog_lesson("a", "A", "", "");
+        let second = catalog_lesson("b", "B", "", "");
+        let mut other = catalog_lesson("c", "B", "", "");
+        other.time_slots[0].day = 2;
+        db.replace_catalog_lessons(TERM, &[first, second, other], "1")
+            .unwrap();
+        db.add_codes(&id, &["A".into(), "B".into()]).unwrap();
+        db.set_watchlist_term(&id, TERM, "").unwrap();
+        let expected = BTreeMap::from([("A".into(), None), ("B".into(), None)]);
+        for bad in ["missing", "b"] {
+            let picks = BTreeMap::from([("A".into(), "a".into()), ("B".into(), bad.into())]);
+            assert!(db
+                .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+                .is_err());
+            assert!(db.watchlist_picks(&id).unwrap().is_empty());
+        }
+        let picks = BTreeMap::from([("A".into(), "a".into()), ("B".into(), "c".into())]);
+        db.connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON watchlist_picks
+            WHEN NEW.code='B' BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )
+            .unwrap();
+        assert!(db
+            .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+            .is_err());
+        assert!(db.watchlist_picks(&id).unwrap().is_empty());
+        db.connection
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        db.apply_schedule_picks(&id, TERM, &picks, &expected, false)
+            .unwrap();
+        assert_eq!(db.watchlist_picks(&id).unwrap().len(), 2);
+        assert!(db
+            .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+            .is_err());
+    }
+
+    #[test]
     fn stores_catalog_queries_groups_and_replaces_one_term_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(dir.path()).unwrap();
@@ -1556,6 +1747,10 @@ mod tests {
         assert_eq!(cached.fetched_at, fetched_at);
         assert_eq!(cached.lesson_count, 4);
         assert_eq!(cached.updated_at, "2026-09-07");
+        assert_eq!(cached.installed_updated_at, "2026-09-06");
+        let result = db.catalog_sync_result(cached.clone()).unwrap();
+        assert_eq!(result.fetched_at, fetched_at);
+        assert_eq!(result.updated_at, "2026-09-06");
         assert_eq!(cached.first_day, "2026-09-14");
 
         let duplicate = [lessons[0].clone(), lessons[0].clone()];

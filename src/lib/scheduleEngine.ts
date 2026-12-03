@@ -26,7 +26,13 @@ export interface AutoSchedulePreferences {
   avoidLongStreak: boolean;
 }
 
+export interface AutoScheduleResult {
+  status: "found" | "conflict" | "limited" | "unavailable";
+  plans: GeneratedSchedulePlan[];
+}
+
 export interface GeneratedSchedulePlan {
+  hasUnknownTime: boolean;
   id: string;
   picks: Array<{
     code: string;
@@ -111,14 +117,18 @@ export function generateAutoSchedules(
   entries: ScheduleCourseEntry[],
   selectedCodes: Set<string>,
   prefs: AutoSchedulePreferences,
-  maxResults = 5
-): GeneratedSchedulePlan[] {
+  maxResults = 5,
+  maxNodes = 12000
+): AutoScheduleResult {
   // Initialize occupied slots with already-picked classes NOT in selectedCodes so new plans never clash with kept classes
+  const kept: Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }> = [];
   const fixedOccupiedSlots: TimeSlot[] = [];
   for (const e of entries) {
     if (selectedCodes.has(e.code)) continue;
     const picked = e.offeredClasses.find((c) => c.picked);
     if (picked) {
+      if (lessonConflictsWithSlots(picked.lesson, fixedOccupiedSlots)) return { status: "conflict", plans: [] };
+      kept.push({ entry: e, offered: picked });
       fixedOccupiedSlots.push(...picked.lesson.timeSlots);
     }
   }
@@ -126,7 +136,7 @@ export function generateAutoSchedules(
   const activeEntries = entries
     .filter((e) => selectedCodes.has(e.code) && e.offeredClasses.length > 0)
     .map((e) => {
-      // Filter out classes that already clash with kept picked classes BEFORE capping candidates
+      // Keep only classes compatible with the retained picks.
       const viable = e.offeredClasses.filter(
         (c) => !lessonConflictsWithSlots(c.lesson, fixedOccupiedSlots)
       );
@@ -151,33 +161,36 @@ export function generateAutoSchedules(
       }
       return {
         entry: e,
-        candidates: Array.from(byPattern.values()).slice(0, 12),
+        candidates: Array.from(byPattern.values()),
       };
     })
     // Order by fewest candidates first for fast backtracking pruning
     .sort((a, b) => a.candidates.length - b.candidates.length);
 
-  if (activeEntries.length === 0 || activeEntries.some((a) => a.candidates.length === 0)) {
-    return [];
+  if (!selectedCodes.size || activeEntries.length !== selectedCodes.size) {
+    return { status: "unavailable", plans: [] };
+  }
+  if (activeEntries.some((a) => a.candidates.length === 0)) {
+    return { status: "conflict", plans: [] };
   }
 
   const solutions: Array<Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }>> = [];
   const chosen: Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }> = [];
   const occupiedSlots: TimeSlot[] = [...fixedOccupiedSlots];
   let exploredNodes = 0;
-  const MAX_NODES = 12000;
+  let budgetReached = false;
   const MAX_RAW_SOLUTIONS = 80;
 
   function dfs(idx: number) {
-    if (solutions.length >= MAX_RAW_SOLUTIONS || exploredNodes >= MAX_NODES) return;
     if (idx === activeEntries.length) {
       solutions.push([...chosen]);
       return;
     }
     const { entry, candidates } = activeEntries[idx];
     for (const cand of candidates) {
+      if (solutions.length >= MAX_RAW_SOLUTIONS) return;
+      if (exploredNodes >= maxNodes) { budgetReached = true; return; }
       exploredNodes += 1;
-      if (exploredNodes >= MAX_NODES) return;
 
       if (lessonConflictsWithSlots(cand.lesson, occupiedSlots)) continue;
 
@@ -203,7 +216,8 @@ export function generateAutoSchedules(
     const halfDayBusy = new Set<string>();
     const dayPeriods: Record<number, Set<number>> = { 1: new Set(), 2: new Set(), 3: new Set(), 4: new Set(), 5: new Set() };
 
-    for (const item of sol) {
+    const all = [...kept, ...sol];
+    for (const item of all) {
       totalCredits += item.entry.credit || item.offered.lesson.credit || 0;
       const sc = item.offered.matchedCourse?.rating.score ?? 0;
       const cnt = item.offered.matchedCourse?.rating.count ?? 0;
@@ -247,6 +261,7 @@ export function generateAutoSchedules(
 
     return {
       id: `plan-${idx}-${sol.map((s) => s.offered.lesson.jxbId).join("_")}`,
+      hasUnknownTime: all.some(item => !item.offered.lesson.timeSlots.length),
       picks: sol.map((s) => ({
         code: s.entry.code,
         courseName: s.entry.courseName || s.entry.code,
@@ -278,7 +293,7 @@ export function generateAutoSchedules(
       if (unique.length >= maxResults) break;
     }
   }
-  return unique;
+  return { status: unique.length ? "found" : budgetReached ? "limited" : "conflict", plans: unique };
 }
 
 // ---------- Buddy Schedule Share (100% Client-side, Zero Server Load) ----------

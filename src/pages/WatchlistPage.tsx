@@ -110,37 +110,20 @@ export function WatchlistPage({
     enabled: !!activeWatchlistId,
   });
 
-  const scheduleQuery = useQuery({
-    queryKey: ["watchlist-schedule", activeWatchlistId, detailQuery.data?.termId],
-    queryFn: () => api.getWatchlistSchedule(activeWatchlistId!, detailQuery.data?.termId || null),
-    enabled: !!activeWatchlistId && (detailQuery.data?.totalCodes ?? 0) > 0,
-  });
-
   const detail = detailQuery.data;
+  const term = detail?.termId;
+  const catalogQuery = useQuery({
+    queryKey: ["catalog-sync", term],
+    queryFn: () => api.syncCatalogSemester(term!, false),
+    enabled: !!term && !!detail?.totalCodes,
+    retry: false,
+  });
+  const scheduleQuery = useQuery({
+    queryKey: ["watchlist-schedule", activeWatchlistId, term, catalogQuery.data?.fetchedAt],
+    queryFn: () => api.getWatchlistSchedule(activeWatchlistId!, term || null),
+    enabled: !!activeWatchlistId && !!detail?.totalCodes && (!term || !catalogQuery.isPending),
+  });
   const schedule = scheduleQuery.data;
-  const restoreAttempted = React.useRef(new Set<string>());
-  const [restoringTerm, setRestoringTerm] = React.useState<string | null>(null);
-  const [restoreError, setRestoreError] = React.useState<{ term: string; message: string } | null>(null);
-
-  React.useEffect(() => {
-    const term = detail?.termId;
-    if (!term || !detail.totalCodes || schedule?.termId !== term) return;
-    if (schedule.catalogSynced) {
-      restoreAttempted.current.delete(term);
-      return;
-    }
-    if (restoreAttempted.current.has(term)) return;
-    restoreAttempted.current.add(term);
-    setRestoringTerm(term);
-    setRestoreError(null);
-    void queryClient.fetchQuery({
-      queryKey: ["catalog-sync", term],
-      queryFn: () => api.syncCatalogSemester(term, false),
-      retry: false,
-    }).then(() => queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }))
-      .catch((e) => setRestoreError({ term, message: extractErrorMessage(e) }))
-      .finally(() => setRestoringTerm((current) => current === term ? null : current));
-  }, [detail, schedule, queryClient]);
 
   const scheduleEntries = React.useMemo(
     () => new Map(schedule?.entries.map((entry) => [entry.code, entry])),
@@ -504,9 +487,9 @@ export function WatchlistPage({
       )}
 
       {/* Status banner */}
-      {restoreError && restoreError.term === detail?.termId && !schedule?.catalogSynced && (
+      {catalogQuery.isError && !schedule?.catalogSynced && (
         <div className="rounded-xl border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
-          课程目录恢复失败：{restoreError.message}
+          暂时无法载入本学期开课目录。{extractErrorMessage(catalogQuery.error)}
         </div>
       )}
       {banner && (
@@ -609,7 +592,7 @@ export function WatchlistPage({
       {/* VIEW 1: Weekly Timetable Grid */}
       {detail && detail.totalCodes > 0 && viewMode === "grid" && (
         <div key="view-grid" className="view-enter">
-          {schedule && restoringTerm !== detail.termId ? (
+          {schedule ? (
             <WeeklyTimetable
               schedule={schedule}
               onPickClass={handlePickClass}
@@ -628,7 +611,7 @@ export function WatchlistPage({
           ) : (
             <Card className="flex h-56 items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              {restoringTerm === detail.termId ? "正在恢复本学期开课目录…" : "正在生成周课表视图…"}
+              {term && catalogQuery.isPending ? "正在恢复本学期开课目录…" : "正在生成周课表视图…"}
             </Card>
           )}
         </div>
@@ -1063,7 +1046,7 @@ export function WatchlistPage({
             }}
             watchlistId={activeWatchlistId}
             watchlistName={detail.name}
-            initialTermId={detail.termId}
+            initialTermId={detail.termId ?? undefined}
             initialTab={importInitialTab}
             isOnboarding={isOnboardingImport}
             hasJcourseKey={hasJcourseKey}

@@ -143,13 +143,8 @@ export function SearchPage({
         if (list.length > 0) {
           const latest = list[0];
           setTermId(latest.termId);
-          if (!latest.cached) {
-            await api.syncCatalogSemester(latest.termId, false);
-            if (searchReqSeqRef.current !== seq) return;
-            setSemesters((prev) =>
-              prev.map((s) => (s.termId === latest.termId ? { ...s, cached: true } : s))
-            );
-          }
+          await api.syncCatalogSemester(latest.termId, false);
+          if (searchReqSeqRef.current !== seq) return;
           const res = await api.queryCatalogLessons({
             termId: latest.termId,
             limit: 40,
@@ -174,14 +169,8 @@ export function SearchPage({
     setLoading(true);
     setError(null);
     try {
-      const sem = semesters.find((s) => s.termId === targetTerm);
-      if (sem && !sem.cached) {
-        await api.syncCatalogSemester(targetTerm, false);
-        if (searchReqSeqRef.current !== seq) return;
-        setSemesters((prev) =>
-          prev.map((s) => (s.termId === targetTerm ? { ...s, cached: true } : s))
-        );
-      }
+      await api.syncCatalogSemester(targetTerm, false);
+      if (searchReqSeqRef.current !== seq) return;
       const isClientFilter = nat.startsWith("__");
       if (isClientFilter) {
         const res = await api.queryCatalogLessons({

@@ -1,0 +1,143 @@
+import type { CatalogLesson, TimeSlot } from "@/types/ipc";
+
+const DAY_CHAR: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  日: 7,
+  天: 7,
+  "1": 1,
+  "2": 2,
+  "3": 3,
+  "4": 4,
+  "5": 5,
+  "6": 6,
+  "7": 7,
+};
+
+function parseWeekMask(weeksText: string): number | null {
+  let mask = 0;
+  for (const range of weeksText.replace(/\s/g, "").split(/[,，、]/)) {
+    const match = range.match(/^第?(\d{1,2})周?(?:[-~至到]第?(\d{1,2})周?)?(?:\(([单双])周?\)|([单双]))?周?$/);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (start < 1 || end < start || end > 32) return null;
+    const parity = match[3] ?? match[4];
+    for (let week = start; week <= end; week++) {
+      if (!parity || (week % 2 === 1) === (parity === "单")) mask |= 1 << (week - 1);
+    }
+  }
+  return mask >>> 0;
+}
+
+const segments = /[;；\n]/;
+const range = /^第?(\d{1,2})(?:[-~至到]第?(\d{1,2}))?节?$/;
+const schedule = /(?:星期|礼拜|周)([一二三四五六日天1-7])([第0-9至到~节,、-]+节)(?:\{([^}]*)\}|\(((?:[^()]|\([单双]周?\))*)\))?/;
+
+function unsigned(value: unknown, max = 0xffffffff): number | null {
+  if (value == null || !/^\d+$/.test(String(value).trim())) return null;
+  const number = Number(value);
+  return number <= max ? number : null;
+}
+
+function parseScheduleText(text: string, jxdd: string, cdmc: string, day: number | null,
+  periods: number | null, weeks: number | null): TimeSlot[] {
+  const slots: TimeSlot[] = [];
+  const locations = jxdd.split(segments);
+  const rooms = cdmc.split(segments);
+  const location = (i: number) =>
+    locations[i]?.trim() || (rooms[i] ?? (rooms.length === 1 ? rooms[0] : "")).trim();
+  let incomplete = false;
+  for (const [i, segment] of text.split(segments).entries()) {
+    const normalized = segment.normalize("NFKC").replace(/\s/g, "").replace(/[–—−]/g, "-").replace(/〜/g, "~");
+    if (!normalized) continue;
+    const match = normalized.match(schedule);
+    if (!match) {
+      incomplete = true;
+      continue;
+    }
+    const weeksText = match[3] ?? match[4] ?? "";
+    const parsedWeeks = parseWeekMask(weeksText);
+    if (match[0] !== normalized || (weeksText && parsedWeeks === null)) incomplete = true;
+    for (const part of match[2].split(/[,、]/)) {
+      const bounds = part.match(range);
+      const startPeriod = Number(bounds?.[1]);
+      const endPeriod = Number(bounds?.[2] ?? startPeriod);
+      if (!bounds || startPeriod < 1 || endPeriod < startPeriod || endPeriod > 14) {
+        incomplete = true;
+        continue;
+      }
+      slots.push({ day: DAY_CHAR[match[1]], startPeriod, endPeriod, weeksText,
+        weekMask: parsedWeeks ?? weeks ?? 0xffff, location: location(i) });
+    }
+  }
+  if ((incomplete || !slots.length) && day && day <= 7 && periods) {
+    // Only add weeks and periods not already accounted for by the readable segments.
+    let previous: TimeSlot | undefined;
+    for (let p = 1; p <= 14; p++) {
+      if (!(periods & (1 << (p - 1)))) continue;
+      let missing = weeks ?? 0xffff;
+      for (const s of slots) {
+        if (s.day === day && p >= s.startPeriod && p <= s.endPeriod) missing &= ~s.weekMask;
+      }
+      missing >>>= 0;
+      if (!missing) continue;
+      if (previous && previous.endPeriod === p - 1 && previous.weekMask === missing) {
+        previous.endPeriod = p;
+      } else {
+        previous = { day, startPeriod: p, endPeriod: p, weekMask: missing, weeksText: "", location: location(0) };
+        slots.push(previous);
+      }
+    }
+  }
+  return slots;
+}
+
+export function repairTeacherName(name: string): string {
+  // Course+ ships this spelling with replacement question marks.
+  return name.replace(/Miko[？?]aj[？?]Bojańczyk/g, "Mikołaj Bojańczyk");
+}
+
+export function normalizeCatalogLesson(row: Record<string, unknown>, termId: string): CatalogLesson | null {
+  const code = String(row.kch ?? "").replace(/\s/g, "").replace(/[a-z]/g, c => c.toUpperCase());
+  if (!code) return null;
+  const jxdd = String(row.jxdd ?? "").trim();
+  const cdmc = String(row.cdmc ?? "").trim();
+  const location = jxdd || cdmc;
+  const scheduleText = String(row.sksj ?? "").trim();
+  const jxbmc = String(row.jxbmc ?? "").trim();
+  const rawMainTeacher = String(row.zjs ?? "").trim();
+  const day = unsigned(row.xqj, 255);
+  const periods = unsigned(row.jc);
+  const weeks = unsigned(row.zcd);
+  const timeSlots = parseScheduleText(scheduleText, jxdd, cdmc, day, periods, weeks);
+  const jxbId = String(row.jxb_id ?? "").trim() || "class:" + JSON.stringify([
+    termId, code, jxbmc, rawMainTeacher, String(row.jszc ?? "").trim(), scheduleText,
+    day, periods, weeks, location,
+  ]);
+
+  return {
+    termId,
+    jxbId,
+    jxbmc,
+    code,
+    name: String(row.kcmc || code).trim(),
+    credit: Number(row.xf || 0) || 0,
+    department: String(row.kkxy || "").trim(),
+    mainTeacher: repairTeacherName(rawMainTeacher),
+    teachers: repairTeacherName(String(row.jszc || rawMainTeacher).trim()),
+    scheduleText,
+    timeSlots,
+    location,
+    campus: String(row.xqmc || "").trim(),
+    jxbzc: String(row.jxbzc || "").trim(),
+    courseNature: String(row.kcxzmc || "").trim(),
+    note: String(row.xkbz || "").trim(),
+    enrolledCount: Number(row.xkrs || 0) || 0,
+    capacity: Number(row.jxbrs || 0) || 0,
+  };
+}

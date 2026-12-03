@@ -677,20 +677,23 @@ pub async fn list_catalog_semesters(
     force_refresh: bool,
 ) -> Result<Vec<CatalogSemester>, String> {
     let _guard = state.catalog_refresh.lock().await;
-    let (index_cached, cached) =
+    Ok(refresh_catalog_index(&state, force_refresh).await?)
+}
+
+async fn refresh_catalog_index(state: &AppState, force: bool) -> AppResult<Vec<CatalogSemester>> {
+    let (fresh, cached) =
         state.db(|db| Ok((db.catalog_index_cached()?, db.list_catalog_semesters()?)))?;
-    if !force_refresh && index_cached {
+    if !force && fresh {
         return Ok(cached);
     }
-    let semesters = match state.catalog.semesters().await {
-        Ok(semesters) => semesters,
-        Err(_) if !force_refresh && !cached.is_empty() => return Ok(cached),
-        Err(error) => return Err(error.into()),
-    };
-    Ok(state.db(|db| {
-        db.upsert_catalog_semesters(&semesters)?;
-        db.list_catalog_semesters()
-    })?)
+    match state.catalog.semesters().await {
+        Ok(rows) => state.db(|db| {
+            db.upsert_catalog_semesters(&rows)?;
+            db.list_catalog_semesters()
+        }),
+        Err(_) if !force && !cached.is_empty() => Ok(cached),
+        Err(error) => Err(error),
+    }
 }
 
 #[tauri::command]
@@ -701,11 +704,26 @@ pub async fn sync_catalog_semester(
 ) -> Result<CatalogSyncResult, String> {
     validate_term_id(&term_id)?;
     let _guard = state.catalog_refresh.lock().await;
-    let term = state.db(|db| db.catalog_semester(&term_id))?;
-    if let Some(cached) = term.as_ref().filter(|term| term.cached && !force_refresh) {
-        return Ok(state.db(|db| db.catalog_sync_result(cached.clone()))?);
+    let terms = refresh_catalog_index(&state, force_refresh).await;
+    // The term file may still be accessible if the index is unavailable.
+    let term = match terms {
+        Ok(terms) => terms.into_iter().find(|t| t.term_id == term_id),
+        Err(AppError::Network | AppError::CatalogHttp(_)) => {
+            state.db(|db| db.catalog_semester(&term_id))?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let cached = term.as_ref().filter(|t| t.cached && !force_refresh);
+    if let Some(current) = cached.filter(|t| t.updated_at == t.installed_updated_at) {
+        return Ok(state.db(|db| db.catalog_sync_result(current.clone()))?);
     }
-    let lessons = state.catalog.lessons(&term_id).await?;
+    let lessons = match state.catalog.lessons(&term_id).await {
+        Ok(rows) => rows,
+        Err(error) => match cached {
+            Some(term) => return Ok(state.db(|db| db.catalog_sync_result(term.clone()))?),
+            None => return Err(error.into()),
+        },
+    };
     let updated_at = term.map_or_else(String::new, |term| term.updated_at);
     Ok(state.db(|db| {
         db.replace_catalog_lessons(&term_id, &lessons, &updated_at)?;
@@ -887,7 +905,7 @@ fn watchlist_schedule(
     }
     let term_updated_at = semester
         .as_ref()
-        .map(|term| term.updated_at.clone())
+        .map(|term| term.installed_updated_at.clone())
         .unwrap_or_default();
     Ok(WatchlistSchedulePayload {
         watchlist_id: watchlist.id,
@@ -923,6 +941,21 @@ pub async fn toggle_star_course(state: AppStateRef<'_>, course_id: i64) -> Resul
 #[tauri::command]
 pub async fn list_starred_courses(state: AppStateRef<'_>) -> Result<Vec<CourseItem>, String> {
     Ok(state.db(|db| db.list_starred_courses())?)
+}
+
+#[tauri::command]
+pub async fn apply_schedule_picks(
+    state: AppStateRef<'_>,
+    watchlist_id: String,
+    term_id: String,
+    picks: BTreeMap<String, String>,
+    expected: BTreeMap<String, Option<String>>,
+    allow_unknown: bool,
+) -> Result<(), String> {
+    validate_term_id(&term_id)?;
+    Ok(state.db(|db| {
+        db.apply_schedule_picks(&watchlist_id, &term_id, &picks, &expected, allow_unknown)
+    })?)
 }
 
 #[tauri::command]

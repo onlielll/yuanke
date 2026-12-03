@@ -193,6 +193,9 @@ const tauriApi = {
       termId: termId ?? null,
     }),
   toggleStarCourse: (courseId: number) => invoke<boolean>("toggle_star_course", { courseId }),
+  applySchedulePicks: (watchlistId: string, termId: string, picks: Record<string, string>,
+    expected: Record<string, string | null>, allowUnknown: boolean) =>
+    invoke<void>("apply_schedule_picks", { watchlistId, termId, picks, expected, allowUnknown }),
   setWatchlistPick: (watchlistId: string, code: string, termId: string, jxbId: string | null) =>
     invoke<void>("set_watchlist_pick", { watchlistId, code, termId, jxbId }),
   openJwImportWindow: (url?: string | null) =>

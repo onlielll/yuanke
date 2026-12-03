@@ -291,7 +291,7 @@ export function ImportWatchlistDialog({
     }
   };
 
-  const currentSemMeta = semesters.find((s) => s.termId === selectedTerm);
+  const fetchedAt = catalogQuery.data?.fetchedAt ?? semesters.find((s) => s.termId === selectedTerm)?.fetchedAt;
 
   return (
     <Modal
@@ -411,9 +411,9 @@ export function ImportWatchlistDialog({
                 ))}
               </Select>
             </div>
-            {currentSemMeta?.updatedAt && (
+            {fetchedAt && (
               <span className="text-[11.5px] text-muted">
-                开课目录更新于 {currentSemMeta.updatedAt}
+                上次下载于 {new Date(fetchedAt).toLocaleString("zh-CN")}
               </span>
             )}
           </div>

@@ -68,6 +68,7 @@ pub fn run() {
             commands::get_watchlist_schedule,
             commands::toggle_star_course,
             commands::list_starred_courses,
+            commands::apply_schedule_picks,
             commands::set_watchlist_pick,
             commands::open_jw_import_window,
             commands::read_jw_import_window,
