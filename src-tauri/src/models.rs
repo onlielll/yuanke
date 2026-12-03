@@ -551,7 +551,7 @@ impl From<TeacherApiItem> for TeacherInfo {
     fn from(teacher: TeacherApiItem) -> Self {
         Self {
             id: teacher.id,
-            name: teacher.name,
+            name: crate::parser::repair_teacher_name(teacher.name),
             code: teacher.code.unwrap_or_default(),
             department: teacher.department.unwrap_or_default(),
             title: teacher.title.unwrap_or_default(),

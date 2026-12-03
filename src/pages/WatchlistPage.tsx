@@ -18,7 +18,8 @@ import {
   Wand2,
   XCircle,
 } from "lucide-react";
-import { api } from "@/lib/tauri";
+import { api, isTauriRuntime } from "@/lib/tauri";
+import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import { cn, extractErrorMessage, formatScore } from "@/lib/utils";
 import type { CourseItem, SyncProgressEvent, WatchlistCodeGroup } from "@/types/ipc";
 import {
@@ -55,6 +56,7 @@ export function WatchlistPage({
   onGoSearch: () => void;
 }) {
   const queryClient = useQueryClient();
+  const desktop = isTauriRuntime();
   const [viewMode, setViewMode] = React.useState<"grid" | "list">("grid");
   const [filterText, setFilterText] = React.useState("");
   const [sortBy, setSortBy] = React.useState<"default" | "score" | "reviews" | "code">("default");
@@ -116,6 +118,34 @@ export function WatchlistPage({
 
   const detail = detailQuery.data;
   const schedule = scheduleQuery.data;
+  const restoreAttempted = React.useRef(new Set<string>());
+  const [restoringTerm, setRestoringTerm] = React.useState<string | null>(null);
+  const [restoreError, setRestoreError] = React.useState<{ term: string; message: string } | null>(null);
+
+  React.useEffect(() => {
+    const term = detail?.termId;
+    if (!term || !detail.totalCodes || schedule?.termId !== term) return;
+    if (schedule.catalogSynced) {
+      restoreAttempted.current.delete(term);
+      return;
+    }
+    if (restoreAttempted.current.has(term)) return;
+    restoreAttempted.current.add(term);
+    setRestoringTerm(term);
+    setRestoreError(null);
+    void queryClient.fetchQuery({
+      queryKey: ["catalog-sync", term],
+      queryFn: () => api.syncCatalogSemester(term, false),
+      retry: false,
+    }).then(() => queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }))
+      .catch((e) => setRestoreError({ term, message: extractErrorMessage(e) }))
+      .finally(() => setRestoringTerm((current) => current === term ? null : current));
+  }, [detail, schedule, queryClient]);
+
+  const scheduleEntries = React.useMemo(
+    () => new Map(schedule?.entries.map((entry) => [entry.code, entry])),
+    [schedule]
+  );
 
   // First-launch onboarding: when the default watchlist is empty, automatically guide the user to pick their major
   React.useEffect(() => {
@@ -158,6 +188,10 @@ export function WatchlistPage({
   }, [detail]);
 
   const allCourseIds = React.useMemo(() => Array.from(allCoursesMap.keys()), [allCoursesMap]);
+  const allCourseCodeCount = React.useMemo(
+    () => new Set(Array.from(allCoursesMap.values(), (course) => course.code)).size,
+    [allCoursesMap]
+  );
 
   const isRecentSemester = (sem: string) => {
     const m = sem.match(/^(\d{4})/);
@@ -184,6 +218,7 @@ export function WatchlistPage({
         if (!q) return true;
         if (g.code.toLowerCase().includes(q)) return true;
         if (g.courseName?.toLowerCase().includes(q)) return true;
+        if (scheduleEntries.get(g.code)?.courseName?.toLowerCase().includes(q)) return true;
         return g.courses.some(
           (c) =>
             c.name.toLowerCase().includes(q) ||
@@ -202,7 +237,7 @@ export function WatchlistPage({
       return [...list].sort((a, b) => a.code.localeCompare(b.code));
     }
     return list;
-  }, [detail, filterText, onlyStarred, onlyRecent, onlyMultiTeacher, sortBy]);
+  }, [detail, filterText, onlyStarred, onlyRecent, onlyMultiTeacher, sortBy, scheduleEntries]);
 
   const refreshAll = async () => {
     await Promise.all([
@@ -334,13 +369,14 @@ export function WatchlistPage({
   const selectedCourses = Array.from(selectedIds)
     .map((id) => allCoursesMap.get(id))
     .filter((c): c is CourseItem => !!c);
+  const selectedCourseCodeCount = new Set(selectedCourses.map((course) => course.code)).size;
 
   const isSyncRunning = busySync || syncProgress?.status === "running";
 
   return (
     <div className="space-y-4 pb-20">
-      {/* Responsive Toolbar (stacked + horizontal scroll on mobile, single row on desktop) */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+      {/* Responsive Toolbar */}
+      <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
           {detail && detail.totalCodes > 0 ? (
             <SegmentedControl
@@ -359,7 +395,7 @@ export function WatchlistPage({
           <Button
             variant="primary"
             size="sm"
-            className="lg:hidden shrink-0"
+            className="xl:hidden shrink-0"
             onClick={() => openImportDialog("catalog")}
           >
             <Upload className="h-3.5 w-3.5" />
@@ -367,10 +403,10 @@ export function WatchlistPage({
           </Button>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 lg:overflow-visible lg:pb-0 lg:shrink-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 xl:flex-nowrap xl:shrink-0">
           <Button
             variant="primary"
-            className="hidden lg:inline-flex shrink-0"
+            className="hidden xl:inline-flex shrink-0"
             onClick={() => openImportDialog("catalog")}
           >
             <Upload className="h-3.5 w-3.5" />
@@ -468,6 +504,11 @@ export function WatchlistPage({
       )}
 
       {/* Status banner */}
+      {restoreError && restoreError.term === detail?.termId && !schedule?.catalogSynced && (
+        <div className="rounded-xl border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
+          课程目录恢复失败：{restoreError.message}
+        </div>
+      )}
       {banner && (
         <div
           className={cn(
@@ -518,19 +559,21 @@ export function WatchlistPage({
               </p>
             </button>
 
-            <button
-              type="button"
-              onClick={() => openImportDialog("jw")}
-              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
-            >
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Upload className="h-4 w-4 text-accent" />
-                从交大教务系统读取
-              </div>
-              <p className="text-[11.5px] leading-relaxed text-muted">
-                在内置教务窗口中打开已选或推荐课表，一键读取全部课号
-              </p>
-            </button>
+            {desktop && (
+              <button
+                type="button"
+                onClick={() => openImportDialog("jw")}
+                className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <Upload className="h-4 w-4 text-accent" />
+                  从交大教务系统读取
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-muted">
+                  在内置教务窗口中打开已选或推荐课表，一键读取全部课号
+                </p>
+              </button>
+            )}
 
             <button
               type="button"
@@ -539,10 +582,10 @@ export function WatchlistPage({
             >
               <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                 <List className="h-4 w-4 text-accent" />
-                粘贴课表文本 / 导入文件
+                {desktop ? "粘贴课表文本 / 导入文件" : "粘贴课号"}
               </div>
               <p className="text-[11.5px] leading-relaxed text-muted">
-                直接粘贴整段课表文字，或导入教务导出的 .xlsx / .csv 文件
+                {desktop ? "直接粘贴整段课表文字，或导入教务导出的 .xlsx / .csv 文件" : "粘贴课号或包含课号的课表文本"}
               </p>
             </button>
 
@@ -566,7 +609,7 @@ export function WatchlistPage({
       {/* VIEW 1: Weekly Timetable Grid */}
       {detail && detail.totalCodes > 0 && viewMode === "grid" && (
         <div key="view-grid" className="view-enter">
-          {schedule ? (
+          {schedule && restoringTerm !== detail.termId ? (
             <WeeklyTimetable
               schedule={schedule}
               onPickClass={handlePickClass}
@@ -585,7 +628,7 @@ export function WatchlistPage({
           ) : (
             <Card className="flex h-56 items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              正在生成周课表视图…
+              {restoringTerm === detail.termId ? "正在恢复本学期开课目录…" : "正在生成周课表视图…"}
             </Card>
           )}
         </div>
@@ -687,6 +730,11 @@ export function WatchlistPage({
                 });
                 const allChecked =
                   sortedTeachers.length > 0 && sortedTeachers.every((c) => selectedIds.has(c.id));
+                const entry = scheduleEntries.get(group.code);
+                const courseName = group.courseName && group.courseName !== group.code
+                  ? group.courseName : entry?.courseName;
+                const unrecognized = entry && isUnrecognizedCourse(entry) &&
+                  (schedule?.catalogSynced || !detail.termId);
 
                 return (
                   <Card key={group.code} className="overflow-hidden">
@@ -710,9 +758,13 @@ export function WatchlistPage({
                         <span className="font-mono text-[13px] font-semibold text-accent">
                           {group.code}
                         </span>
-                        <span className="truncate text-[13.5px] font-semibold text-foreground">
-                          {group.courseName || (group.synced ? "未查到社区记录" : "待同步评分")}
-                        </span>
+                        {unrecognized ? (
+                          <Badge tone="neutral">未识别课号</Badge>
+                        ) : (
+                          <span className="truncate text-[13.5px] font-semibold text-foreground">
+                            {courseName && courseName !== group.code ? courseName : group.synced ? "未查到社区记录" : "待同步评分"}
+                          </span>
+                        )}
                         {group.credit !== null && group.credit > 0 && (
                           <Badge tone="neutral">{group.credit} 学分</Badge>
                         )}
@@ -783,106 +835,169 @@ export function WatchlistPage({
                             暂无评分记录，请点击「同步评分」拉取。
                           </div>
                         ) : (
-                          <table className="w-full border-collapse text-xs">
-                            <thead>
-                              <tr className="border-b border-border bg-surface-subtle/25 text-left text-muted">
-                                <th className="w-9 px-4 py-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={allChecked}
-                                    onChange={() => toggleGroupSelectAll(group)}
-                                    className="accent-accent cursor-pointer"
-                                  />
-                                </th>
-                                <th className="px-3 py-2 font-medium">授课教师</th>
-                                <th className="px-3 py-2 font-medium">综合分</th>
-                                <th className="px-3 py-2 font-medium">均分 / 评价数</th>
-                                <th className="px-3 py-2 font-medium">星级分布</th>
-                                <th className="px-3 py-2 font-medium">最近开课</th>
-                                <th className="px-4 py-2 text-right font-medium">操作</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {sortedTeachers.map((course) => {
-                                const checked = selectedIds.has(course.id);
-                                return (
-                                  <tr
-                                    key={course.id}
-                                    className={cn(
-                                      "border-b border-border/60 last:border-b-0 transition-colors hover:bg-surface-subtle/35",
-                                      checked && "bg-accent-soft/25"
-                                    )}
-                                  >
-                                    <td className="px-4 py-2.5">
+                          <>
+                            <div className="space-y-2.5 p-3 lg:hidden">
+                              <label className="flex min-h-8 items-center gap-2 px-1 text-xs text-secondary">
+                                <input
+                                  type="checkbox"
+                                  checked={allChecked}
+                                  onChange={() => toggleGroupSelectAll(group)}
+                                  className="accent-accent"
+                                />
+                                全选本课教师记录
+                              </label>
+                              {sortedTeachers.map((course) => (
+                                <div
+                                  key={course.id}
+                                  className={cn(
+                                    "space-y-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-xs",
+                                    selectedIds.has(course.id) && "border-accent/40 bg-accent-soft/25"
+                                  )}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                                    <label className="flex min-w-0 flex-1 items-center gap-2 text-foreground">
                                       <input
                                         type="checkbox"
-                                        checked={checked}
+                                        checked={selectedIds.has(course.id)}
                                         onChange={() => toggleCourseSelect(course.id)}
-                                        className="accent-accent cursor-pointer"
+                                        className="shrink-0 accent-accent"
                                       />
-                                    </td>
-                                    <td className="px-3 py-2.5">
-                                      <div className="flex items-center gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleToggleStar(course.id)}
-                                          className="text-muted hover:text-warn cursor-pointer"
-                                          title={course.starred ? "取消星标" : "标星收藏"}
-                                        >
-                                          <Star
-                                            className={cn(
-                                              "h-3.5 w-3.5",
-                                              course.starred && "fill-warn text-warn"
-                                            )}
-                                          />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => onOpenCourse(course.id)}
-                                          className="text-left font-medium text-foreground hover:text-accent cursor-pointer"
-                                        >
-                                          {course.mainTeacher?.name || "未知教师"}
-                                        </button>
+                                      <span className="min-w-0 font-medium wrap-anywhere">
+                                        {course.mainTeacher?.name || "未知教师"}
                                         {course.mainTeacher?.title && (
-                                          <span className="text-[11px] text-muted">
-                                            {course.mainTeacher.title}
-                                          </span>
+                                          <span className="ml-1 font-normal text-muted">{course.mainTeacher.title}</span>
                                         )}
-                                        {course.hasAiSummary && <Badge tone="accent">AI</Badge>}
-                                      </div>
-                                    </td>
-                                    <td className="px-3 py-2.5">
-                                      <RatingBadge
-                                        score={course.rating.score}
-                                        count={course.rating.count}
-                                        size="sm"
-                                      />
-                                    </td>
-                                    <td className="px-3 py-2.5 font-mono text-secondary tabular-nums">
-                                      {course.rating.count > 0
-                                        ? `${course.rating.avg.toFixed(2)} · ${course.rating.count} 条`
-                                        : "暂无"}
-                                    </td>
-                                    <td className="px-3 py-2.5">
-                                      <MiniDistributionBar rating={course.rating} />
-                                    </td>
-                                    <td className="px-3 py-2.5 text-muted">
-                                      {course.lastSemester || "—"}
-                                    </td>
-                                    <td className="px-4 py-2.5 text-right">
+                                      </span>
+                                    </label>
+                                    <RatingBadge score={course.rating.score} count={course.rating.count} size="sm" />
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+                                    {course.rating.count > 0 && (
+                                      <span>均分 {course.rating.avg.toFixed(2)} · {course.rating.count} 条评价</span>
+                                    )}
+                                    {course.lastSemester && <span>{course.lastSemester}</span>}
+                                    {course.hasAiSummary && <Badge tone="accent">AI</Badge>}
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <MiniDistributionBar rating={course.rating} />
+                                    <div className="ml-auto flex items-center gap-1">
                                       <Button
                                         variant="ghost"
-                                        size="sm"
-                                        onClick={() => onOpenCourse(course.id)}
+                                        size="icon"
+                                        aria-label={course.starred ? "取消星标" : "标星收藏"}
+                                        onClick={() => handleToggleStar(course.id)}
                                       >
-                                        评价与总结 →
+                                        <Star className={cn("h-4 w-4", course.starred && "fill-warn text-warn")} />
                                       </Button>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                                      <Button variant="outline" size="sm" onClick={() => onOpenCourse(course.id)}>
+                                        评价与总结
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                            <table className="hidden w-full border-collapse text-xs lg:table">
+                              <thead>
+                                <tr className="border-b border-border bg-surface-subtle/25 text-left text-muted">
+                                  <th className="w-9 px-4 py-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={allChecked}
+                                      onChange={() => toggleGroupSelectAll(group)}
+                                      className="accent-accent cursor-pointer"
+                                    />
+                                  </th>
+                                  <th className="px-3 py-2 font-medium">授课教师</th>
+                                  <th className="px-3 py-2 font-medium">综合分</th>
+                                  <th className="px-3 py-2 font-medium">均分 / 评价数</th>
+                                  <th className="px-3 py-2 font-medium">星级分布</th>
+                                  <th className="px-3 py-2 font-medium">最近开课</th>
+                                  <th className="px-4 py-2 text-right font-medium">操作</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {sortedTeachers.map((course) => {
+                                  const checked = selectedIds.has(course.id);
+                                  return (
+                                    <tr
+                                      key={course.id}
+                                      className={cn(
+                                        "border-b border-border/60 last:border-b-0 transition-colors hover:bg-surface-subtle/35",
+                                        checked && "bg-accent-soft/25"
+                                      )}
+                                    >
+                                      <td className="px-4 py-2.5">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleCourseSelect(course.id)}
+                                          className="accent-accent cursor-pointer"
+                                        />
+                                      </td>
+                                      <td className="px-3 py-2.5">
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleToggleStar(course.id)}
+                                            className="text-muted hover:text-warn cursor-pointer"
+                                            title={course.starred ? "取消星标" : "标星收藏"}
+                                          >
+                                            <Star
+                                              className={cn(
+                                                "h-3.5 w-3.5",
+                                                course.starred && "fill-warn text-warn"
+                                              )}
+                                            />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => onOpenCourse(course.id)}
+                                            className="text-left font-medium text-foreground hover:text-accent cursor-pointer"
+                                          >
+                                            {course.mainTeacher?.name || "未知教师"}
+                                          </button>
+                                          {course.mainTeacher?.title && (
+                                            <span className="text-[11px] text-muted">
+                                              {course.mainTeacher.title}
+                                            </span>
+                                          )}
+                                          {course.hasAiSummary && <Badge tone="accent">AI</Badge>}
+                                        </div>
+                                      </td>
+                                      <td className="px-3 py-2.5">
+                                        <RatingBadge
+                                          score={course.rating.score}
+                                          count={course.rating.count}
+                                          size="sm"
+                                        />
+                                      </td>
+                                      <td className="px-3 py-2.5 font-mono text-secondary tabular-nums">
+                                        {course.rating.count > 0
+                                          ? `${course.rating.avg.toFixed(2)} · ${course.rating.count} 条`
+                                          : "暂无"}
+                                      </td>
+                                      <td className="px-3 py-2.5">
+                                        <MiniDistributionBar rating={course.rating} />
+                                      </td>
+                                      <td className="px-3 py-2.5 text-muted">
+                                        {course.lastSemester || "—"}
+                                      </td>
+                                      <td className="px-4 py-2.5 text-right">
+                                        <Button
+                                          variant="ghost"
+                                          size="sm"
+                                          onClick={() => onOpenCourse(course.id)}
+                                        >
+                                          评价与总结 →
+                                        </Button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </>
                         )}
                       </div>
                     )}
@@ -898,7 +1013,7 @@ export function WatchlistPage({
       {selectedCourses.length > 0 && (
         <div className="view-enter fixed bottom-18 md:bottom-5 left-1/2 z-35 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 md:gap-2 rounded-2xl border border-border bg-surface px-3 md:px-4 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.2)]">
           <span className="text-xs font-medium text-foreground whitespace-nowrap">
-            已选 <span className="font-mono font-semibold text-accent">{selectedCourses.length}</span> 门
+            已选 {selectedCourseCodeCount} 门课 · {selectedCourses.length} 条记录
           </span>
           <div className="h-4 w-px bg-border" />
           {selectedCourses.length >= 2 && (
@@ -966,6 +1081,8 @@ export function WatchlistPage({
             watchlistName={detail.name}
             selectedCourseIds={selectedCourses.map((c) => c.id)}
             allCourseIds={allCourseIds}
+            selectedCourseCodeCount={selectedCourseCodeCount}
+            allCourseCodeCount={allCourseCodeCount}
             initialTab={exportInitialTab}
           />
           <ScheduleToolsModal

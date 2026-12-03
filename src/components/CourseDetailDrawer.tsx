@@ -241,6 +241,10 @@ export function CourseDetailDrawer({
     return extractCourseInsights(data.course, data.reviews, data.trends);
   }, [data]);
 
+  const desktop = isTauriRuntime();
+  const reviewsUnavailable = !!data && data.reviews.length === 0 &&
+    data.course.rating.count > 0 && (!desktop || !hasJcourseKey);
+
   const semesters = React.useMemo(() => {
     if (!data) return [];
     const set = new Set<string>();
@@ -302,8 +306,10 @@ export function CourseDetailDrawer({
                     <span className="text-xs text-muted">最近开课 {data.course.lastSemester}</span>
                   )}
                 </div>
-                <h2 className="mt-1.5 line-clamp-2 md:truncate text-[16px] md:text-[17px] font-semibold tracking-tight text-foreground">
+                <h2 className="mt-1.5 text-[16px] md:text-[17px] font-semibold leading-snug tracking-tight text-foreground break-words text-balance">
                   {data.course.name}
+                </h2>
+                <div className="mt-0.5 text-xs md:text-[13px] text-secondary">
                   {onOpenTeacher && data.course.mainTeacher?.name ? (
                     <button
                       type="button"
@@ -311,18 +317,18 @@ export function CourseDetailDrawer({
                         onOpenTeacher(data.course.mainTeacher!.name, data.course.mainTeacher!.id)
                       }
                       title="查看该老师全部历史课程评分"
-                      className="ml-2 text-sm font-normal text-secondary hover:text-accent hover:underline cursor-pointer"
+                      className="text-left font-normal text-secondary hover:text-accent hover:underline cursor-pointer"
                     >
                       {data.course.mainTeacher.name}
                       {data.course.mainTeacher.title ? ` · ${data.course.mainTeacher.title}` : ""}
                     </button>
                   ) : (
-                    <span className="ml-2 text-sm font-normal text-secondary">
+                    <span>
                       {data.course.mainTeacher?.name || "未知教师"}
                       {data.course.mainTeacher?.title ? ` · ${data.course.mainTeacher.title}` : ""}
                     </span>
                   )}
-                </h2>
+                </div>
               </>
             ) : (
               <h2 className="text-[15px] font-semibold text-foreground">正在加载课程详情…</h2>
@@ -427,7 +433,7 @@ export function CourseDetailDrawer({
                   </div>
                   {data.trends.length === 0 &&
                   data.course.rating.count > 0 &&
-                  (!isTauriRuntime() || !hasJcourseKey) ? (
+                  (!desktop || !hasJcourseKey) ? (
                     <div className="relative h-38 overflow-hidden rounded-lg border border-border/70 bg-surface-subtle/30">
                       {/* Blurred unified trend template preview */}
                       <svg
@@ -466,15 +472,13 @@ export function CourseDetailDrawer({
                       </svg>
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface/40 px-4 text-center backdrop-blur-[1px]">
                         <p className="text-xs font-medium text-foreground">
-                          {isTauriRuntime()
-                            ? "请配置 API 后使用"
-                            : "网页端暂不可用，如需使用请下载应用"}
+                          {desktop ? "请先在设置中连接选课社区" : "网页端暂无法查看评分趋势"}
                         </p>
-                        {isTauriRuntime() ? (
+                        {desktop ? (
                           <Button variant="primary" size="sm" onClick={onOpenSettings}>
                             前往配置
                           </Button>
-                        ) : (
+                        ) : APP_DOWNLOAD_URL && (
                           <Button
                             variant="primary"
                             size="sm"
@@ -525,27 +529,29 @@ export function CourseDetailDrawer({
               )}
 
               {/* Same-code teachers switcher */}
-              {data.sameCodeCourses.length > 0 && (
-                <Card className="p-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      同课其他老师（共 {data.sameCodeCourses.length + 1} 位）
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        onCompareCourses([data.course, ...data.sameCodeCourses].slice(0, 8))
-                      }
-                    >
-                      <GitCompare className="h-3.5 w-3.5 text-accent" />
-                      横向对比
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[data.course, ...data.sameCodeCourses]
-                      .sort((a, b) => b.rating.score - a.rating.score)
-                      .map((item) => {
+              {(() => {
+                const otherTeachers = data.sameCodeCourses.filter((c) => c.id !== data.course.id);
+                if (otherTeachers.length === 0) return null;
+                const allTeachers = [data.course, ...otherTeachers].sort(
+                  (a, b) => b.rating.score - a.rating.score
+                );
+                return (
+                  <Card className="p-3.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        同课其他老师（共 {allTeachers.length} 位）
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onCompareCourses(allTeachers.slice(0, 8))}
+                      >
+                        <GitCompare className="h-3.5 w-3.5 text-accent" />
+                        横向对比
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {allTeachers.map((item) => {
                         const active = item.id === data.course.id;
                         return (
                           <button
@@ -566,9 +572,10 @@ export function CourseDetailDrawer({
                           </button>
                         );
                       })}
-                  </div>
-                </Card>
-              )}
+                    </div>
+                  </Card>
+                );
+              })()}
 
               {/* AI Summary card */}
               <Card className="overflow-hidden">
@@ -637,7 +644,11 @@ export function CourseDetailDrawer({
 
                 <div className="p-4">
                   {data.reviews.length === 0 ? (
-                    <p className="text-xs text-muted">暂无学生评价。</p>
+                    <p className="text-xs text-muted">
+                      {reviewsUnavailable
+                        ? (desktop ? "连接选课社区并加载评价后可生成总结。" : "网页版暂无法用学生评价生成总结。")
+                        : "有学生评价后可生成总结。"}
+                    </p>
                   ) : aiContent ? (
                     <MarkdownView content={aiContent} />
                   ) : (
@@ -657,107 +668,109 @@ export function CourseDetailDrawer({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">
-                    学生评价（{filteredReviews.length} / {data.reviews.length}）
+                    学生评价{data.reviews.length > 0 && `（${filteredReviews.length} / ${data.reviews.length}）`}
                   </h3>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Select
-                      value={semesterFilter}
-                      onChange={(e) => setSemesterFilter(e.target.value)}
-                      className="h-7.5 text-xs"
-                    >
-                      <option value="all">全部学期</option>
-                      {semesters.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </Select>
+                  {data.reviews.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select
+                        value={semesterFilter}
+                        onChange={(e) => setSemesterFilter(e.target.value)}
+                        className="h-7.5 text-xs"
+                      >
+                        <option value="all">全部学期</option>
+                        {semesters.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </Select>
 
-                    <div className="flex rounded-lg border border-border bg-surface p-0.5 text-xs">
-                      {[
-                        { id: "all" as const, label: "全部" },
-                        { id: "5" as const, label: "5★" },
-                        { id: "4" as const, label: "4★" },
-                        { id: "low" as const, label: "≤3★" },
-                      ].map((f) => (
+                      <div className="flex rounded-lg border border-border bg-surface p-0.5 text-xs">
+                        {[
+                          { id: "all" as const, label: "全部" },
+                          { id: "5" as const, label: "5★" },
+                          { id: "4" as const, label: "4★" },
+                          { id: "low" as const, label: "≤3★" },
+                        ].map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setStarFilter(f.id)}
+                            className={cn(
+                              "rounded-md px-2 py-0.5 cursor-pointer transition-colors",
+                              starFilter === f.id
+                                ? "bg-accent text-white font-medium"
+                                : "text-secondary hover:text-foreground"
+                            )}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex rounded-lg border border-border bg-surface p-0.5 text-xs">
                         <button
-                          key={f.id}
                           type="button"
-                          onClick={() => setStarFilter(f.id)}
+                          onClick={() => setSortBy("likes")}
                           className={cn(
-                            "rounded-md px-2 py-0.5 cursor-pointer transition-colors",
-                            starFilter === f.id
-                              ? "bg-accent text-white font-medium"
-                              : "text-secondary hover:text-foreground"
+                            "rounded-md px-2 py-0.5 cursor-pointer",
+                            sortBy === "likes" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
                           )}
                         >
-                          {f.label}
+                          最有用
                         </button>
-                      ))}
+                        <button
+                          type="button"
+                          onClick={() => setSortBy("latest")}
+                          className={cn(
+                            "rounded-md px-2 py-0.5 cursor-pointer",
+                            sortBy === "latest" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
+                          )}
+                        >
+                          最新
+                        </button>
+                      </div>
                     </div>
-
-                    <div className="flex rounded-lg border border-border bg-surface p-0.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setSortBy("likes")}
-                        className={cn(
-                          "rounded-md px-2 py-0.5 cursor-pointer",
-                          sortBy === "likes" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
-                        )}
-                      >
-                        最有用
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSortBy("latest")}
-                        className={cn(
-                          "rounded-md px-2 py-0.5 cursor-pointer",
-                          sortBy === "latest" ? "bg-surface-subtle font-medium text-foreground" : "text-muted"
-                        )}
-                      >
-                        最新
-                      </button>
-                    </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* Keyword search + quick chips */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 min-w-[180px]">
-                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted" />
-                    <Input
-                      value={keyword}
-                      onChange={(e) => setKeyword(e.target.value)}
-                      placeholder="搜索评价关键词（如 给分、点名、作业、期中）…"
-                      className="h-8 pl-8 text-xs"
-                    />
+                {data.reviews.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted" />
+                      <Input
+                        value={keyword}
+                        onChange={(e) => setKeyword(e.target.value)}
+                        placeholder="搜索评价关键词（如 给分、点名、作业、期中）…"
+                        className="h-8 pl-8 text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {REVIEW_KEYWORDS.map((kw) => {
+                        const active = keyword === kw;
+                        return (
+                          <button
+                            key={kw}
+                            type="button"
+                            onClick={() => setKeyword(active ? "" : kw)}
+                            className={cn(
+                              "rounded-md border px-2 py-1 text-[11px] cursor-pointer transition-colors",
+                              active
+                                ? "border-accent bg-accent-soft text-accent font-medium"
+                                : "border-border bg-surface text-secondary hover:text-foreground"
+                            )}
+                          >
+                            {kw}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {REVIEW_KEYWORDS.map((kw) => {
-                      const active = keyword === kw;
-                      return (
-                        <button
-                          key={kw}
-                          type="button"
-                          onClick={() => setKeyword(active ? "" : kw)}
-                          className={cn(
-                            "rounded-md border px-2 py-1 text-[11px] cursor-pointer transition-colors",
-                            active
-                              ? "border-accent bg-accent-soft text-accent font-medium"
-                              : "border-border bg-surface text-secondary hover:text-foreground"
-                          )}
-                        >
-                          {kw}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                )}
 
                 {filteredReviews.length === 0 ? (
-                  data.reviews.length === 0 &&
-                  data.course.rating.count > 0 &&
-                  (!isTauriRuntime() || !hasJcourseKey) ? (
+                  reviewsUnavailable ? (
                     <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
                       {/* Blurred unified review template preview */}
                       <div
@@ -784,16 +797,14 @@ export function CourseDetailDrawer({
                       </div>
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-surface/45 px-5 text-center backdrop-blur-[1px]">
                         <p className="text-xs font-medium text-foreground">
-                          {isTauriRuntime()
-                            ? "请配置 API 后使用"
-                            : "网页端暂不可用，如需使用请下载应用"}
+                          {desktop ? "连接选课社区后可查看学生评价" : "网页端暂无法查看完整学生评价"}
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          {isTauriRuntime() ? (
+                          {desktop ? (
                             <Button variant="primary" size="sm" onClick={onOpenSettings}>
                               前往配置
                             </Button>
-                          ) : (
+                          ) : APP_DOWNLOAD_URL && (
                             <Button
                               variant="primary"
                               size="sm"
@@ -816,7 +827,7 @@ export function CourseDetailDrawer({
                     </div>
                   ) : (
                     <Card className="p-8 text-center text-xs text-muted">
-                      当前筛选条件下暂无评价
+                      {data.reviews.length > 0 ? "当前筛选条件下暂无评价" : "暂无学生评价"}
                     </Card>
                   )
                 ) : (

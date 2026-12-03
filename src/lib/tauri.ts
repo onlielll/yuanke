@@ -52,12 +52,12 @@ export {
   setWebWorkerBaseUrl,
 };
 
-/** 桌面应用下载链接（后续可直接替换为交大云盘链接，或通过 VITE_APP_DOWNLOAD_URL 覆盖） */
+/** 公开桌面安装包链接。 */
 export const APP_DOWNLOAD_URL: string =
   (
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env
       ?.VITE_APP_DOWNLOAD_URL
-  )?.trim() || "https://github.com/onlielll/yuanke/releases";
+  )?.trim() || "";
 
 export function isTauriRuntime(): boolean {
   return (
@@ -183,6 +183,7 @@ const tauriApi = {
     termId: string;
     groupName: string;
     includeLimitedElective: boolean;
+    replaceExisting?: boolean;
   }) => invoke<WatchlistDetail>("import_catalog_group_to_watchlist", params),
   setWatchlistTerm: (watchlistId: string, termId: string | null, groupName: string | null) =>
     invoke<WatchlistSummary>("set_watchlist_term", { watchlistId, termId, groupName }),

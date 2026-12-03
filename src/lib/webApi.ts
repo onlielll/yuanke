@@ -40,7 +40,7 @@ import type {
   WatchlistSummary,
 } from "@/types/ipc";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
-import { isPeCourse, slotsOverlap } from "@/lib/scheduleEngine";
+import { lessonConflictsWithSlots } from "@/lib/scheduleEngine";
 
 const LS_PREFIX = "yuanke_web_v1:";
 const LS_WATCHLISTS = `${LS_PREFIX}watchlists`;
@@ -67,6 +67,15 @@ interface StoredWatchlist {
   createdAt: string;
   updatedAt: string;
 }
+
+interface StoredCatalog {
+  termId: string;
+  lessons: CatalogLesson[];
+  updatedAt: string;
+  scheduleParsingVersion?: number;
+}
+
+const SCHEDULE_PARSING_VERSION = 1;
 
 interface StoredAiProvider {
   provider: AiProviderId;
@@ -346,49 +355,87 @@ const DAY_CHAR: Record<string, number> = {
   "7": 7,
 };
 
-function parseScheduleText(text: string, fallbackLocation: string): TimeSlot[] {
-  const slots: TimeSlot[] = [];
-  if (!text) return slots;
-  const regex =
-    /(?:星期|礼拜|周)([一二三四五六日天1-7])第?(\d{1,2})(?:[-~至到]第?(\d{1,2}))?节(?:\{([^}]*)\})?/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const day = DAY_CHAR[match[1]] ?? 0;
-    const startPeriod = Math.max(1, Math.min(14, Number(match[2])));
-    const endPeriod = Math.max(startPeriod, Math.min(14, Number(match[3] || match[2])));
-    const weeksText = (match[4] || "").trim();
-    let weekMask = 0xffff;
-    if (weeksText) {
-      let mask = 0;
-      for (const seg of weeksText.split(/[,，]/)) {
-        const cleanSeg = seg.trim();
-        if (!cleanSeg) continue;
-        const oddOnly = cleanSeg.includes("单");
-        const evenOnly = cleanSeg.includes("双");
-        const rm = cleanSeg.match(/(\d+)(?:\s*[-~至到]\s*(\d+))?/);
-        if (!rm) continue;
-        const ws = Math.max(1, Number(rm[1]));
-        const we = Math.min(24, Number(rm[2] || rm[1]));
-        for (let w = ws; w <= we; w++) {
-          if (oddOnly && w % 2 === 0) continue;
-          if (evenOnly && w % 2 === 1) continue;
-          mask |= 1 << (w - 1);
-        }
-      }
-      if (mask !== 0) weekMask = mask;
-    }
-    if (day >= 1 && day <= 7) {
-      slots.push({
-        day,
-        startPeriod,
-        endPeriod,
-        weeksText,
-        weekMask,
-        location: fallbackLocation,
-      });
+function parseWeekMask(weeksText: string): number | null {
+  let mask = 0;
+  for (const range of weeksText.replace(/\s/g, "").split(/[,，、]/)) {
+    const match = range.match(/^第?(\d{1,2})周?(?:[-~至到]第?(\d{1,2})周?)?(?:\(([单双])周?\)|([单双]))?周?$/);
+    if (!match) return null;
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (start < 1 || end < start || end > 32) return null;
+    const parity = match[3] ?? match[4];
+    for (let week = start; week <= end; week++) {
+      if (!parity || (week % 2 === 1) === (parity === "单")) mask |= 1 << (week - 1);
     }
   }
+  return mask >>> 0;
+}
+
+function parseScheduleText(text: string, fallbackLocation: string, fallbackWeeks = 0xffff): TimeSlot[] {
+  const slots: TimeSlot[] = [];
+  const normalized = text.normalize("NFKC").replace(/[–—−]/g, "-").replace(/〜/g, "~");
+  const regex =
+    /(?:星期|礼拜|周)\s*([一二三四五六日天1-7])\s*第?\s*(\d{1,2})(?:\s*[-~至到]\s*第?\s*(\d{1,2}))?\s*节(?:\s*(?:\{([^}]*)\}|\(((?:[^()]|\([单双]周?\))*)\)))?/g;
+  for (const match of normalized.matchAll(regex)) {
+    const day = DAY_CHAR[match[1]] ?? 0;
+    const startPeriod = Number(match[2]);
+    const endPeriod = Number(match[3] ?? match[2]);
+    if (startPeriod < 1 || endPeriod < startPeriod || endPeriod > 14) continue;
+    const weeksText = (match[4] ?? match[5] ?? "").trim();
+    slots.push({
+      day,
+      startPeriod,
+      endPeriod,
+      weeksText,
+      weekMask: parseWeekMask(weeksText) ?? fallbackWeeks,
+      location: fallbackLocation,
+    });
+  }
   return slots;
+}
+
+function repairTeacherName(name: string): string {
+  // Course+ ships this spelling with replacement question marks.
+  return name.replace(/Miko[？?]aj[？?]Bojańczyk/g, "Mikołaj Bojańczyk");
+}
+
+function teacherToken(name: string): string {
+  return name.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
+  const catalog = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
+  if (!catalog || catalog.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return catalog;
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_CATALOG, "readwrite");
+    const store = tx.objectStore(STORE_CATALOG);
+    // Read within the write transaction in case the term was refreshed or cleared.
+    const request = store.get(termId);
+    let current: StoredCatalog | null = null;
+    request.onsuccess = () => {
+      current = (request.result as StoredCatalog | undefined) ?? null;
+      if (!current || current.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return;
+      for (const lesson of current.lessons) {
+        lesson.mainTeacher = repairTeacherName(lesson.mainTeacher);
+        lesson.teachers = repairTeacherName(lesson.teachers);
+        const slots = parseScheduleText(lesson.scheduleText, lesson.location).map((slot) => {
+          const previous = lesson.timeSlots.find((oldSlot) =>
+            oldSlot.day === slot.day && oldSlot.startPeriod === slot.startPeriod && oldSlot.endPeriod === slot.endPeriod
+          );
+          if (previous && parseWeekMask(slot.weeksText) === null) {
+            return { ...slot, weekMask: previous.weekMask };
+          }
+          return slot;
+        });
+        if (slots.length > 0) lesson.timeSlots = slots;
+      }
+      current.scheduleParsingVersion = SCHEDULE_PARSING_VERSION;
+      store.put(current, termId);
+    };
+    tx.oncomplete = () => resolve(current);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 function parseJcBitmaskRuns(jc: number): Array<[number, number]> {
@@ -414,7 +461,10 @@ function normalizeCatalogLesson(row: any, termId: string): CatalogLesson | null 
   if (!code) return null;
   const location = String(row.cdmc || row.jxdd || "").trim();
   const scheduleText = String(row.sksj || "").trim();
-  let timeSlots = parseScheduleText(scheduleText, location);
+  const rawWeekMask = row.zcd == null || String(row.zcd).trim() === "" ? NaN : Number(row.zcd);
+  const fallbackWeeks = Number.isInteger(rawWeekMask) && rawWeekMask >= 0 && rawWeekMask <= 0xffffffff
+    ? rawWeekMask : 0xffff;
+  let timeSlots = parseScheduleText(scheduleText, location, fallbackWeeks);
   if (timeSlots.length === 0 && Number(row.xqj) >= 1 && Number(row.xqj) <= 7) {
     const runs = parseJcBitmaskRuns(Number(row.jc || 0));
     timeSlots = runs.map(([s, e]) => ({
@@ -422,15 +472,15 @@ function normalizeCatalogLesson(row: any, termId: string): CatalogLesson | null 
       startPeriod: s,
       endPeriod: e,
       weeksText: "",
-      weekMask: Number(row.zcd || 0xffff),
+      weekMask: fallbackWeeks,
       location,
     }));
   }
   const jxbmc = String(row.jxbmc || "").trim();
-  const mainTeacher = String(row.zjs || "").trim();
+  const rawMainTeacher = String(row.zjs || "").trim();
   const jxbId =
     String(row.jxb_id || "").trim() ||
-    `${termId}_${code}_${jxbmc || mainTeacher || Math.random().toString(36).slice(2, 8)}`;
+    `${termId}_${code}_${jxbmc || rawMainTeacher || Math.random().toString(36).slice(2, 8)}`;
 
   return {
     termId,
@@ -440,8 +490,8 @@ function normalizeCatalogLesson(row: any, termId: string): CatalogLesson | null 
     name: String(row.kcmc || code).trim(),
     credit: Number(row.xf || 0) || 0,
     department: String(row.kkxy || "").trim(),
-    mainTeacher,
-    teachers: String(row.jszc || mainTeacher || "").trim(),
+    mainTeacher: repairTeacherName(rawMainTeacher),
+    teachers: repairTeacherName(String(row.jszc || rawMainTeacher).trim()),
     scheduleText,
     timeSlots,
     location,
@@ -490,7 +540,7 @@ function normalizeCourseItem(raw: any, existing?: CourseItem | null, stars?: Set
     ? {
         id: Number(mt.id) || 0,
         code: String(mt.tid || mt.code || ""),
-        name: String(mt.name || ""),
+        name: repairTeacherName(String(mt.name || "")),
         department: String(mt.department || ""),
         title: String(mt.title || ""),
       }
@@ -654,7 +704,11 @@ async function upsertCourseCache(course: CourseItem): Promise<void> {
 async function getAllCachedCourses(): Promise<CourseItem[]> {
   const stars = loadStars();
   const list = await idbGetAll<CourseItem>(STORE_COURSES);
-  return list.map((c) => ({ ...c, starred: stars.has(c.id) }));
+  return list.map((c) => ({
+    ...c,
+    mainTeacher: c.mainTeacher && { ...c.mainTeacher, name: repairTeacherName(c.mainTeacher.name) },
+    starred: stars.has(c.id),
+  }));
 }
 
 async function buildWatchlistDetail(w: StoredWatchlist): Promise<WatchlistDetail> {
@@ -721,6 +775,15 @@ function downloadBlob(filename: string, content: string, mime: string): void {
   URL.revokeObjectURL(url);
 }
 
+function csvText(text: string): string {
+  const first = text.replace(/^[\p{White_Space}\p{Cc}\uFEFF]+/u, "");
+  return /^[=+\-@＝＋－＠]/.test(first) || /^[\t\r\n]/.test(text) ? `'${text}` : text;
+}
+
+function catalogGroupNames(composition: string): string[] {
+  return composition.split(/[;；]/).map((name) => name.trim()).filter((name) => name && name !== "无");
+}
+
 // ---------- Web API Implementation ----------
 
 export const webApi = {
@@ -734,7 +797,7 @@ export const webApi = {
         fingerprint: ready ? "云端公共缓存" : null,
         storageBackend: ready ? "file_0600" : "none",
       },
-      username: ready ? "免密公共课评已就绪" : null,
+      username: null,
       role: ready ? "web_public" : null,
       aiPrivacyAccepted: cfg.aiPrivacyAccepted,
       rateLimitHits: 0,
@@ -901,8 +964,11 @@ export const webApi = {
 
   async deleteWatchlist(watchlistId: string): Promise<void> {
     const list = loadWatchlists();
-    if (list.length <= 1) return;
+    if (list.length <= 1 || !list.some((watchlist) => watchlist.id === watchlistId)) return;
     saveWatchlists(list.filter((w) => w.id !== watchlistId));
+    const picks = loadPicks();
+    delete picks[watchlistId];
+    savePicks(picks);
   },
 
   async parseCourseCodes(rawText: string): Promise<ParsedCodesResult> {
@@ -1013,21 +1079,38 @@ export const webApi = {
       }
 
       try {
-        const first = await this.searchCourses({ query: code, page: 1, pageSize: 100 });
+        const searchWithRetry = async (page: number) => {
+          try {
+            return await this.searchCourses({ query: code, page, pageSize: 100 });
+          } catch {
+            await new Promise((r) => setTimeout(r, 350));
+            return await this.searchCourses({ query: code, page, pageSize: 100 });
+          }
+        };
+        const first = await searchWithRetry(1);
+        let matchedAny = first.items.some((item) => item.code === code);
         const totalPages = Math.min(20, Math.ceil(first.total / 100));
         for (let p = 2; p <= totalPages; p++) {
           if (syncCancelled) break;
-          await this.searchCourses({ query: code, page: p, pageSize: 100 });
+          const next = await searchWithRetry(p);
+          if (!matchedAny && next.items.some((item) => item.code === code)) {
+            matchedAny = true;
+          }
         }
         if (!syncCancelled) {
-          syncedMap[code] = Date.now();
-          localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(syncedMap));
-          processed += 1;
+          if (matchedAny) {
+            syncedMap[code] = Date.now();
+            localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(syncedMap));
+            processed += 1;
+          }
         }
       } catch (e) {
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
       }
+    }
+    if (failed > 0 && processed > 0) {
+      errorMessage = `已更新 ${processed} 门课评分，另有 ${failed} 门因网络波动失败，可点击「同步评分」重试。`;
     }
 
     syncListeners.forEach((cb) =>
@@ -1187,7 +1270,7 @@ export const webApi = {
     if (!cachedCourse) throw new Error("未找到该课程数据");
     const allCourses = await getAllCachedCourses();
     const sameCodeCourses = allCourses
-      .filter((c) => c.code === cachedCourse!.code)
+      .filter((c) => c.code === cachedCourse!.code && c.id !== courseId)
       .sort((a, b) => (b.rating.score || 0) - (a.rating.score || 0));
 
     const offeredSemesters = Array.from(
@@ -1198,7 +1281,7 @@ export const webApi = {
       course: { ...cachedCourse, starred: stars.has(courseId) },
       reviews,
       trends,
-      sameCodeCourses: sameCodeCourses.length > 0 ? sameCodeCourses : [cachedCourse],
+      sameCodeCourses,
       offeredSemesters,
       aiSummary: cachedAi,
     };
@@ -1423,12 +1506,12 @@ export const webApi = {
     return rec;
   },
 
-  async exportExcel(params: {
+  async exportExcel(_params: {
     filePath: string;
     watchlistId?: string | null;
     courseIds?: number[] | null;
   }): Promise<ExportResult> {
-    return this.exportCsv(params);
+    throw new Error("请在桌面端导出 Excel 工作簿。");
   },
 
   async exportCsv(params: {
@@ -1448,14 +1531,14 @@ export const webApi = {
     const header = "课号,课程名,授课教师,学分,开课院系,评分,点评数,最近开课";
     const rows = courses.map((c) =>
       [
-        c.code,
-        c.name,
-        c.mainTeacher?.name || "",
+        csvText(c.code),
+        csvText(c.name),
+        csvText(c.mainTeacher?.name || ""),
         c.credit,
-        c.department,
+        csvText(c.department),
         (c.rating.score || c.rating.avg).toFixed(1),
         c.rating.count,
-        c.lastSemester,
+        csvText(c.lastSemester),
       ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(",")
@@ -1500,11 +1583,7 @@ export const webApi = {
 
   async syncCatalogSemester(termId: string, forceRefresh = false): Promise<CatalogSyncResult> {
     if (!forceRefresh) {
-      const existing = await idbGet<{
-        termId: string;
-        lessons: CatalogLesson[];
-        updatedAt: string;
-      }>(STORE_CATALOG, termId);
+      const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
       if (existing && existing.lessons.length > 0) {
         const codes = new Set(existing.lessons.map((l) => l.code));
         return {
@@ -1528,7 +1607,9 @@ export const webApi = {
     }
     const lessons = Array.from(dedup.values());
     const updatedAt = nowIso();
-    await idbPut(STORE_CATALOG, termId, { termId, lessons, updatedAt });
+    await idbPut<StoredCatalog>(STORE_CATALOG, termId, {
+      termId, lessons, updatedAt, scheduleParsingVersion: SCHEDULE_PARSING_VERSION,
+    });
     const codes = new Set(lessons.map((l) => l.code));
     return {
       termId,
@@ -1545,9 +1626,7 @@ export const webApi = {
     const q = (query || "").trim().toLowerCase();
     const map = new Map<string, { lessons: number; codes: Set<string> }>();
     for (const l of data.lessons) {
-      for (const part of l.jxbzc.split(/[;；]/)) {
-        const name = part.trim();
-        if (!name || name === "无") continue;
+      for (const name of catalogGroupNames(l.jxbzc)) {
         if (q && !name.toLowerCase().includes(q)) continue;
         const cur = map.get(name) ?? { lessons: 0, codes: new Set() };
         cur.lessons += 1;
@@ -1562,7 +1641,7 @@ export const webApi = {
   },
 
   async queryCatalogLessons(input: CatalogQueryInput): Promise<CatalogQueryResult> {
-    const data = await idbGet<{ lessons: CatalogLesson[] }>(STORE_CATALOG, input.termId);
+    const data = await getCachedCatalog(input.termId);
     if (!data) return { items: [], total: 0 };
     const q = (input.query || "").trim().toLowerCase();
     const nat = (input.nature || "").trim();
@@ -1572,7 +1651,7 @@ export const webApi = {
     const filtered = data.lessons.filter((l) => {
       if (code && l.code !== code) return false;
       if (nat && !l.courseNature.includes(nat)) return false;
-      if (grp && !l.jxbzc.includes(grp)) return false;
+      if (grp && !catalogGroupNames(l.jxbzc).includes(grp)) return false;
       if (input.onlyRequired && !l.courseNature.includes("必修")) return false;
       if (q) {
         const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.courseNature} ${l.note}`.toLowerCase();
@@ -1594,11 +1673,12 @@ export const webApi = {
     termId: string;
     groupName: string;
     includeLimitedElective: boolean;
+    replaceExisting?: boolean;
   }): Promise<WatchlistDetail> {
     const data = await idbGet<{ lessons: CatalogLesson[] }>(STORE_CATALOG, params.termId);
     const codes = new Set<string>();
     for (const l of data?.lessons ?? []) {
-      if (!l.jxbzc.includes(params.groupName)) continue;
+      if (!catalogGroupNames(l.jxbzc).includes(params.groupName)) continue;
       if (
         l.courseNature.includes("必修") ||
         (params.includeLimitedElective && l.courseNature.includes("限选"))
@@ -1606,8 +1686,29 @@ export const webApi = {
         codes.add(l.code);
       }
     }
-    await this.setWatchlistTerm(params.watchlistId, params.termId, params.groupName);
-    return this.addCodesToWatchlist(params.watchlistId, Array.from(codes));
+    if (codes.size === 0) throw new Error("未找到该专业可载入的课程，请检查学期、专业与选课范围。");
+
+    const list = loadWatchlists();
+    const found = list.find((w) => w.id === params.watchlistId);
+    if (!found) throw new Error("方案不存在");
+    const timestamp = nowIso();
+    const existing = new Set(params.replaceExisting ? [] : found.codes.map((c) => c.code));
+    found.codes = [
+      ...(params.replaceExisting ? [] : found.codes),
+      ...Array.from(codes).filter((code) => !existing.has(code)).map((code) => ({
+        code, note: "", addedAt: timestamp,
+      })),
+    ];
+    found.termId = params.termId;
+    found.groupName = params.groupName;
+    found.updatedAt = timestamp;
+    saveWatchlists(list);
+    if (params.replaceExisting) {
+      const picks = loadPicks();
+      delete picks[found.id];
+      savePicks(picks);
+    }
+    return buildWatchlistDetail(found);
   },
 
   async setWatchlistTerm(
@@ -1633,9 +1734,7 @@ export const webApi = {
     const list = loadWatchlists();
     const found = list.find((w) => w.id === watchlistId) ?? list[0];
     const targetTerm = termId || found.termId || "";
-    const catalogData = targetTerm
-      ? await idbGet<{ lessons: CatalogLesson[]; updatedAt: string }>(STORE_CATALOG, targetTerm)
-      : null;
+    const catalogData = targetTerm ? await getCachedCatalog(targetTerm) : null;
     const allCourses = await getAllCachedCourses();
     const picksStore = loadPicks();
     const planPicks = picksStore[found.id]?.[targetTerm] ?? {};
@@ -1654,43 +1753,35 @@ export const webApi = {
       coursesByCode.set(c.code, arr);
     }
 
-    // First pass: collect picked slots for conflict detection (exempting PE courses)
-    const pickedEntries: Array<{ code: string; name: string; slots: TimeSlot[] }> = [];
+    // Compare every offered class with the other classes already picked in this plan.
+    const pickedLessons = new Map<string, CatalogLesson>();
     for (const item of found.codes) {
       const pickedJxb = planPicks[item.code];
       if (!pickedJxb) continue;
       const lesson = (lessonsByCode.get(item.code) ?? []).find((l) => l.jxbId === pickedJxb);
-      if (lesson && !isPeCourse(lesson)) {
-        pickedEntries.push({
-          code: item.code,
-          name: lesson.name,
-          slots: lesson.timeSlots,
-        });
-      }
+      if (lesson) pickedLessons.set(item.code, lesson);
     }
 
     const entries: ScheduleCourseEntry[] = found.codes.map((item) => {
       const lessons = lessonsByCode.get(item.code) ?? [];
       const cachedCourses = coursesByCode.get(item.code) ?? [];
-      const pickedJxbId = planPicks[item.code] ?? null;
+      const pickedJxbId = pickedLessons.get(item.code)?.jxbId ?? null;
+      const coursesByTeacher = new Map<string, CourseItem>();
+      for (const course of cachedCourses) {
+        const name = teacherToken(course.mainTeacher?.name ?? "");
+        if (name && !coursesByTeacher.has(name)) coursesByTeacher.set(name, course);
+      }
 
       const offeredClasses: OfferedClassView[] = lessons.map((lesson) => {
-        const matchedCourse =
-          cachedCourses.find(
-            (c) =>
-              c.mainTeacher?.name &&
-              (lesson.mainTeacher.includes(c.mainTeacher.name) ||
-                lesson.teachers.includes(c.mainTeacher.name))
-          ) ?? null;
+        const matchedCourse = [lesson.mainTeacher, ...lesson.teachers.split(/[,，]/)]
+          .map(teacherToken)
+          .map((name) => coursesByTeacher.get(name))
+          .find(Boolean) ?? null;
 
         const conflictsWith: string[] = [];
-        if (!isPeCourse(lesson) && lesson.timeSlots.length > 0) {
-          for (const other of pickedEntries) {
-            if (other.code === item.code) continue;
-            const clash = lesson.timeSlots.some((s) =>
-              other.slots.some((os) => slotsOverlap(s, os))
-            );
-            if (clash) conflictsWith.push(`${other.code} ${other.name}`);
+        for (const other of pickedLessons.values()) {
+          if (other.code !== item.code && lessonConflictsWithSlots(lesson, other.timeSlots)) {
+            conflictsWith.push(`${other.code} ${other.name}`);
           }
         }
 

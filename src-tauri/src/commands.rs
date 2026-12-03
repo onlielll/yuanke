@@ -323,12 +323,7 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
         .map_err(|_| AppError::Network)?;
     let release: GithubRelease = match response.status() {
         status if status.is_success() => response_json(response).await?,
-        StatusCode::NOT_FOUND => GithubRelease {
-            tag_name: CURRENT_VERSION.into(),
-            html_url: "https://github.com/onlielll/yuanke/releases".into(),
-            body: None,
-            published_at: None,
-        },
+        StatusCode::NOT_FOUND => return Err("暂时无法检查更新（HTTP 404）".into()),
         status => return Err(format!("查询更新失败（HTTP {}）", status.as_u16())),
     };
     let latest = release_version(&release.tag_name);
@@ -744,6 +739,7 @@ pub async fn import_catalog_group_to_watchlist(
     term_id: String,
     group_name: String,
     include_limited_elective: bool,
+    replace_existing: Option<bool>,
 ) -> Result<WatchlistDetail, String> {
     validate_term_id(&term_id)?;
     let group_name = group_name.trim();
@@ -756,6 +752,7 @@ pub async fn import_catalog_group_to_watchlist(
             &term_id,
             group_name,
             include_limited_elective,
+            replace_existing.unwrap_or_default(),
         )
     })?)
 }

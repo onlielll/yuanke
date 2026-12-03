@@ -48,14 +48,11 @@ export function isPeCourse(input: {
   department?: string;
   courseNature?: string;
 }): boolean {
-  const code = (input.code || "").toUpperCase();
-  const name = input.name || "";
-  const dept = input.department || "";
+  const dept = input.department?.trim() ?? "";
   return (
-    code.startsWith("PE") ||
-    code.startsWith("TH") && name.includes("体育") ||
-    name.includes("体育") ||
-    dept.includes("体育")
+    /^体育(?:系|部|学院)?(?:[（(].*[）)])?$/.test(dept) ||
+    !!input.courseNature?.includes("体育") ||
+    (dept === "" && !!input.code?.trim().toUpperCase().startsWith("PE"))
   );
 }
 
@@ -65,44 +62,23 @@ export function slotsOverlap(
 ): boolean {
   if (a.day !== b.day) return false;
   if (a.endPeriod < b.startPeriod || b.endPeriod < a.startPeriod) return false;
-  if (a.weekMask !== 0 && b.weekMask !== 0 && (a.weekMask & b.weekMask) === 0) {
-    return false;
-  }
-  return true;
+  return (a.weekMask & b.weekMask) !== 0;
+}
+
+export function isUnrecognizedCourse(entry: ScheduleCourseEntry): boolean {
+  return entry.offeredClasses.length === 0 && (!entry.courseName || entry.courseName === entry.code);
 }
 
 export function lessonConflictsWithSlots(
   lesson: CatalogLesson,
-  occupied: Array<{ day: number; startPeriod: number; endPeriod: number; weekMask: number }>,
-  exemptPe = true
+  occupied: Array<{ day: number; startPeriod: number; endPeriod: number; weekMask: number }>
 ): boolean {
-  if (exemptPe && isPeCourse(lesson)) return false;
-  if (lesson.timeSlots.length === 0) return false;
-  for (const s of lesson.timeSlots) {
-    for (const occ of occupied) {
-      if (slotsOverlap(s, occ)) return true;
-    }
-  }
-  return false;
+  return lesson.timeSlots.some((slot) => occupied.some((other) => slotsOverlap(slot, other)));
 }
 
-export function collectOccupiedSlots(
-  entries: ScheduleCourseEntry[],
-  exemptPe = true
-): TimeSlot[] {
+export function collectOccupiedSlots(entries: ScheduleCourseEntry[]): TimeSlot[] {
   const result: TimeSlot[] = [];
   for (const entry of entries) {
-    if (
-      exemptPe &&
-      isPeCourse({
-        code: entry.code,
-        name: entry.courseName,
-        department: entry.department,
-        courseNature: entry.courseNature,
-      })
-    ) {
-      continue;
-    }
     const picked = entry.offeredClasses.find((c) => c.picked);
     if (picked) {
       result.push(...picked.lesson.timeSlots);
@@ -114,7 +90,7 @@ export function collectOccupiedSlots(
       const patterns = new Set(
         withSlots.map((c) =>
           c.lesson.timeSlots
-            .map((s) => `${s.day}-${s.startPeriod}-${s.endPeriod}`)
+            .map((s) => `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`)
             .sort()
             .join("|")
         )
@@ -141,16 +117,6 @@ export function generateAutoSchedules(
   const fixedOccupiedSlots: TimeSlot[] = [];
   for (const e of entries) {
     if (selectedCodes.has(e.code)) continue;
-    if (
-      isPeCourse({
-        code: e.code,
-        name: e.courseName,
-        department: e.department,
-        courseNature: e.courseNature,
-      })
-    ) {
-      continue;
-    }
     const picked = e.offeredClasses.find((c) => c.picked);
     if (picked) {
       fixedOccupiedSlots.push(...picked.lesson.timeSlots);
@@ -160,22 +126,10 @@ export function generateAutoSchedules(
   const activeEntries = entries
     .filter((e) => selectedCodes.has(e.code) && e.offeredClasses.length > 0)
     .map((e) => {
-      const peExempt = isPeCourse({
-        code: e.code,
-        name: e.courseName,
-        department: e.department,
-        courseNature: e.courseNature,
-      });
       // Filter out classes that already clash with kept picked classes BEFORE capping candidates
-      const viable = peExempt
-        ? e.offeredClasses
-        : e.offeredClasses.filter(
-            (c) =>
-              c.lesson.timeSlots.length === 0 ||
-              !c.lesson.timeSlots.some((s) =>
-                fixedOccupiedSlots.some((occ) => slotsOverlap(s, occ))
-              )
-          );
+      const viable = e.offeredClasses.filter(
+        (c) => !lessonConflictsWithSlots(c.lesson, fixedOccupiedSlots)
+      );
       const sorted = [...viable].sort((a, b) => {
         if (a.picked !== b.picked) return a.picked ? -1 : 1;
         const sa = a.matchedCourse?.rating.score ?? 0;
@@ -198,7 +152,6 @@ export function generateAutoSchedules(
       return {
         entry: e,
         candidates: Array.from(byPattern.values()).slice(0, 12),
-        peExempt,
       };
     })
     // Order by fewest candidates first for fast backtracking pruning
@@ -221,31 +174,16 @@ export function generateAutoSchedules(
       solutions.push([...chosen]);
       return;
     }
-    const { entry, candidates, peExempt } = activeEntries[idx];
+    const { entry, candidates } = activeEntries[idx];
     for (const cand of candidates) {
       exploredNodes += 1;
       if (exploredNodes >= MAX_NODES) return;
 
-      const slots = cand.lesson.timeSlots;
-      let clash = false;
-      if (!peExempt && slots.length > 0) {
-        for (const s of slots) {
-          for (const occ of occupiedSlots) {
-            if (slotsOverlap(s, occ)) {
-              clash = true;
-              break;
-            }
-          }
-          if (clash) break;
-        }
-      }
-      if (clash) continue;
+      if (lessonConflictsWithSlots(cand.lesson, occupiedSlots)) continue;
 
       chosen.push({ entry, offered: cand });
       const prevLen = occupiedSlots.length;
-      if (!peExempt) {
-        occupiedSlots.push(...slots);
-      }
+      occupiedSlots.push(...cand.lesson.timeSlots);
       dfs(idx + 1);
       occupiedSlots.length = prevLen;
       chosen.pop();
@@ -457,7 +395,7 @@ export function computeSharedFreeWindows(
     for (const w of TIME_WINDOWS) {
       const busy = combined.some((occ) =>
         slotsOverlap(
-          { day, startPeriod: w.startPeriod, endPeriod: w.endPeriod, weekMask: 0 },
+          { day, startPeriod: w.startPeriod, endPeriod: w.endPeriod, weekMask: 0xffffff },
           occ
         )
       );

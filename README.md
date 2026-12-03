@@ -3,7 +3,7 @@
 开源、跨平台的上海交通大学选课排课与课程评价助手，提供 **网页版** 与 **macOS / Windows 桌面客户端** 双端形态。
 
 - **在线网页版（开箱即用）**：[https://yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
-- **桌面客户端下载**：前往 [GitHub Releases](https://github.com/onlielll/yuanke/releases) 下载对应安装包
+- **桌面客户端下载**：公开下载地址待发布。部署网页版时可通过 `VITE_APP_DOWNLOAD_URL` 提供公开安装包入口。
   - macOS（Apple Silicon）：`aarch64.dmg`
   - macOS（Intel）：`x64.dmg`
   - Windows：`x64-setup.exe`

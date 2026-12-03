@@ -1,4 +1,5 @@
 import React from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   ClipboardPaste,
   FileSpreadsheet,
@@ -10,10 +11,10 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { api, onJwExtracted, pickImportFile } from "@/lib/tauri";
+import { api, isTauriRuntime, onJwExtracted, pickImportFile } from "@/lib/tauri";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
 import { cn, extractErrorMessage } from "@/lib/utils";
-import type { CatalogGroupOption, CatalogSemester, JwExtractedEvent } from "@/types/ipc";
+import type { JwExtractedEvent } from "@/types/ipc";
 import { Badge, Button, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
 
 export type ImportTab = "catalog" | "jw" | "paste" | "jcourse";
@@ -39,24 +40,24 @@ export function ImportWatchlistDialog({
   hasJcourseKey: boolean;
   onImported: (addedCodes: string[], autoSync: boolean) => void;
 }) {
-  const [tab, setTab] = React.useState<ImportTab>(initialTab);
+  const desktop = isTauriRuntime();
+  const availableTab = desktop || initialTab === "paste" ? initialTab : "catalog";
+  const [tab, setTab] = React.useState<ImportTab>(availableTab);
   const [autoSync, setAutoSync] = React.useState(true);
 
   React.useEffect(() => {
     if (open) {
-      setTab(initialTab);
+      setTab(availableTab);
     }
-  }, [open, initialTab]);
+  }, [open, availableTab]);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [info, setInfo] = React.useState<string | null>(null);
 
   // Tab 1: Course+ Major / Class Catalog
-  const [semesters, setSemesters] = React.useState<CatalogSemester[]>([]);
-  const [selectedTerm, setSelectedTerm] = React.useState(initialTermId || "");
-  const [catalogLoading, setCatalogLoading] = React.useState(false);
+  const [chosenTerm, setChosenTerm] = React.useState("");
   const [groupQuery, setGroupQuery] = React.useState("");
-  const [groups, setGroups] = React.useState<CatalogGroupOption[]>([]);
+  const [debouncedGroupQuery, setDebouncedGroupQuery] = React.useState("");
   const [selectedGroup, setSelectedGroup] = React.useState<string | null>(null);
   const [includeLimited, setIncludeLimited] = React.useState(true);
   const [replaceExisting, setReplaceExisting] = React.useState(true);
@@ -71,64 +72,49 @@ export function ImportWatchlistDialog({
   const [fileName, setFileName] = React.useState<string | null>(null);
   const fileParseSeqRef = React.useRef(0);
 
-  // Load semesters when opening Catalog tab
   React.useEffect(() => {
-    if (!open) {
-      fileParseSeqRef.current += 1;
-      setError(null);
-      setInfo(null);
-      return;
-    }
-    if (tab === "catalog" && semesters.length === 0) {
-      setCatalogLoading(true);
-      setError(null);
-      api
-        .listCatalogSemesters(false)
-        .then((list) => {
-          setSemesters(list);
-          if (!selectedTerm && list.length > 0) {
-            setSelectedTerm(initialTermId || list[0].termId);
-          }
-        })
-        .catch((e) => setError(extractErrorMessage(e)))
-        .finally(() => setCatalogLoading(false));
-    }
-  }, [open, tab]);
+    if (open) return;
+    fileParseSeqRef.current += 1;
+    setError(null);
+    setInfo(null);
+    setChosenTerm("");
+    setSelectedGroup(null);
+  }, [open, watchlistId]);
 
-  // Ensure selected semester catalog is synced locally, then load groups
+  const catalogOpen = open && tab === "catalog";
+  const semestersQuery = useQuery({
+    queryKey: ["catalog-semesters"],
+    queryFn: () => api.listCatalogSemesters(false),
+    enabled: catalogOpen,
+    retry: false,
+  });
+  const semesters = semestersQuery.data ?? [];
+  const preferredTerm = chosenTerm || initialTermId;
+  const selectedTerm = semesters.find((s) => s.termId === preferredTerm)?.termId ?? semesters[0]?.termId ?? "";
+  const catalogQuery = useQuery({
+    queryKey: ["catalog-sync", selectedTerm],
+    queryFn: () => api.syncCatalogSemester(selectedTerm, false),
+    enabled: catalogOpen && !!selectedTerm && !semestersQuery.isFetching,
+    retry: false,
+  });
   React.useEffect(() => {
-    if (!open || tab !== "catalog" || !selectedTerm) return;
-    let cancelled = false;
-    const loadGroups = async () => {
-      setCatalogLoading(true);
-      setError(null);
-      try {
-        const sem = semesters.find((s) => s.termId === selectedTerm);
-        if (sem && !sem.cached) {
-          await api.syncCatalogSemester(selectedTerm, false);
-          if (cancelled) return;
-          setSemesters((prev) =>
-            prev.map((s) => (s.termId === selectedTerm ? { ...s, cached: true } : s))
-          );
-        }
-        const list = await api.listCatalogGroups(selectedTerm, groupQuery.trim() || null);
-        if (!cancelled) setGroups(list);
-      } catch (e) {
-        if (!cancelled) setError(extractErrorMessage(e));
-      } finally {
-        if (!cancelled) setCatalogLoading(false);
-      }
-    };
-    const timer = setTimeout(loadGroups, groupQuery ? 180 : 0);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [open, tab, selectedTerm, groupQuery]);
+    const timer = setTimeout(() => setDebouncedGroupQuery(groupQuery.trim()), 180);
+    return () => clearTimeout(timer);
+  }, [groupQuery]);
+  const searchPending = groupQuery.trim() !== debouncedGroupQuery;
+  const groupsQuery = useQuery({
+    queryKey: ["catalog-groups", selectedTerm, debouncedGroupQuery],
+    queryFn: () => api.listCatalogGroups(selectedTerm, debouncedGroupQuery || null),
+    enabled: catalogOpen && catalogQuery.isSuccess && !catalogQuery.isFetching && !searchPending,
+    retry: false,
+  });
+  const groups = groupsQuery.data ?? [];
+  const catalogLoading = semestersQuery.isFetching || catalogQuery.isFetching || searchPending || groupsQuery.isFetching;
+  const catalogError = semestersQuery.error || catalogQuery.error || groupsQuery.error;
 
   // Listen to jw:extracted events
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !desktop) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
     onJwExtracted((ev) => {
@@ -154,7 +140,7 @@ export function ImportWatchlistDialog({
       disposed = true;
       unlisten?.();
     };
-  }, [open]);
+  }, [open, desktop]);
 
   // Paste preview extraction
   React.useEffect(() => {
@@ -164,21 +150,16 @@ export function ImportWatchlistDialog({
   }, [rawText, tab, fileName]);
 
   const handleImportCatalogGroup = async () => {
-    if (!selectedTerm || !selectedGroup) return;
+    if (!selectedTerm || !selectedGroup || !groups.some((group) => group.name === selectedGroup)) return;
     setLoading(true);
     setError(null);
     try {
-      if (replaceExisting) {
-        const existing = await api.getWatchlistDetail(watchlistId);
-        for (const g of existing.groups) {
-          await api.removeCodeFromWatchlist(watchlistId, g.code);
-        }
-      }
       const detail = await api.importCatalogGroupToWatchlist({
         watchlistId,
         termId: selectedTerm,
         groupName: selectedGroup,
         includeLimitedElective: includeLimited,
+        replaceExisting,
       });
       const codes = detail.groups.map((g) => g.code);
       onImported(codes, autoSync);
@@ -264,6 +245,18 @@ export function ImportWatchlistDialog({
         if (intersection.length > 0) finalCodes = intersection;
       }
       await api.addCodesToWatchlist(watchlistId, finalCodes);
+      if (!initialTermId) {
+        try {
+          const list = semesters.length > 0 ? semesters : await api.listCatalogSemesters(false);
+          const latestTerm = list[0]?.termId;
+          if (latestTerm) {
+            await api.setWatchlistTerm(watchlistId, latestTerm, null);
+            await api.syncCatalogSemester(latestTerm, false).catch(() => {});
+          }
+        } catch {
+          // Non-fatal: codes are already saved even if term list is temporarily unreachable
+        }
+      }
       onImported(finalCodes, autoSync);
       setRawText("");
       setExtractedCodes([]);
@@ -306,13 +299,15 @@ export function ImportWatchlistDialog({
       onClose={onClose}
       title={isOnboarding ? "欢迎使用源课 · 快速开始" : `导入课表 · ${watchlistName}`}
       subtitle={
-        isOnboarding
+        !desktop
+          ? "按专业载入本学期课表，或直接粘贴课号"
+          : isOnboarding
           ? "先选你的专业一键载入本学期周课表与公开评分，也可切换到教务读取或文件导入"
           : "按专业快速载入当学期开课、从教务网读取，或直接粘贴课号"
       }
       maxWidth="max-w-2xl"
       footer={
-        <div className="flex w-full items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           {tab !== "jcourse" ? (
             <label className="flex items-center gap-2 text-xs text-secondary select-none cursor-pointer">
               <input
@@ -334,7 +329,7 @@ export function ImportWatchlistDialog({
             {tab === "catalog" && (
               <Button
                 variant="primary"
-                disabled={!selectedGroup || loading}
+                disabled={catalogLoading || loading || !groups.some((group) => group.name === selectedGroup)}
                 onClick={handleImportCatalogGroup}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -354,7 +349,7 @@ export function ImportWatchlistDialog({
                 onClick={handleSubmitPastedCodes}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                导入 {extractedCodes.length} 门课
+                导入 {extractedCodes.length} 个课号
               </Button>
             )}
           </div>
@@ -362,13 +357,13 @@ export function ImportWatchlistDialog({
       }
     >
       {/* Segmented Tabs */}
-      <div className="mb-4 grid grid-cols-4 gap-1 rounded-xl bg-surface-subtle p-1">
+      <div className={cn("mb-4 grid gap-1 rounded-xl bg-surface-subtle p-1", desktop ? "grid-cols-4" : "grid-cols-2")}>
         {[
           { id: "catalog" as const, icon: GraduationCap, label: "按专业载入" },
           { id: "jw" as const, icon: School, label: "教务网读取" },
-          { id: "paste" as const, icon: ClipboardPaste, label: "粘贴 / 文件" },
+          { id: "paste" as const, icon: ClipboardPaste, label: desktop ? "粘贴 / 文件" : "粘贴课号" },
           { id: "jcourse" as const, icon: Globe, label: "社区已选" },
-        ].map((item) => {
+        ].filter((item) => desktop || item.id === "catalog" || item.id === "paste").map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
           return (
@@ -403,8 +398,9 @@ export function ImportWatchlistDialog({
               <Select
                 value={selectedTerm}
                 onChange={(e) => {
-                  setSelectedTerm(e.target.value);
+                  setChosenTerm(e.target.value);
                   setSelectedGroup(null);
+                  setError(null);
                 }}
                 wrapperClassName="w-48"
               >
@@ -426,7 +422,11 @@ export function ImportWatchlistDialog({
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-muted" />
             <Input
               value={groupQuery}
-              onChange={(e) => setGroupQuery(e.target.value)}
+              onChange={(e) => {
+                setGroupQuery(e.target.value);
+                setSelectedGroup(null);
+                setError(null);
+              }}
               placeholder="输入年级、专业或行政班名称筛选（如 2024计算机、电院信息类、机械）…"
               className="pl-8.5"
             />
@@ -437,6 +437,10 @@ export function ImportWatchlistDialog({
               <div className="flex h-full items-center justify-center gap-2 text-xs text-muted">
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
                 正在准备该学期开课目录…
+              </div>
+            ) : catalogError ? (
+              <div className="flex h-full items-center justify-center p-3 text-center text-xs text-bad">
+                {extractErrorMessage(catalogError)}
               </div>
             ) : groups.length === 0 ? (
               <div className="flex h-full items-center justify-center text-xs text-muted">
@@ -535,26 +539,28 @@ export function ImportWatchlistDialog({
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-secondary">
-              粘贴课号或整段课表文本，也可以直接导入表格文件：
+              {desktop ? "粘贴课号或整段课表文本，也可以直接导入表格文件" : "粘贴课号或包含课号的课表文本"}
             </span>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" size="sm" onClick={handlePickFile} disabled={loading}>
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                {fileName ? `已选：${fileName}` : "选择 Excel / CSV"}
-              </Button>
-              {fileName && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setFileName(null);
-                    setExtractedCodes(previewExtractCourseCodes(rawText));
-                  }}
-                >
-                  清除文件
+            {desktop && (
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={handlePickFile} disabled={loading}>
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  {fileName ? `已选：${fileName}` : "选择 Excel / CSV"}
                 </Button>
-              )}
-            </div>
+                {fileName && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setFileName(null);
+                      setExtractedCodes(previewExtractCourseCodes(rawText));
+                    }}
+                  >
+                    清除文件
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
 
           <Textarea
@@ -573,7 +579,7 @@ export function ImportWatchlistDialog({
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1 font-medium text-foreground">
                   <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  已识别 {extractedCodes.length} 门课（点击 × 可剔除）
+                  识别到 {extractedCodes.length} 个课号（点击 × 可剔除）
                 </span>
                 <button
                   type="button"

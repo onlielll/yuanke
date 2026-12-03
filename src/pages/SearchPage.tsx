@@ -283,9 +283,20 @@ export function SearchPage({
     if (!activeWatchlistId) return;
     try {
       setError(null);
-      await api.addCodesToWatchlist(activeWatchlistId, [code]);
       if (bindTerm) {
-        await api.setWatchlistTerm(activeWatchlistId, bindTerm, null).catch(() => {});
+        const currentPlan = await api.getWatchlistDetail(activeWatchlistId);
+        if (currentPlan.termId && currentPlan.termId !== bindTerm) {
+          setError(
+            `当前方案为「${currentPlan.termId.replace("_", " 第")}学期」，与该课程所属学期（${bindTerm.replace("_", " 第")}学期）不同。为避免覆盖已有排课，请先新建方案后再添加。`
+          );
+          return;
+        }
+        await api.addCodesToWatchlist(activeWatchlistId, [code]);
+        if (!currentPlan.termId) {
+          await api.setWatchlistTerm(activeWatchlistId, bindTerm, null).catch(() => {});
+        }
+      } else {
+        await api.addCodesToWatchlist(activeWatchlistId, [code]);
       }
       setAddedCodes((prev) => new Set(prev).add(code));
       queryClient.invalidateQueries({ queryKey: ["watchlists"] });
@@ -557,7 +568,40 @@ export function SearchPage({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="divide-y divide-border/60 lg:hidden">
+            {courseResults.map((c) => {
+              const isAdded = addedCodes.has(c.code);
+              return (
+                <article key={c.id} className="space-y-2.5 p-3.5 text-xs">
+                  <div className="space-y-1">
+                    <span className="font-mono font-semibold text-accent">{c.code}</span>
+                    <h3 className="text-sm font-semibold leading-snug text-foreground wrap-anywhere">{c.name}</h3>
+                    <p className="text-muted wrap-anywhere">
+                      {c.department} · {c.credit} 学分{c.lastSemester ? ` · ${c.lastSemester}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                    <span className="min-w-0 flex-1 font-medium text-foreground wrap-anywhere">
+                      {c.mainTeacher?.name || "未知教师"}
+                      {c.mainTeacher?.title && <span className="ml-1 font-normal text-muted">{c.mainTeacher.title}</span>}
+                    </span>
+                    <RatingBadge score={c.rating.score} count={c.rating.count} size="sm" />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <MiniDistributionBar rating={c.rating} />
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <Button variant="outline" size="sm" disabled={!activeWatchlistId} onClick={() => handleAddCode(c.code)}>
+                        {isAdded ? <Check className="h-3 w-3 text-ok" /> : <Plus className="h-3 w-3" />}
+                        {isAdded ? "已加入" : "加课表"}
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => onOpenCourse(c.id)}>详情</Button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <div className="hidden overflow-x-auto lg:block">
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-muted">

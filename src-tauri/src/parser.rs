@@ -11,6 +11,16 @@ static COURSE_CODE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid course code pattern")
 });
 
+pub(crate) fn repair_teacher_name(name: String) -> String {
+    // Course+ ships this spelling with replacement question marks.
+    if name.contains("Miko？aj？Bojańczyk") || name.contains("Miko?aj?Bojańczyk") {
+        name.replace("Miko？aj？Bojańczyk", "Mikołaj Bojańczyk")
+            .replace("Miko?aj?Bojańczyk", "Mikołaj Bojańczyk")
+    } else {
+        name
+    }
+}
+
 pub fn parse_course_codes(raw_text: &str) -> ParsedCodesResult {
     let mut codes = BTreeSet::new();
     let mut raw_count = 0;
@@ -21,8 +31,26 @@ pub fn parse_course_codes(raw_text: &str) -> ParsedCodesResult {
     }
 }
 
+fn normalize_fullwidth_ascii(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(|ch| ('\u{FF01}'..='\u{FF5E}').contains(&ch)) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let converted: String = text
+        .chars()
+        .map(|ch| {
+            if ('\u{FF01}'..='\u{FF5E}').contains(&ch) {
+                char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
+            } else {
+                ch
+            }
+        })
+        .collect();
+    std::borrow::Cow::Owned(converted)
+}
+
 fn scan_codes(text: &str, codes: &mut BTreeSet<String>, raw_count: &mut i64) {
-    for matched in COURSE_CODE.find_iter(text) {
+    let normalized = normalize_fullwidth_ascii(text);
+    for matched in COURSE_CODE.find_iter(&normalized) {
         let code = matched.as_str().to_ascii_uppercase();
         if !is_non_course_token(&code) {
             *raw_count += 1;

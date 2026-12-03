@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { slotsOverlap } from "@/lib/scheduleEngine";
+import { isUnrecognizedCourse, slotsOverlap } from "@/lib/scheduleEngine";
 import type {
   CourseItem,
   OfferedClassView,
@@ -125,10 +125,15 @@ function layoutDayBlocks(blocks: GridBlock[]): PositionedBlock[] {
 
 function parityBadge(weeksText: string): string | null {
   if (!weeksText) return null;
-  const hasOdd = weeksText.includes("单");
-  const hasEven = weeksText.includes("双");
-  if (hasOdd && !hasEven) return "单";
-  if (hasEven && !hasOdd) return "双";
+  const segments = weeksText
+    .split(/[,，;；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return null;
+  const allOdd = segments.every((s) => s.includes("单") && !s.includes("双"));
+  const allEven = segments.every((s) => s.includes("双") && !s.includes("单"));
+  if (allOdd) return "单";
+  if (allEven) return "双";
   return null;
 }
 
@@ -168,6 +173,7 @@ export function WeeklyTimetable({
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
   const [mobileShelfOpen, setMobileShelfOpen] = React.useState(false);
   const [mobileViewMode, setMobileViewMode] = React.useState<"day" | "week">("day");
+  const canIdentifyCodes = schedule.catalogSynced || !schedule.termId;
   const [selectedDay, setSelectedDay] = React.useState<number>(() => {
     const d = new Date().getDay();
     return d >= 1 && d <= 5 ? d : 1;
@@ -391,7 +397,7 @@ export function WeeklyTimetable({
               </span>
               <span className="truncate text-[11.5px] text-muted">点选换时段</span>
             </div>
-            <span className="md:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
+            <span className="lg:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
               {mobileShelfOpen ? "收起" : "展开"}
               {mobileShelfOpen ? (
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -403,7 +409,7 @@ export function WeeklyTimetable({
           <div
             className={cn(
               "mt-2.5 flex-wrap gap-2",
-              mobileShelfOpen ? "flex" : "hidden md:flex"
+              mobileShelfOpen ? "flex" : "hidden lg:flex"
             )}
           >
             {flexibleEntries.map((entry) => {
@@ -423,9 +429,11 @@ export function WeeklyTimetable({
                   <span className="font-mono text-[11px] font-semibold text-accent">
                     {entry.code}
                   </span>
-                  <span className="max-w-[160px] truncate font-medium">
-                    {entry.courseName || entry.code}
-                  </span>
+                  {canIdentifyCodes && isUnrecognizedCourse(entry) ? (
+                    <Badge tone="neutral">未识别课号</Badge>
+                  ) : entry.courseName && entry.courseName !== entry.code ? (
+                    <span className="max-w-[160px] truncate font-medium">{entry.courseName}</span>
+                  ) : null}
                   {entry.offeredClasses.length > 0 && (
                     <span className="text-[11px] text-muted">
                       {entry.offeredClasses.length} 班
@@ -578,8 +586,8 @@ export function WeeklyTimetable({
                                   : "border-dashed border-accent/50 bg-surface text-foreground"
                           )}
                         >
-                          <div className="flex w-13 shrink-0 flex-col items-center justify-center rounded-lg bg-surface/85 px-1.5 py-1 text-center">
-                            <span className="font-mono text-xs font-semibold text-foreground">
+                          <div className="flex min-w-[3.75rem] shrink-0 flex-col items-center justify-center rounded-lg bg-surface/85 px-1.5 py-1 text-center">
+                            <span className="font-mono text-xs font-semibold whitespace-nowrap text-foreground">
                               {block.startPeriod}-{block.endPeriod}节
                             </span>
                             <span className="font-mono text-[10px] text-muted">{startTime}</span>
@@ -832,6 +840,7 @@ export function WeeklyTimetable({
           <div className="hidden xl:block">
             <CourseSlotInspector
               entry={activeEntry}
+              canIdentifyCodes={canIdentifyCodes}
               groupName={schedule.groupName}
               busyJxb={busyJxb}
               onClose={() => setActiveCode(null)}
@@ -864,6 +873,7 @@ export function WeeklyTimetable({
             <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               <CourseSlotInspector
                 entry={activeEntry}
+                canIdentifyCodes={canIdentifyCodes}
                 groupName={schedule.groupName}
                 busyJxb={busyJxb}
                 onClose={() => setActiveCode(null)}
@@ -889,6 +899,7 @@ export function WeeklyTimetable({
 
 function CourseSlotInspector({
   entry,
+  canIdentifyCodes,
   groupName,
   busyJxb,
   onClose,
@@ -901,6 +912,7 @@ function CourseSlotInspector({
   onRemoveCode,
 }: {
   entry: ScheduleCourseEntry;
+  canIdentifyCodes: boolean;
   groupName: string;
   busyJxb: string | null;
   onClose: () => void;
@@ -912,6 +924,7 @@ function CourseSlotInspector({
   onCompareCourses: (courses: CourseItem[]) => void;
   onRemoveCode: () => Promise<void>;
 }) {
+  const unrecognized = canIdentifyCodes && isUnrecognizedCourse(entry);
   const [onlyNonConflicting, setOnlyNonConflicting] = React.useState(false);
   const [showOtherGroups, setShowOtherGroups] = React.useState(false);
 
@@ -1001,6 +1014,7 @@ function CourseSlotInspector({
             <Badge tone="accent" className="font-mono">
               {entry.code}
             </Badge>
+            {unrecognized && <Badge tone="neutral">未识别课号</Badge>}
             {entry.credit > 0 && <Badge tone="neutral">{entry.credit} 学分</Badge>}
             {entry.courseNature && <Badge tone="neutral">{entry.courseNature}</Badge>}
             {communityCategories.map((cat) => (
@@ -1009,9 +1023,9 @@ function CourseSlotInspector({
               </Badge>
             ))}
           </div>
-          <h3 className="mt-1.5 text-sm font-semibold text-foreground leading-snug">
-            {entry.courseName || entry.code}
-          </h3>
+          {entry.courseName && entry.courseName !== entry.code && (
+            <h3 className="mt-1.5 text-sm font-semibold text-foreground leading-snug">{entry.courseName}</h3>
+          )}
           {entry.department && <p className="text-[11.5px] text-muted">{entry.department}</p>}
         </div>
         <button
@@ -1066,9 +1080,13 @@ function CourseSlotInspector({
       <div className="flex-1 overflow-y-auto">
         {majorOffered.length === 0 && otherOffered.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted">
-            {entry.offeredClasses.length === 0
-              ? "当前学期开课目录中未找到该课号的教学班，可切换到「课程列表」查看历史授课老师。"
-              : "所有可选时段均与已选定课程冲突，取消勾选「隐藏冲突时段」可查看全部。"}
+            {unrecognized
+              ? "开课目录与社区评分中均未找到该课号，请检查课号是否正确。"
+              : !canIdentifyCodes
+                ? "暂未加载本学期开课目录。"
+                : entry.offeredClasses.length === 0
+                ? "当前学期开课目录中未找到该课号的教学班，可切换到「课程列表」查看历史授课老师。"
+                : "所有可选时段均与已选定课程冲突，取消勾选「隐藏冲突时段」可查看全部。"}
           </div>
         ) : (
           <>

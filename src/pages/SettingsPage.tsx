@@ -206,6 +206,13 @@ export function SettingsPage() {
       setCacheMsg("缓存已清理。");
       queryClient.invalidateQueries({ queryKey: ["cache-stats"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
+      queryClient.invalidateQueries({ queryKey: ["watchlists"] });
+      if (scope === "all") {
+        queryClient.invalidateQueries({ queryKey: ["catalog-semesters"] });
+        queryClient.invalidateQueries({ queryKey: ["catalog-sync"] });
+        queryClient.invalidateQueries({ queryKey: ["catalog-groups"] });
+      }
       queryClient.invalidateQueries({ queryKey: ["course-detail"] });
     } catch (e) {
       setCacheMsg(extractErrorMessage(e));
@@ -217,6 +224,7 @@ export function SettingsPage() {
   const handleCheckUpdate = async () => {
     setUpdateBusy(true);
     setUpdateErr(null);
+    setUpdateInfo(null);
     try {
       const res = await api.checkForUpdates();
       setUpdateInfo(res);
@@ -689,8 +697,9 @@ export function SettingsPage() {
                 disabled={cacheBusy}
                 onClick={() => handleClearCache("all")}
               >
-                清空本地数据
+                清空课程缓存
               </Button>
+              <span className="text-[11px] text-muted">保留选课方案和已选班次</span>
             </div>
             {cacheMsg && <p className="mt-2 text-xs text-ok">{cacheMsg}</p>}
           </div>

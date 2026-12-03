@@ -8,7 +8,7 @@ import {
   FileText,
   Loader2,
 } from "lucide-react";
-import { api, copyTextSafe, pickSaveFile } from "@/lib/tauri";
+import { api, copyTextSafe, isTauriRuntime, pickSaveFile } from "@/lib/tauri";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type { AiChatPackResult } from "@/types/ipc";
 import { Badge, Button, Input, Modal } from "@/components/ui/primitives";
@@ -27,6 +27,8 @@ export function ExportDialog({
   watchlistName,
   selectedCourseIds,
   allCourseIds,
+  selectedCourseCodeCount,
+  allCourseCodeCount,
   initialTab = "ai_pack",
 }: {
   open: boolean;
@@ -35,8 +37,11 @@ export function ExportDialog({
   watchlistName: string;
   selectedCourseIds: number[];
   allCourseIds: number[];
+  selectedCourseCodeCount: number;
+  allCourseCodeCount: number;
   initialTab?: "ai_pack" | "excel";
 }) {
+  const desktop = isTauriRuntime();
   const [tab, setTab] = React.useState<"ai_pack" | "excel">(initialTab);
   const [scope, setScope] = React.useState<"selected" | "all">(
     selectedCourseIds.length > 0 ? "selected" : "all"
@@ -153,7 +158,7 @@ export function ExportDialog({
       open={open}
       onClose={onClose}
       title="导出与网页 AI 对比包"
-      subtitle="整理成适合发给免费网页 AI 的对比文档，或导出为 Excel / CSV 表格"
+      subtitle={desktop ? "生成网页 AI 对比文档，或导出为 Excel / CSV 表格" : "生成网页 AI 对比文档，或导出为 CSV 表格"}
       maxWidth="max-w-3xl"
       footer={
         <Button variant="ghost" onClick={onClose}>
@@ -186,14 +191,14 @@ export function ExportDialog({
           )}
         >
           <FileSpreadsheet className="h-3.5 w-3.5 text-ok" />
-          Excel / CSV 表格
+          {desktop ? "Excel / CSV 表格" : "CSV 表格"}
         </button>
       </div>
 
       {/* Scope */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface-subtle/35 px-3.5 py-2.5 text-xs">
         <span className="font-medium text-secondary">导出范围</span>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input
               type="radio"
@@ -204,7 +209,7 @@ export function ExportDialog({
               className="accent-accent"
             />
             <span className={selectedCourseIds.length === 0 ? "text-muted" : ""}>
-              当前已勾选（{selectedCourseIds.length} 门）
+              当前已勾选（{selectedCourseCodeCount} 门课 · {selectedCourseIds.length} 条记录）
             </span>
           </label>
           <label className="flex items-center gap-1.5 cursor-pointer">
@@ -215,7 +220,7 @@ export function ExportDialog({
               onChange={() => setScope("all")}
               className="accent-accent"
             />
-            <span>当前课表全部（{allCourseIds.length} 门）</span>
+            <span>当前课表全部（{allCourseCodeCount} 门课 · {allCourseIds.length} 条记录）</span>
           </label>
         </div>
       </div>
@@ -263,7 +268,7 @@ export function ExportDialog({
             </label>
             <Button variant="primary" onClick={handleGeneratePack} disabled={loading}>
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {pack ? "重新生成" : `生成对比包（${targetIds.length} 门）`}
+              {pack ? "重新生成" : "生成对比包"}
             </Button>
           </div>
 
@@ -271,12 +276,12 @@ export function ExportDialog({
             <div className="space-y-2.5 rounded-xl border border-border bg-surface-subtle/30 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge tone="accent">{pack.courseCount} 门课程</Badge>
+                  <Badge tone="accent">{pack.courseCount} 条课程记录</Badge>
                   <Badge tone="ok">{pack.reviewCount} 条评价</Badge>
                   <Badge tone="neutral">约 {pack.estimatedTokens.toLocaleString()} 字/tokens</Badge>
                   {pack.missingReviewCourseIds.length > 0 && (
                     <Badge tone="warn">
-                      {pack.missingReviewCourseIds.length} 门暂无评价
+                      {pack.missingReviewCourseIds.length} 条记录缺少评价
                     </Badge>
                   )}
                 </div>
@@ -300,27 +305,29 @@ export function ExportDialog({
       )}
 
       {tab === "excel" && (
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center gap-2">
-                <FileSpreadsheet className="h-4.5 w-4.5 text-ok" />
-                <h4 className="text-[13.5px] font-semibold">Excel 工作簿 (.xlsx)</h4>
+        <div className={cn("grid gap-3", desktop && "sm:grid-cols-2")}>
+          {desktop && (
+            <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center gap-2">
+                  <FileSpreadsheet className="h-4.5 w-4.5 text-ok" />
+                  <h4 className="text-[13.5px] font-semibold">Excel 工作簿 (.xlsx)</h4>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-secondary">
+                  包含「总览与评分」「同课老师对比」「评价明细」三个工作表，带评分颜色标记，适合在 Excel / Numbers 中深度筛选。
+                </p>
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-secondary">
-                包含「总览与评分」「同课老师对比」「评价明细」三个工作表，带评分颜色标记，适合在 Excel / Numbers 中深度筛选。
-              </p>
+              <Button
+                variant="primary"
+                className="mt-4 w-full"
+                disabled={loading || targetIds.length === 0}
+                onClick={() => handleExportTable("xlsx")}
+              >
+                {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                导出 Excel
+              </Button>
             </div>
-            <Button
-              variant="primary"
-              className="mt-4 w-full"
-              disabled={loading || targetIds.length === 0}
-              onClick={() => handleExportTable("xlsx")}
-            >
-              {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              导出 Excel
-            </Button>
-          </div>
+          )}
 
           <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
             <div>
@@ -333,7 +340,7 @@ export function ExportDialog({
               </p>
             </div>
             <Button
-              variant="outline"
+              variant={desktop ? "outline" : "primary"}
               className="mt-4 w-full"
               disabled={loading || targetIds.length === 0}
               onClick={() => handleExportTable("csv")}

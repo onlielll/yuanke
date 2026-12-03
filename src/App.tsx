@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, onSyncProgress, openExternalSafe } from "@/lib/tauri";
+import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import type { CourseItem, SyncProgressEvent, UpdateCheckResult } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
@@ -33,6 +33,7 @@ import { SyncTransferModal } from "@/components/SyncTransferModal";
 import { Button, Input, Modal, YuanKeLogo } from "@/components/ui/primitives";
 
 type NavTab = "watchlist" | "search" | "starred" | "settings";
+const ACTIVE_WATCHLIST_KEY = "yuanke_active_watchlist_v1";
 
 export default function App() {
   const queryClient = useQueryClient();
@@ -42,7 +43,13 @@ export default function App() {
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
-  const [activeWatchlistId, setActiveWatchlistId] = React.useState<string | null>(null);
+  const [activeWatchlistId, setActiveWatchlistId] = React.useState<string | null>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_WATCHLIST_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [detailCourseId, setDetailCourseId] = React.useState<number | null>(null);
   const [teacherTarget, setTeacherTarget] = React.useState<TeacherLookupTarget | null>(null);
   const [compareCourses, setCompareCourses] = React.useState<CourseItem[]>([]);
@@ -125,12 +132,22 @@ export default function App() {
   });
 
   React.useEffect(() => {
-    if (!activeWatchlistId && watchlistsQuery.data && watchlistsQuery.data.length > 0) {
-      setActiveWatchlistId(watchlistsQuery.data[0].id);
-    }
-  }, [activeWatchlistId, watchlistsQuery.data]);
+    const watchlists = watchlistsQuery.data;
+    if (!watchlists) return;
+    setActiveWatchlistId((current) =>
+      watchlists.some((w) => w.id === current) ? current : watchlists[0]?.id ?? null
+    );
+  }, [watchlistsQuery.data]);
 
   const activeWatchlist = watchlistsQuery.data?.find((w) => w.id === activeWatchlistId) ?? null;
+  React.useEffect(() => {
+    try {
+      if (activeWatchlist) localStorage.setItem(ACTIVE_WATCHLIST_KEY, activeWatchlist.id);
+      else if (watchlistsQuery.data?.length === 0) localStorage.removeItem(ACTIVE_WATCHLIST_KEY);
+    } catch {
+      // The plan can still be selected when storage is unavailable.
+    }
+  }, [activeWatchlist, watchlistsQuery.data]);
 
   const scheduleSummaryQuery = useQuery({
     queryKey: ["watchlist-schedule", activeWatchlistId, activeWatchlist?.termId],
@@ -206,6 +223,9 @@ export default function App() {
   };
 
   const hasJcourseKey = !!statusQuery.data?.jcourseKey.configured;
+  const ratingStatus = isTauriRuntime()
+    ? (hasJcourseKey ? statusQuery.data?.username || "已连接社区" : "评分已就绪")
+    : hasJcourseKey ? "评分已就绪" : statusQuery.isPending ? "正在连接评分服务" : "评分服务暂不可用";
   const activeAiConfigured = !!aiConfigQuery.data?.providers.find(
     (p) => p.provider === aiConfigQuery.data?.activeProvider
   )?.keyStatus.configured;
@@ -429,10 +449,12 @@ export default function App() {
             <div className="mx-1 rounded-xl border border-border bg-surface/75 p-3 text-xs space-y-2">
               <div className="flex items-center justify-between text-[11px] font-medium text-muted">
                 <span>当前方案速览</span>
-                {planStats.conflictCount > 0 ? (
+                {!scheduleSummaryQuery.data?.catalogSynced && activeWatchlist?.termId ? (
+                  <span className="text-muted">等待课程目录</span>
+                ) : planStats.conflictCount > 0 ? (
                   <span className="inline-flex items-center gap-1 text-bad">
                     <AlertTriangle className="h-3 w-3" />
-                    {planStats.conflictCount} 处冲突
+                    {planStats.conflictCount} 门课冲突
                   </span>
                 ) : (
                   <span className="text-ok">无时间冲突</span>
@@ -488,7 +510,7 @@ export default function App() {
                 )}
               />
               <span className="truncate">
-                {hasJcourseKey ? statusQuery.data?.username || "已连接社区" : "评分已就绪"}
+                {ratingStatus}
               </span>
             </span>
             <span className="font-mono text-[10.5px] text-muted">v0.3.0</span>
@@ -573,7 +595,7 @@ export default function App() {
                     const name = window.prompt("新建选课方案名称：", `方案 ${(watchlistsQuery.data?.length ?? 0) + 1}`)?.trim();
                     if (!name) return;
                     const created = await api.createWatchlist(name);
-                    queryClient.invalidateQueries({ queryKey: ["watchlists"] });
+                    await queryClient.invalidateQueries({ queryKey: ["watchlists"] });
                     setActiveWatchlistId(created.id);
                   }}
                   aria-label="新建选课方案"
@@ -610,7 +632,7 @@ export default function App() {
         <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 md:px-6 md:py-5 md:pb-5">
           {tab === "watchlist" && (
             <WatchlistPage
-              activeWatchlistId={activeWatchlistId}
+              activeWatchlistId={activeWatchlist?.id ?? null}
               hasJcourseKey={hasJcourseKey}
               syncProgress={syncProgress}
               onOpenCourse={setDetailCourseId}
@@ -623,7 +645,7 @@ export default function App() {
 
           {tab === "search" && (
             <SearchPage
-              activeWatchlistId={activeWatchlistId}
+              activeWatchlistId={activeWatchlist?.id ?? null}
               hasJcourseKey={hasJcourseKey}
               onOpenCourse={setDetailCourseId}
               onCompareCourses={setCompareCourses}

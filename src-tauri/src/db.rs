@@ -7,7 +7,7 @@ use crate::{
         CourseItem, RatingInfo, ReviewItem, TeacherInfo, TrendPoint, WatchlistCodeGroup,
         WatchlistDetail, WatchlistSummary,
     },
-    parser::normalize_code,
+    parser::{normalize_code, repair_teacher_name},
 };
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
@@ -693,6 +693,7 @@ impl Db {
         term_id: &str,
         group: &str,
         include_limited_elective: bool,
+        replace_existing: bool,
     ) -> Result<WatchlistDetail> {
         let tx = self
             .connection
@@ -712,6 +713,15 @@ impl Db {
             }
             codes.into_iter().collect::<Vec<_>>()
         };
+        if codes.is_empty() {
+            return Err(AppError::Input(
+                "未找到该专业可载入的课程，请检查学期、专业与选课范围。",
+            ));
+        }
+        if replace_existing {
+            tx.execute("DELETE FROM watchlist_picks WHERE watchlist_id=?1", [id])?;
+            tx.execute("DELETE FROM watchlist_codes WHERE watchlist_id=?1", [id])?;
+        }
         insert_codes(&tx, id, &codes)?;
         bind_watchlist_term(&tx, id, term_id, group)?;
         tx.commit()?;
@@ -1245,8 +1255,8 @@ fn lesson_from_row(row: &Row<'_>) -> rusqlite::Result<CatalogLesson> {
         name: row.get(4)?,
         credit: row.get(5)?,
         department: row.get(6)?,
-        main_teacher: row.get(7)?,
-        teachers: row.get(8)?,
+        main_teacher: repair_teacher_name(row.get(7)?),
+        teachers: repair_teacher_name(row.get(8)?),
         schedule_text: row.get(9)?,
         time_slots: json_column(row, 10)?,
         location: row.get(11)?,
@@ -1266,7 +1276,7 @@ fn course_from_row(row: &Row<'_>) -> rusqlite::Result<CourseItem> {
             Ok(TeacherInfo {
                 id,
                 code: row.get(10)?,
-                name: row.get(11)?,
+                name: repair_teacher_name(row.get(11)?),
                 department: row.get(12)?,
                 title: row.get(13)?,
             })
@@ -1575,6 +1585,39 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_major_requires_matching_courses_before_removing_old_picks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.list_watchlists().unwrap().remove(0).id;
+        let lessons = [
+            catalog_lesson("old", "CS1501", "旧专业", "必修"),
+            catalog_lesson("new", "MATH1205H", "新专业", "必修"),
+            catalog_lesson("limited", "EE1204", "仅限选专业", "限选"),
+        ];
+        db.replace_catalog_lessons(TERM, &lessons, "").unwrap();
+        db.import_catalog_group_codes(&id, TERM, "旧专业", false, false)
+            .unwrap();
+        db.set_watchlist_pick(&id, "CS1501", TERM, Some("old"))
+            .unwrap();
+
+        assert!(db
+            .import_catalog_group_codes(&id, TERM, "仅限选专业", false, true)
+            .is_err());
+        let unchanged = db.watchlist_detail(&id).unwrap();
+        assert_eq!(unchanged.group_name, "旧专业");
+        assert_eq!(unchanged.groups[0].code, "CS1501");
+        assert!(db.watchlist_picks(&id).unwrap().contains_key("CS1501"));
+
+        let replaced = db
+            .import_catalog_group_codes(&id, TERM, "新专业", false, true)
+            .unwrap();
+        assert_eq!(replaced.group_name, "新专业");
+        assert_eq!(replaced.groups.len(), 1);
+        assert_eq!(replaced.groups[0].code, "MATH1205H");
+        assert!(db.watchlist_picks(&id).unwrap().is_empty());
+    }
+
+    #[test]
     fn imports_unique_group_codes_and_persists_stars_and_picks() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(dir.path()).unwrap();
@@ -1589,7 +1632,7 @@ mod tests {
         ];
         db.replace_catalog_lessons(TERM, &lessons, "").unwrap();
         let detail = db
-            .import_catalog_group_codes(id, TERM, "电院", false)
+            .import_catalog_group_codes(id, TERM, "电院", false, false)
             .unwrap();
         assert_eq!(
             (detail.term_id.as_str(), detail.group_name.as_str()),
@@ -1604,7 +1647,7 @@ mod tests {
             ["CS1501"]
         );
         let detail = db
-            .import_catalog_group_codes(id, TERM, "电院", true)
+            .import_catalog_group_codes(id, TERM, "电院", true, false)
             .unwrap();
         assert_eq!(
             detail

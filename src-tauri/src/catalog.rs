@@ -2,7 +2,7 @@ use crate::{
     api_client::{http_client, response_json},
     error::{AppError, Result},
     models::{CatalogLesson, CatalogSemester, TimeSlot},
-    parser::normalize_code,
+    parser::{normalize_code, repair_teacher_name},
 };
 use regex::Regex;
 use reqwest::Client;
@@ -184,8 +184,8 @@ impl LessonApi {
             name: self.kcmc,
             credit,
             department: self.kkxy.unwrap_or_default(),
-            main_teacher,
-            teachers: self.jszc.unwrap_or_default(),
+            main_teacher: repair_teacher_name(main_teacher),
+            teachers: repair_teacher_name(self.jszc.unwrap_or_default()),
             schedule_text,
             time_slots,
             location: if jxdd.trim().is_empty() { cdmc } else { jxdd },

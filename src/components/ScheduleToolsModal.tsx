@@ -204,7 +204,16 @@ export function ScheduleToolsModal({
       if (initialBuddyToken) {
         setBuddyInput(initialBuddyToken);
         const decoded = decodeBuddySchedule(initialBuddyToken);
-        if (decoded) setBuddyData(decoded);
+        if (decoded) {
+          if (decoded.termId && schedule?.termId && decoded.termId !== schedule.termId) {
+            setBuddyData(null);
+            setError(
+              `对方口令为「${decoded.termId.replace("_", " 第")}学期」，与当前方案（${schedule.termId.replace("_", " 第")}学期）不同，无法比较共同空闲时段。`
+            );
+          } else {
+            setBuddyData(decoded);
+          }
+        }
       }
     }
   }, [open, initialTab, initialCategory, initialSlotFilter, initialBuddyToken]);
@@ -265,7 +274,7 @@ export function ScheduleToolsModal({
   }, [open, tab, schedule?.termId, termId, loadedTermId, allLessons.length]);
 
   const myOccupiedSlots = React.useMemo(
-    () => (schedule ? collectOccupiedSlots(schedule.entries, true) : []),
+    () => (schedule ? collectOccupiedSlots(schedule.entries) : []),
     [schedule]
   );
 
@@ -391,10 +400,7 @@ export function ScheduleToolsModal({
       if (avoidEarly8Pick && l.timeSlots.some((s) => s.startPeriod <= 2)) {
         continue;
       }
-      if (onlyNonConflict) {
-        const exemptPe = genedCategory !== "__PE__";
-        if (lessonConflictsWithSlots(l, myOccupiedSlots, exemptPe)) continue;
-      }
+      if (onlyNonConflict && lessonConflictsWithSlots(l, myOccupiedSlots)) continue;
       if (q) {
         const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.scheduleText} ${l.note}`.toLowerCase();
         if (!hay.includes(q)) continue;
@@ -467,7 +473,7 @@ export function ScheduleToolsModal({
         } else if (buddyFilterCat) {
           if (!matchesGenedModule(l, buddyFilterCat)) return false;
         }
-        return !lessonConflictsWithSlots(l, combinedBlocked, true);
+        return !lessonConflictsWithSlots(l, combinedBlocked);
       })
       .slice(0, 40);
   }, [allLessons, myOccupiedSlots, buddyData, buddyFilterCat]);
@@ -536,6 +542,13 @@ export function ScheduleToolsModal({
     const decoded = decodeBuddySchedule(buddyInput);
     if (!decoded) {
       setError("无法识别这段课表口令，请确认完整复制了以 YK1: 开头的内容。");
+      return;
+    }
+    if (decoded.termId && schedule?.termId && decoded.termId !== schedule.termId) {
+      setBuddyData(null);
+      setError(
+        `对方口令为「${decoded.termId.replace("_", " 第")}学期」，与当前方案（${schedule.termId.replace("_", " 第")}学期）不同，无法比较共同空闲时段。`
+      );
       return;
     }
     setError(null);
@@ -640,7 +653,7 @@ export function ScheduleToolsModal({
                       onChange={(e) => setOnlyNonConflict(e.target.checked)}
                       className="rounded border-border accent-accent"
                     />
-                    自动隐藏与当前课表冲突的班次（体育课不限）
+                    自动隐藏与当前课表冲突的班次
                   </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer text-secondary">
                     <input
