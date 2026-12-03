@@ -394,9 +394,9 @@ export function CourseDetailDrawer({
             </Card>
           )}
 
-          {refreshError && (
+          {(refreshError || data?.reviewError) && (
             <div className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
-              刷新失败：{refreshError}
+              评价暂未更新：{refreshError || data?.reviewError}
             </div>
           )}
 
@@ -491,7 +491,7 @@ export function CourseDetailDrawer({
                       </div>
                     </div>
                   ) : (
-                    <TrendChart trends={data.trends} />
+                    <TrendChart trends={data.trends} sampleOnly={!desktop} />
                   )}
                 </Card>
               </div>

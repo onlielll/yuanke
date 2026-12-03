@@ -253,8 +253,8 @@ export function WeeklyTimetable({
             courseName: entry.courseName || entry.code,
             pickedTeacher: picked.lesson.mainTeacher || picked.lesson.teachers,
             teacherCount: entry.offeredClasses.length,
-            bestScore: picked.matchedCourse?.rating.score ?? entry.bestOfferedScore,
-            totalReviews: picked.matchedCourse?.rating.count ?? entry.totalReviews,
+            bestScore: picked.matchedCourse?.rating.score ?? null,
+            totalReviews: picked.matchedCourse?.rating.count ?? 0,
             isPicked: true,
             slotMode: "picked",
             hasConflict: picked.conflictsWith.length > 0,
@@ -297,8 +297,8 @@ export function WeeklyTimetable({
               courseName: entry.courseName || entry.code,
               pickedTeacher: singleTeacher ? `${singleTeacher}（推荐）` : null,
               teacherCount: candidateClasses.length,
-              bestScore: entry.bestOfferedScore,
-              totalReviews: entry.totalReviews,
+              bestScore: singleTeacher ? rep.matchedCourse?.rating.score ?? null : entry.bestOfferedScore,
+              totalReviews: singleTeacher ? rep.matchedCourse?.rating.count ?? 0 : entry.totalReviews,
               isPicked: false,
               slotMode: "fixed",
               hasConflict,
@@ -350,8 +350,8 @@ export function WeeklyTimetable({
             ? `${previewTeacher} · ${item.candidates.length}班可换`
             : `${item.candidates.length} 个班次可选`,
           teacherCount: item.candidates.length,
-          bestScore: preview.matchedCourse?.rating.score ?? item.entry.bestOfferedScore,
-          totalReviews: preview.matchedCourse?.rating.count ?? item.entry.totalReviews,
+          bestScore: preview.matchedCourse?.rating.score ?? null,
+          totalReviews: preview.matchedCourse?.rating.count ?? 0,
           isPicked: false,
           slotMode: "multi_preview",
           patternCount: item.patternCount,
@@ -421,6 +421,9 @@ export function WeeklyTimetable({
           >
             {flexibleEntries.map((entry) => {
               const selected = activeCode === entry.code;
+              const picked = entry.offeredClasses.find(c => c.picked);
+              const score = picked ? picked.matchedCourse?.rating.score : entry.bestOfferedScore;
+              const count = picked ? picked.matchedCourse?.rating.count ?? 0 : entry.totalReviews;
               return (
                 <button
                   key={entry.code}
@@ -446,10 +449,10 @@ export function WeeklyTimetable({
                       {entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length) ? "已选班次时间待定" : `${entry.offeredClasses.length} 班`}
                     </span>
                   )}
-                  {entry.bestOfferedScore !== null && entry.totalReviews > 0 && (
+                  {score != null && count > 0 && (
                     <RatingBadge
-                      score={entry.bestOfferedScore}
-                      count={entry.totalReviews}
+                      score={score}
+                      count={count}
                       size="sm"
                     />
                   )}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeCatalogLesson } from "../src/lib/catalogParser.ts";
-import { generateAutoSchedules, lessonConflictsWithSlots } from "../src/lib/scheduleEngine.ts";
+import { generateAutoSchedules, lessonConflictsWithSlots, matchLessonTeacher } from "../src/lib/scheduleEngine.ts";
 
 const term = "2026-2027_1";
 const parse = (sksj, extra = {}) =>
@@ -63,4 +63,28 @@ test("两个保留班互撞时无解，时间待定的选班及保留班都会�
     assert.equal(result.plans[0].hasUnknownTime, true);
   }
   assert.equal(solve([entry("A", [monday])]).plans[0].hasUnknownTime, false);
+});
+
+test("保留班和候选班按单双周分别计算半天空闲与连堂", () => {
+  const kept = entry("B", [parse("星期一第1-2节(1-16周(单))")], true);
+  const compare = lesson => generateAutoSchedules([kept, entry("A", [parse(lesson)])],
+    new Set(["A"]), { ...prefs, avoidLongStreak: true, preferFreeHalfDay: true }).plans[0];
+  const odd = compare("星期一第3-4节(1-16周(单))");
+  const even = compare("星期一第3-4节(1-16周(双))");
+  assert.equal(odd.freeHalfDays, 9.5);
+  assert.equal(even.freeHalfDays, 9);
+  assert.equal(odd.compositeRank, 100 + 9.5 * 6 - 4);
+  assert.equal(even.compositeRank, 100 + 9 * 6);
+});
+
+test("教师编号优先，姓名按全名匹配，同名不同人时不猜评分", () => {
+  const candidates = ["张三", "张三丰", "Dana Lee"].map((name, i) =>
+    ({ code: "CS1501", mainTeacher: { id: i + 1, name, code: "T" + i } }));
+  const match = fields => matchLessonTeacher(parse("", fields), candidates)?.mainTeacher.id;
+  assert.equal(match({ zjs: "张三", main_teacher_id: 2 }), 2);
+  assert.equal(match({ zjs: "张三丰", zjsgh: "T0" }), 1);
+  assert.equal(match({ zjs: "Ｄana   Lee" }), 3);
+  assert.equal(match({ zjs: "张" }), undefined);
+  candidates.push({ code: "CS1501", mainTeacher: { id: 4, name: "张三", code: "T3" } });
+  assert.equal(match({ zjs: "张三" }), undefined);
 });

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex, PassThrough, Readable } from 'node:stream';
@@ -332,4 +333,117 @@ test('invalid paths, methods and query parameters never reach upstream', async t
   await expectError(await f.get(course, { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'PUT' } }), 405);
   assert.equal((await f.get('/api/health')).headers.get('access-control-allow-origin'), '*');
   assert.equal(f.calls.length, 0);
+});
+
+test('a full queue rejects distinct work with Retry-After while identical callers share the active response', async t => {
+  let release, started;
+  const running = new Promise(resolve => { started = resolve; });
+  const f = await fixture(t, (_req, res) => {
+    release = () => json(res, { id: 7 });
+    started();
+  }, { MAX_QUEUE_SIZE: '0' });
+  const active = f.get(course);
+  await running;
+  const duplicate = f.get(course);
+  try {
+    const busy = await f.get(course + '8');
+    await expectError(busy, 503);
+    assert.ok(Number(busy.headers.get('retry-after')) > 0);
+  } finally { release(); }
+  for (const response of await Promise.all([active, duplicate])) assert.deepEqual(await response.json(), { id: 7 });
+  assert.equal(f.calls.length, 1);
+});
+
+test('deadline includes time spent in the queue', async t => {
+  const f = await fixture(t, (_req, res) => setTimeout(() => json(res, {}), 120), { REQUEST_TIMEOUT_MS: '60' });
+  const responses = await Promise.all([f.get(course), f.get(course + '1')]);
+  for (const response of responses) await expectError(response, 504);
+  await delay(300);
+  assert.equal(f.calls.length, 1);
+});
+
+test('public course and review fields are projected before response and disk write', async t => {
+  const teacher = { id: 2, name: '教师', notification_level: 'private' };
+  const f = await fixture(t, (req, res) => json(res, req.url.includes('review') ? {
+    items: [{ id: 1, content: '评价', vote: { like_count: 7, dislike_count: 2, my_vote: 'private' },
+      author: { email: 'private' } }], total: 1, viewer: 'private',
+  } : {
+    id: 7, notification_level: 'private', main_teacher: teacher, department: { name: 'private' },
+    categories: ['专业课'], rating: { count: 3, account: 'private' },
+    offered_courses: [{ semester: { name: '学期', viewer: 'private' } }],
+    same_code_courses: [{ id: 3, main_teacher: teacher, my_rating: 'private' }],
+  }));
+  assert.deepEqual(await (await f.get(course)).json(), {
+    id: 7, main_teacher: { id: 2, name: '教师' }, categories: ['专业课'], rating: { count: 3 },
+    offered_courses: [{ semester: { name: '学期' } }], same_code_courses: [{ id: 3, main_teacher: { id: 2, name: '教师' } }],
+  });
+  assert.deepEqual(await (await f.get(course + '/reviews')).json(), {
+    items: [{ id: 1, content: '评价', vote: { like_count: 7, dislike_count: 2 } }], total: 1,
+  });
+  for (const name of await readdir(f.dir)) assert.doesNotMatch(await readFile(join(f.dir, name), 'utf8'), /private/);
+});
+
+test('disk cache removes expired and oldest entries, enforces byte budget, and leaves unrelated files alone', async t => {
+  for (const limits of [{ CACHE_MAX_ENTRIES: '2' }, { CACHE_MAX_BYTES: '135' }]) {
+    const f = await fixture(t, (req, res) => json(res, { name: req.url.padEnd(32, 'x') }), { CACHE_TTL_MS: '1000', ...limits });
+    const files = async () => (await readdir(f.dir)).filter(name => name.startsWith('public-'));
+    await writeFile(join(f.dir, 'keep.txt'), 'keep');
+    await (await f.get(course)).text();
+    const [first] = await files();
+    assert.ok(first);
+    for (const suffix of ['1', '2']) {
+      f.advance(1);
+      await (await f.get(course + suffix)).text();
+    }
+    const retained = await files();
+    assert.equal(retained.length, limits.CACHE_MAX_ENTRIES ? 2 : 1);
+    assert.ok(!retained.includes(first));
+    if (limits.CACHE_MAX_BYTES) assert.ok((await stat(join(f.dir, retained[0]))).size <= 135);
+    f.advance(1000);
+    await (await f.get(course + '3')).text();
+    const fresh = await files();
+    assert.equal(fresh.length, 1);
+    assert.ok(!retained.includes(fresh[0]));
+    assert.equal(await readFile(join(f.dir, 'keep.txt'), 'utf8'), 'keep');
+  }
+});
+
+test('only the last disconnected caller frees its queued URL', async t => {
+  let start, finish;
+  const started = new Promise(resolve => { start = resolve; });
+  const dir = await mkdtemp(join(tmpdir(), 'yuanke-queue-'));
+  const calls = [];
+  const server = createProxyServer({
+    env: { JCOURSE_KEY: key, CACHE_DIR: dir, MAX_QUEUE_SIZE: '1' },
+    fetchImpl: async url => {
+      calls.push(url.pathname);
+      if (calls.length === 1) {
+        start();
+        await new Promise(resolve => { finish = resolve; });
+      }
+      return Response.json({});
+    },
+  });
+  t.after(async () => { server.close(); await rm(dir, { recursive: true, force: true }); });
+  function visit(path) {
+    const res = new EventEmitter();
+    res.setHeader = () => {};
+    const result = new Promise(resolve => {
+      res.writeHead = status => { res.statusCode = status; };
+      res.end = () => resolve(res.statusCode);
+    });
+    server.emit('request', { url: path, method: 'GET', headers: {}, socket: {} }, res);
+    return { result, close() { res.destroyed = true; res.emit('close'); } };
+  }
+  const active = visit(course);
+  await started;
+  const first = visit(course + '1');
+  const second = visit(course + '1');
+  first.close();
+  assert.equal(await visit(course + '2').result, 503);
+  second.close();
+  const replacement = visit(course + '2');
+  finish();
+  assert.deepEqual(await Promise.all([active.result, replacement.result]), [200, 200]);
+  assert.deepEqual(calls, ['/api/course/7', '/api/course/72']);
 });

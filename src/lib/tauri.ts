@@ -109,7 +109,7 @@ const tauriApi = {
     invoke<SyncSummary>("sync_watchlist_codes", { watchlistId, codes, forceRefresh }),
   fetchReviewsForCourses: (courseIds: number[], forceRefresh: boolean) =>
     invoke<SyncSummary>("fetch_reviews_for_courses", { courseIds, forceRefresh }),
-  cancelSync: () => invoke<void>("cancel_sync"),
+  cancelSync: (_jobId?: string) => invoke<void>("cancel_sync"),
 
   // Detail & on-demand search
   getCourseDetail: (courseId: number, forceRefresh = false) =>

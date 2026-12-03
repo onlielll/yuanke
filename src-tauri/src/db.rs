@@ -133,7 +133,7 @@ const SEMESTER_COLUMNS: &str = "term_id, year, semester, updated_at, first_day,
     NULLIF(fetched_at, ''), lesson_count, installed_updated_at";
 const LESSON_COLUMNS: &str = "term_id, jxb_id, jxbmc, code, name, credit, department,
     main_teacher, teachers, schedule_text, time_slots_json, location, campus, jxbzc, course_nature,
-    note, enrolled_count, capacity";
+    note, enrolled_count, capacity, main_teacher_id, main_teacher_code";
 const CATALOG_INDEX_FETCHED: &str = "catalog_index_fetched";
 
 pub struct Db {
@@ -163,6 +163,13 @@ impl Db {
             [], |row| row.get::<_, bool>(0),
         )? {
             tx.execute_batch("ALTER TABLE courses ADD COLUMN main_teacher_code TEXT NOT NULL DEFAULT ''")?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('catalog_lessons') WHERE name='main_teacher_id')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE catalog_lessons ADD COLUMN main_teacher_id INTEGER;
+                ALTER TABLE catalog_lessons ADD COLUMN main_teacher_code TEXT NOT NULL DEFAULT '';")?;
         }
         let watchlist_columns = {
             let mut stmt = tx.prepare("PRAGMA table_info(watchlists)")?;
@@ -571,7 +578,7 @@ impl Db {
         {
             let mut insert = tx.prepare_cached(&format!(
                 "INSERT INTO catalog_lessons ({LESSON_COLUMNS})
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
             ))?;
             for lesson in lessons {
                 if lesson.term_id != term_id {
@@ -596,6 +603,8 @@ impl Db {
                     lesson.note,
                     lesson.enrolled_count,
                     lesson.capacity,
+                    lesson.main_teacher_id,
+                    lesson.main_teacher_code,
                 ])?;
             }
         }
@@ -919,8 +928,16 @@ impl Db {
             ));
         }
         if replace_existing {
-            tx.execute("DELETE FROM watchlist_picks WHERE watchlist_id=?1", [id])?;
-            tx.execute("DELETE FROM watchlist_codes WHERE watchlist_id=?1", [id])?;
+            let retained = serde_json::to_string(&codes)?;
+            tx.execute("DELETE FROM watchlist_codes WHERE watchlist_id=?1
+                AND code NOT IN (SELECT value FROM json_each(?2))", params![id, retained])?;
+            tx.execute("DELETE FROM watchlist_picks AS p WHERE watchlist_id=?1 AND
+                (term_id != ?2 OR NOT EXISTS(SELECT 1 FROM watchlist_codes c WHERE c.watchlist_id=?1 AND c.code=p.code)
+                 OR NOT EXISTS(SELECT 1 FROM catalog_lessons l WHERE l.term_id=?2 AND l.code=p.code AND l.jxb_id=p.jxb_id))",
+                params![id, term_id])?;
+        } else if tx.query_row("SELECT EXISTS(SELECT 1 FROM watchlists WHERE id=?1 AND term_id NOT IN ('', ?2))",
+            params![id, term_id], |r| r.get::<_, bool>(0))? {
+            return Err(AppError::Input("只能追加同一学期的课程。请切换学期，或为新学期另建一个方案。"));
         }
         insert_codes(&tx, id, &codes)?;
         bind_watchlist_term(&tx, id, term_id, group)?;
@@ -1348,6 +1365,7 @@ fn upsert_course(
     let has_categories = item.categories.is_some();
     let has_teacher = item.main_teacher.is_some();
     let has_rating = item.rating.is_some();
+    let has_count = item.rating.as_ref().is_some_and(|r| r.count.is_some());
     let has_remark = item.moderator_remark.is_some();
     let teacher = item.main_teacher.map(TeacherInfo::from);
     // Check the upstream fields before the conversion fills missing values with zeros.
@@ -1358,9 +1376,12 @@ fn upsert_course(
                     !distribution.is_empty() && distribution.iter().all(|&count| count == 0)
                 })
         });
-    let rating = item.rating.map(RatingInfo::from).unwrap_or_default();
+    let mut rating = item.rating.map(RatingInfo::from).unwrap_or_default();
     let update_distribution =
         clears_distribution || rating.distribution.iter().any(|&count| count != 0);
+    if has_count && rating.distribution.iter().sum::<i64>() != rating.count {
+        rating.distribution = [0; 5];
+    }
     connection.prepare_cached("
         INSERT INTO courses (id,code,name,credit,department,language,last_semester,target_years_json,categories_json,
             main_teacher_id,main_teacher_code,main_teacher_name,main_teacher_department,main_teacher_title,
@@ -1380,16 +1401,18 @@ fn upsert_course(
             main_teacher_name=CASE WHEN ?28 THEN excluded.main_teacher_name ELSE courses.main_teacher_name END,
             main_teacher_department=CASE WHEN ?28 THEN excluded.main_teacher_department ELSE courses.main_teacher_department END,
             main_teacher_title=CASE WHEN ?28 THEN excluded.main_teacher_title ELSE courses.main_teacher_title END,
-            rating_count=CASE WHEN ?29 THEN excluded.rating_count ELSE courses.rating_count END,
+            rating_count=CASE WHEN ?31 THEN excluded.rating_count ELSE courses.rating_count END,
             rating_avg=CASE WHEN ?29 THEN excluded.rating_avg ELSE courses.rating_avg END,
             rating_score=CASE WHEN ?29 THEN excluded.rating_score ELSE courses.rating_score END,
-            rating_dist_json=CASE WHEN ?30 THEN excluded.rating_dist_json ELSE courses.rating_dist_json END,
+            rating_dist_json=CASE WHEN ?30 THEN excluded.rating_dist_json
+                WHEN ?31 AND excluded.rating_count != courses.rating_count THEN '[0,0,0,0,0]'
+                ELSE courses.rating_dist_json END,
             detail_fetched_at=CASE
-                WHEN ?29 AND (excluded.rating_count != courses.rating_count
+                WHEN ?29 AND ((?31 AND excluded.rating_count != courses.rating_count)
                     OR ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
                 ELSE courses.detail_fetched_at END,
             reviews_fetched_at=CASE
-                WHEN ?29 AND (excluded.rating_count != courses.rating_count
+                WHEN ?29 AND ((?31 AND excluded.rating_count != courses.rating_count)
                     OR ABS(excluded.rating_avg - courses.rating_avg) > 0.0001) THEN NULL
                 ELSE courses.reviews_fetched_at END,
             moderator_remark=CASE WHEN ?21 THEN excluded.moderator_remark ELSE courses.moderator_remark END,
@@ -1404,7 +1427,7 @@ fn upsert_course(
         teacher.as_ref().map_or("", |teacher| &teacher.title), rating.count, rating.avg, rating.score,
         serde_json::to_string(&rating.distribution)?, item.moderator_remark, timestamp, has_remark,
         has_credit, has_department, has_language, has_last_semester, has_target_years,
-        has_categories, has_teacher, has_rating, update_distribution,
+        has_categories, has_teacher, has_rating, update_distribution, has_count,
     ])?;
     Ok(())
 }
@@ -1467,6 +1490,8 @@ fn lesson_from_row(row: &Row<'_>) -> rusqlite::Result<CatalogLesson> {
         note: row.get(15)?,
         enrolled_count: row.get(16)?,
         capacity: row.get(17)?,
+        main_teacher_id: row.get(18)?,
+        main_teacher_code: row.get(19)?,
     })
 }
 
@@ -1483,6 +1508,8 @@ fn course_from_row(row: &Row<'_>) -> rusqlite::Result<CourseItem> {
             })
         })
         .transpose()?;
+    let count = row.get(14)?;
+    let distribution: [i64; 5] = json_column(row, 17)?;
     Ok(CourseItem {
         id: row.get(0)?,
         code: row.get(1)?,
@@ -1495,10 +1522,10 @@ fn course_from_row(row: &Row<'_>) -> rusqlite::Result<CourseItem> {
         categories: json_column(row, 8)?,
         main_teacher,
         rating: RatingInfo {
-            count: row.get(14)?,
+            count,
             avg: row.get(15)?,
             score: row.get(16)?,
-            distribution: json_column(row, 17)?,
+            distribution: if distribution.iter().sum::<i64>() == count { distribution } else { [0; 5] },
         },
         moderator_remark: row.get(18)?,
         summary_fetched_at: row.get(19)?,
@@ -2133,8 +2160,6 @@ mod tests {
             .unwrap();
 
         for rating in [
-            json!({"count": 0}),
-            json!({"count": 0, "distribution": []}),
             json!({"distribution": [0, 0, 0, 0, 0]}),
             json!({"count": 3, "distribution": [0, 0, 0, 0, 0]}),
         ] {
@@ -2142,9 +2167,9 @@ mod tests {
             assert_eq!(db.course(5).unwrap().unwrap().rating.distribution, previous);
         }
 
-        let summary = db.store_courses(vec![course(zero.clone())]).unwrap();
-        assert_eq!(summary[0].rating.count, 0);
-        assert_eq!(summary[0].rating.distribution, previous);
+        let summary = db.store_courses(vec![course(json!({"count": 4}))]).unwrap();
+        assert_eq!(summary[0].rating.count, 4);
+        assert_eq!(summary[0].rating.distribution, [0; 5]);
 
         db.store_detail(course(zero)).unwrap();
         let rating = db.course(5).unwrap().unwrap().rating;

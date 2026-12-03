@@ -66,6 +66,7 @@ export interface AiSummaryRecord {
 }
 
 export interface CourseDetailPayload {
+  reviewError?: string;
   course: CourseItem;
   reviews: ReviewItem[];
   trends: TrendPoint[];
@@ -287,6 +288,8 @@ export interface CatalogLesson {
   credit: number;
   department: string;
   mainTeacher: string;
+  mainTeacherId?: number | null;
+  mainTeacherCode?: string;
   teachers: string;
   scheduleText: string;
   timeSlots: TimeSlot[];

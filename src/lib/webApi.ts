@@ -44,7 +44,7 @@ import type {
 } from "@/types/ipc";
 import { normalizeCatalogLesson, repairTeacherName } from "@/lib/catalogParser";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
-import { lessonConflictsWithSlots } from "@/lib/scheduleEngine";
+import { lessonConflictsWithSlots, matchLessonTeacher } from "@/lib/scheduleEngine";
 
 const LS_PREFIX = "yuanke_web_v1:";
 const LS_WATCHLISTS = `${LS_PREFIX}watchlists`;
@@ -87,7 +87,13 @@ interface StoredCatalog {
   scheduleParsingVersion?: number;
 }
 
-const SCHEDULE_PARSING_VERSION = 2;
+const SCHEDULE_PARSING_VERSION = 3;
+function currentCatalog(data?: StoredCatalog | null) {
+  // Version 2 already has accurate time slots. Keep it usable offline when
+  // there are no source rows from which to recover optional teacher IDs.
+  return data?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION ||
+    (data?.scheduleParsingVersion === 2 && !data.rawRows);
+}
 
 interface StoredAiProvider {
   provider: AiProviderId;
@@ -106,7 +112,15 @@ interface StoredAiConfig {
 
 const syncListeners = new Set<(ev: SyncProgressEvent) => void>();
 const aiListeners = new Set<(ev: AiChunkEvent) => void>();
-let syncCancelled = false;
+const activeSyncs = new Map<string, AbortController>();
+const reviewsFresh = (timestamp?: string | null) =>
+  !!timestamp && Date.now() - Date.parse(timestamp) < 7 * 24 * 3600 * 1000;
+
+interface StoredReviews {
+  reviews: ReviewItem[];
+  trends: TrendPoint[];
+  offeredSemesters?: string[];
+}
 
 export function getWebWorkerBaseUrl(): string {
   const saved = localStorage.getItem(LS_WORKER_BASE)?.trim();
@@ -195,43 +209,51 @@ function openIdb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-async function idbGet<T>(store: string, key: string | number): Promise<T | null> {
+async function transact<T>(stores: string | string[], mode: IDBTransactionMode,
+  start: (tx: IDBTransaction) => () => T): Promise<T> {
   const db = await openIdb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readonly");
+    const tx = db.transaction(stores, mode);
+    tx.onabort = () => reject(tx.error ?? new Error("未能完成本次读写，请稍后再试。"));
+    try {
+      const result = start(tx);
+      tx.oncomplete = () => resolve(result());
+    } catch (error) {
+      tx.abort();
+      reject(error);
+    }
+  });
+}
+
+function idbGet<T>(store: string, key: string | number): Promise<T | null> {
+  return transact(store, "readonly", tx => {
     const req = tx.objectStore(store).get(key);
-    req.onsuccess = () => resolve((req.result as T) ?? null);
-    req.onerror = () => reject(req.error);
+    return () => (req.result as T) ?? null;
   });
 }
 
-async function idbPut<T>(store: string, key: string | number, value: T): Promise<void> {
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readwrite");
+function idbPut<T>(store: string, key: string | number, value: T): Promise<void> {
+  return transact(store, "readwrite", tx => {
     tx.objectStore(store).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    return () => {};
   });
 }
 
-async function idbGetAll<T>(store: string): Promise<T[]> {
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readonly");
+function idbGetAll<T>(store: string): Promise<T[]> {
+  return transact(store, "readonly", tx => {
     const req = tx.objectStore(store).getAll();
-    req.onsuccess = () => resolve((req.result as T[]) ?? []);
-    req.onerror = () => reject(req.error);
+    return () => req.result as T[];
   });
 }
 
-async function idbClear(store: string): Promise<void> {
-  const db = await openIdb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readwrite");
-    tx.objectStore(store).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+function cachedSample(id: number) {
+  return transact([STORE_COURSES, STORE_REVIEWS], "readonly", tx => {
+    const course = tx.objectStore(STORE_COURSES).get(id);
+    const sample = tx.objectStore(STORE_REVIEWS).get(id);
+    return () => ({
+      course: course.result as CourseItem | undefined,
+      sample: sample.result as StoredReviews | undefined,
+    });
   });
 }
 
@@ -399,10 +421,6 @@ function toAiConfigView(cfg: StoredAiConfig): AiConfigView {
 
 // ---------- Course+ & jCourse API Normalization ----------
 
-function teacherToken(name: string): string {
-  return name.normalize("NFC").trim().replace(/\s+/g, " ");
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function normalizeDistribution(raw: any): [number, number, number, number, number] {
   if (Array.isArray(raw) && raw.length >= 5) {
@@ -420,13 +438,14 @@ function normalizeDistribution(raw: any): [number, number, number, number, numbe
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function normalizeCourseItem(raw: any, existing: CourseItem | null, stars: Set<number>): CourseItem {
   const newDist = normalizeDistribution(raw?.rating?.distribution);
-  const newDistHasData = newDist.some((v) => v > 0);
+  const count = Number(raw?.rating?.count ?? existing?.rating.count ?? 0) || 0;
   const oldDist = existing?.rating.distribution ?? [0, 0, 0, 0, 0];
+  const buckets = Array.isArray(raw?.rating?.distribution) ? newDist : oldDist;
   const rating: RatingInfo = {
-    count: Number(raw?.rating?.count ?? existing?.rating.count ?? 0) || 0,
+    count,
     avg: Number(raw?.rating?.avg ?? existing?.rating.avg ?? 0) || 0,
     score: Number(raw?.rating?.score ?? existing?.rating.score ?? 0) || 0,
-    distribution: newDistHasData ? newDist : oldDist,
+    distribution: count > 0 && buckets.reduce((a, b) => a + b, 0) === count ? buckets : [0, 0, 0, 0, 0],
   };
 
   const countChanged =
@@ -483,8 +502,8 @@ function normalizeReviewItem(raw: any, courseId: number): ReviewItem {
     rating: Number(raw.rating || 0) || 0,
     content: String(raw.comment || raw.content || ""),
     moderatorRemark: String(raw.moderator_remark || ""),
-    likeCount: Number(raw.reactions?.approves ?? raw.like_count ?? 0) || 0,
-    dislikeCount: Number(raw.reactions?.disapproves ?? raw.dislike_count ?? 0) || 0,
+    likeCount: Number(raw.vote?.like_count ?? raw.reactions?.approves ?? raw.like_count ?? 0) || 0,
+    dislikeCount: Number(raw.vote?.dislike_count ?? raw.reactions?.disapproves ?? raw.dislike_count ?? 0) || 0,
     createdAt: String(raw.created_at || ""),
     updatedAt: String(raw.modified_at || raw.updated_at || ""),
   };
@@ -536,11 +555,12 @@ function aiEndpoint(raw: string): URL {
   return url;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url);
+    res = await fetch(url, { signal });
   } catch {
+    signal?.throwIfAborted();
     throw new Error("网络连接失败，请检查网络状态或课评服务地址。");
   }
   const contentType = res.headers.get("content-type") || "";
@@ -557,7 +577,7 @@ async function fetchJson<T>(url: string): Promise<T> {
     throw new Error(msg);
   }
   if (!contentType.includes("application/json")) {
-    throw new Error("当前为本地纯网页预览，尚未连接云端课评服务；请部署 Worker 并在「偏好设置」中填入服务地址。");
+    throw new Error("暂时无法读取课评，请稍后再试，或在偏好设置中检查课评服务地址。");
   }
   return (await res.json()) as T;
 }
@@ -593,8 +613,17 @@ async function checkWorkerHealth(): Promise<{ ok: boolean; hasKey: boolean; hasS
   }
 }
 
-async function upsertCourseCache(course: CourseItem): Promise<void> {
-  await idbPut(STORE_COURSES, course.id, course);
+function storeCourseSummary(raw: any, stars: Set<number>): Promise<CourseItem> {
+  return transact(STORE_COURSES, "readwrite", tx => {
+    const store = tx.objectStore(STORE_COURSES);
+    const read = store.get(Number(raw.id));
+    let course: CourseItem;
+    read.onsuccess = () => {
+      course = normalizeCourseItem(raw, read.result ?? null, stars);
+      store.put(course, course.id);
+    };
+    return () => course;
+  });
 }
 
 async function getAllCachedCourses(): Promise<CourseItem[]> {
@@ -716,7 +745,7 @@ function catalogIndex(force: boolean): Promise<IndexTerm[]> {
 const pendingCatalogs = new Map<string, Promise<StoredCatalog>>();
 async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> {
   const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  const current = existing?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION;
+  const current = existing && currentCatalog(existing);
   const index = await catalogIndex(force).catch(() => []);
   const published = index.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
   const changed = !!published && existing?.installedUpdatedAt !== published;
@@ -777,7 +806,7 @@ function syncCatalog(termId: string, force: boolean): Promise<StoredCatalog> {
 
 async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
   const cached = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  if (!cached || cached.scheduleParsingVersion === SCHEDULE_PARSING_VERSION) return cached;
+  if (!cached || currentCatalog(cached)) return cached;
   return syncCatalog(termId, false);
 }
 
@@ -878,25 +907,23 @@ export const webApi = {
   },
 
   async clearCache(scope: "reviews" | "ai" | "all"): Promise<CacheStats> {
-    if (scope === "ai" || scope === "all") await idbClear(STORE_AI);
-    if (scope === "reviews" || scope === "all") {
-      await idbClear(STORE_REVIEWS);
-      if (scope === "reviews") {
-        const courses = await idbGetAll<CourseItem>(STORE_COURSES);
-        for (const c of courses) {
-          if (c.reviewsFetchedAt || c.cachedReviewCount > 0) {
-            await upsertCourseCache({
-              ...c,
-              reviewsFetchedAt: null,
-              cachedReviewCount: 0,
-            });
-          }
-        }
+    const stores = scope === "all" ? [STORE_AI, STORE_COURSES, STORE_REVIEWS, STORE_CATALOG]
+      : scope === "reviews" ? [STORE_REVIEWS, STORE_COURSES] : [STORE_AI];
+    await transact(stores, "readwrite", tx => {
+      for (const name of stores) {
+        const store = tx.objectStore(name);
+        if (scope === "reviews" && name === STORE_COURSES) {
+          const courses = store.getAll();
+          courses.onsuccess = () => {
+            for (const c of courses.result as CourseItem[]) {
+              if (c.reviewsFetchedAt || c.cachedReviewCount) store.put({ ...c, reviewsFetchedAt: null, cachedReviewCount: 0 }, c.id);
+            }
+          };
+        } else store.clear();
       }
-    }
+      return () => {};
+    });
     if (scope === "all") {
-      await idbClear(STORE_COURSES);
-      await idbClear(STORE_CATALOG);
       localStorage.removeItem(LS_SYNCED_CODES);
       localStorage.removeItem(INDEX_KEY);
     }
@@ -990,8 +1017,7 @@ export const webApi = {
     codes: string[] | null,
     forceRefresh: boolean
   ): Promise<SyncSummary> {
-    syncCancelled = false;
-    const jobId = `web-sync-${Date.now()}`;
+
     const list = await loadWatchlists();
     const found = list.find((w) => w.id === watchlistId);
     if (!found) throw new Error("方案不存在");
@@ -1002,6 +1028,9 @@ export const webApi = {
     } catch {
       syncedMap = {};
     }
+    const jobId = crypto.randomUUID();
+    const job = new AbortController();
+    activeSyncs.set(jobId, job);
     const dayMs = 24 * 3600 * 1000;
 
     let processed = 0;
@@ -1010,7 +1039,7 @@ export const webApi = {
     let errorMessage: string | null = null;
 
     for (let i = 0; i < targetCodes.length; i++) {
-      if (syncCancelled) break;
+      if (job.signal.aborted) break;
       const code = targetCodes[i];
       syncListeners.forEach((cb) =>
         cb({
@@ -1032,23 +1061,24 @@ export const webApi = {
       try {
         const searchWithRetry = async (page: number) => {
           try {
-            return await this.searchCourses({ query: code, page, pageSize: 100 });
+            return await this.searchCourses({ query: code, page, pageSize: 100 }, job.signal);
           } catch {
+            job.signal.throwIfAborted();
             await new Promise((r) => setTimeout(r, 350));
-            return await this.searchCourses({ query: code, page, pageSize: 100 });
+            return await this.searchCourses({ query: code, page, pageSize: 100 }, job.signal);
           }
         };
         const first = await searchWithRetry(1);
         let matchedAny = first.items.some((item) => item.code === code);
         const totalPages = Math.min(20, Math.ceil(first.total / 100));
         for (let p = 2; p <= totalPages; p++) {
-          if (syncCancelled) break;
+          if (job.signal.aborted) break;
           const next = await searchWithRetry(p);
           if (!matchedAny && next.items.some((item) => item.code === code)) {
             matchedAny = true;
           }
         }
-        if (!syncCancelled) {
+        if (!job.signal.aborted) {
           if (matchedAny) {
             syncedMap[code] = Date.now();
             localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(syncedMap));
@@ -1056,6 +1086,7 @@ export const webApi = {
           }
         }
       } catch (e) {
+        if (job.signal.aborted) break;
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
       }
@@ -1071,18 +1102,19 @@ export const webApi = {
         current: targetCodes.length,
         total: targetCodes.length,
         label: "同步完成",
-        status: syncCancelled ? "cancelled" : "done",
+        status: job.signal.aborted ? "cancelled" : "done",
         message: errorMessage,
       })
     );
 
+    activeSyncs.delete(jobId);
     return {
       jobId,
       processed,
       total: targetCodes.length,
       skippedCached,
       failed,
-      cancelled: syncCancelled,
+      cancelled: job.signal.aborted,
       pausedByRateLimit: false,
       errorMessage,
     };
@@ -1092,149 +1124,136 @@ export const webApi = {
     courseIds: number[],
     forceRefresh: boolean
   ): Promise<SyncSummary> {
-    syncCancelled = false;
-    const jobId = `web-rev-${Date.now()}`;
+    const jobId = crypto.randomUUID();
+    const job = new AbortController();
+    activeSyncs.set(jobId, job);
     let processed = 0;
     let skippedCached = 0;
     let failed = 0;
     let errorMessage: string | null = null;
 
     for (let i = 0; i < courseIds.length; i++) {
-      if (syncCancelled) break;
+      if (job.signal.aborted) break;
       const id = courseIds[i];
-      const existing = await idbGet<CourseItem>(STORE_COURSES, id);
-      if (!forceRefresh && existing?.reviewsFetchedAt) {
-        skippedCached += 1;
-        continue;
-      }
+      syncListeners.forEach(cb => cb({ jobId, phase: "reviews", current: i + 1, total: courseIds.length,
+        label: `正在获取第 ${i + 1} 门课的评价`, status: "running", message: null }));
       try {
-        await this.getCourseDetail(id, forceRefresh);
+        const { course, sample } = await cachedSample(id);
+        if (!forceRefresh && sample && reviewsFresh(course?.reviewsFetchedAt)) {
+          skippedCached++;
+          continue;
+        }
+        const detail = await this.getCourseDetail(id, forceRefresh, job.signal);
+        if (detail.reviewError) throw new Error(detail.reviewError);
         processed += 1;
       } catch (e) {
+        if (job.signal.aborted) break;
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
       }
     }
 
+    syncListeners.forEach(cb => cb({ jobId, phase: "reviews", current: processed + skippedCached + failed,
+      total: courseIds.length, label: "同步结束", status: job.signal.aborted ? "cancelled" : failed ? "error" : "done",
+      message: errorMessage }));
+    activeSyncs.delete(jobId);
     return {
       jobId,
       processed,
       total: courseIds.length,
       skippedCached,
       failed,
-      cancelled: syncCancelled,
+      cancelled: job.signal.aborted,
       pausedByRateLimit: false,
       errorMessage,
     };
   },
 
-  async cancelSync(): Promise<void> {
-    syncCancelled = true;
+  async cancelSync(jobId?: string): Promise<void> {
+    if (jobId) activeSyncs.get(jobId)?.abort();
+    else if (activeSyncs.size === 1) activeSyncs.values().next().value?.abort();
   },
 
-  async getCourseDetail(courseId: number, forceRefresh = false): Promise<CourseDetailPayload> {
+  async getCourseDetail(courseId: number, forceRefresh = false, signal?: AbortSignal): Promise<CourseDetailPayload> {
     const stars = await loadStars();
-    let cachedCourse = await idbGet<CourseItem>(STORE_COURSES, courseId);
-    const cachedRev = await idbGet<{ reviews: ReviewItem[]; trends: TrendPoint[] }>(
-      STORE_REVIEWS,
-      courseId
-    );
-    const cachedAi = await idbGet<AiSummaryRecord>(STORE_AI, `course:${courseId}`);
-
-    const sevenDaysMs = 7 * 24 * 3600 * 1000;
-    const detailFresh =
-      !!cachedCourse?.detailFetchedAt &&
-      Date.now() - Date.parse(cachedCourse.detailFetchedAt) < sevenDaysMs;
-    const reviewsFresh =
-      !!cachedCourse?.reviewsFetchedAt &&
-      !!cachedRev &&
-      Date.now() - Date.parse(cachedCourse.reviewsFetchedAt) < sevenDaysMs;
-
-    let reviews = cachedRev?.reviews ?? [];
-    let trends = cachedRev?.trends ?? [];
-
-    if (forceRefresh || !detailFresh || !reviewsFresh) {
-      let updatedCourse = cachedCourse;
-      const hasDedicatedReviewApi = !!getWebReviewApiBaseUrl();
+    const cached = await cachedSample(courseId);
+    let course = cached.course;
+    let sample = cached.sample;
+    let related: CourseItem[] = [];
+    let reviewError: string | undefined;
+    if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) || !reviewsFresh(course?.reviewsFetchedAt) || !sample) {
+      const path = `/api/jcourse/course/${courseId}`;
+      let raw;
       try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const rawCourse = await fetchJson<any>(reviewApiUrl(`/api/jcourse/course/${courseId}`));
-        const normalized = normalizeCourseItem(rawCourse, cachedCourse, stars);
-        if (normalized.rating.distribution.some((v) => v > 0)) {
-          normalized.detailFetchedAt = nowIso();
-        }
-        updatedCourse = normalized;
-        await upsertCourseCache(normalized);
-      } catch (e) {
-        if (hasDedicatedReviewApi) {
-          try {
-            // Fallback to KV snapshot worker so course summary still loads when review proxy is unavailable
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const fallbackCourse = await fetchJson<any>(apiUrl(`/api/jcourse/course/${courseId}`));
-            const normalized = normalizeCourseItem(fallbackCourse, cachedCourse, stars);
-            updatedCourse = normalized;
-            await upsertCourseCache(normalized);
-          } catch {
-            if (forceRefresh || !updatedCourse) throw e;
-          }
-        } else if (forceRefresh || !updatedCourse) {
-          throw e;
-        }
+        raw = await fetchJson<any>(reviewApiUrl(path), signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (getWebReviewApiBaseUrl()) raw = await fetchJson<any>(apiUrl(path), signal).catch(() => null);
+        if (!raw && (forceRefresh || !course)) throw error;
       }
-
-      // Fetch reviews independently so 503/WAF on reviews never breaks the KV course summary drawer
+      if (raw) {
+        if (Number(raw.id) !== courseId) throw new Error("暂时无法读取这门课的详情，请稍后再试。");
+        course = normalizeCourseItem(raw, course ?? null, stars);
+        if (raw.rating?.count === 0 || Array.isArray(raw.rating?.distribution)) course.detailFetchedAt = nowIso();
+        related = (Array.isArray(raw.same_code_courses) ? raw.same_code_courses : [])
+          .filter((item: any) => item?.id && item.id !== courseId)
+          .map((item: any) => normalizeCourseItem({ ...item, code: item.code ?? course!.code }, null, stars));
+      }
+      signal?.throwIfAborted();
+      if (!course) throw new Error("未找到该课程数据");
+      const offeredSemesters: string[] = Array.isArray(raw?.offered_courses)
+        ? raw.offered_courses.map((row: any) => typeof row === "string" ? row :
+          (typeof row?.semester === "string" ? row.semester : row?.semester?.name ?? row?.semester_name))
+          .filter((term: unknown) => typeof term === "string" && term.trim())
+        : sample?.offeredSemesters ?? [];
+      let reviews: ReviewItem[] | undefined;
       try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const revRes = await fetchJson<{ items?: any[]; results?: any[] }>(
-          reviewApiUrl(`/api/jcourse/course/${courseId}/reviews?order_by=like_count&page=1&page_size=50`)
-        );
-        const revRows = revRes.items ?? revRes.results ?? [];
-        reviews = revRows.map((r) => normalizeReviewItem(r, courseId));
-        trends = computeTrends(reviews);
-        if (hasDedicatedReviewApi && (trends.length === 0 || revRows.length >= 50)) {
-          try {
-            const trendRes = await fetchJson<{ trends?: TrendPoint[] }>(
-              reviewApiUrl(`/api/jcourse/course/${courseId}/trend`)
-            );
-            if (Array.isArray(trendRes.trends) && trendRes.trends.length > 0) {
-              trends = trendRes.trends;
-            }
-          } catch {
-            // Keep locally computed trends
-          }
-        }
-        if (updatedCourse) {
-          updatedCourse = {
-            ...updatedCourse,
-            reviewsFetchedAt: nowIso(),
-            cachedReviewCount: reviews.length,
-          };
-          await upsertCourseCache(updatedCourse);
-        }
-        await idbPut(STORE_REVIEWS, courseId, { reviews, trends });
-      } catch {
-        // Gracefully keep summary & any cached reviews without throwing
+        const page = await fetchJson<any>(reviewApiUrl(path + "/reviews?order_by=like_count&page=1&page_size=50"), signal);
+        const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
+        if (!Array.isArray(rows)) throw new Error("暂时无法读取课程评价，请稍后再试。");
+        reviews = rows.map(row => normalizeReviewItem(row, courseId));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (forceRefresh) throw error;
+        reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
       }
-      cachedCourse = updatedCourse;
+      if (reviews) {
+        let trends = computeTrends(reviews);
+        if (getWebReviewApiBaseUrl() && (trends.length === 0 || reviews.length >= 50)) {
+          const result = await fetchJson<{ trends: TrendPoint[] }>(reviewApiUrl(path + "/trend"), signal).catch(() => null);
+          if (Array.isArray(result?.trends) && result.trends.length) trends = result.trends;
+        }
+        signal?.throwIfAborted();
+        sample = { reviews, trends, offeredSemesters };
+        course = { ...course, reviewsFetchedAt: nowIso(), cachedReviewCount: reviews.length };
+        const updated = course;
+        await transact([STORE_COURSES, STORE_REVIEWS], "readwrite", tx => {
+          const courses = tx.objectStore(STORE_COURSES);
+          courses.put(updated, courseId);
+          for (const item of related) {
+            const existing = courses.get(item.id);
+            existing.onsuccess = () => { if (!existing.result) courses.put(item, item.id); };
+          }
+          tx.objectStore(STORE_REVIEWS).put(sample, courseId);
+          return () => {};
+        });
+      } else {
+        sample = { reviews: sample?.reviews ?? [], trends: sample?.trends ?? [], offeredSemesters };
+      }
     }
-
-    if (!cachedCourse) throw new Error("未找到该课程数据");
-    const allCourses = await getAllCachedCourses();
-    const sameCodeCourses = allCourses
-      .filter((c) => c.code === cachedCourse!.code && c.id !== courseId)
-      .sort((a, b) => (b.rating.score || 0) - (a.rating.score || 0));
-
-    const offeredSemesters = Array.from(
-      new Set(reviews.map((r) => r.semester).filter(Boolean))
-    ).sort((a, b) => b.localeCompare(a));
-
+    if (!course) throw new Error("未找到该课程数据");
+    const reviews = sample?.reviews ?? [];
+    const byId = new Map([...related, ...await getAllCachedCourses()]
+      .filter(c => c.code === course.code && c.id !== courseId).map(c => [c.id, c]));
+    const offeredSemesters = [...new Set([...(sample?.offeredSemesters ?? []), course.lastSemester,
+      ...reviews.map(r => r.semester)].filter(Boolean))].sort((a, b) => b.localeCompare(a));
+    const version = sampleVersion(course, reviews);
+    const aiSummary = reviews.length && crypto.subtle ? await idbGet<AiSummaryRecord>(STORE_AI,
+      await summaryKey("course", [version], loadAiConfig())) : null;
     return {
-      course: { ...cachedCourse, starred: stars.has(courseId) },
-      reviews,
-      trends,
-      sameCodeCourses,
-      offeredSemesters,
-      aiSummary: cachedAi,
+      course: { ...course, starred: stars.has(courseId) }, reviews, trends: sample?.trends ?? [],
+      sameCodeCourses: [...byId.values()].sort((a, b) => b.rating.score - a.rating.score),
+      offeredSemesters, aiSummary, reviewError,
     };
   },
 
@@ -1245,7 +1264,7 @@ export const webApi = {
     orderBy?: string | null;
     page?: number | null;
     pageSize?: number | null;
-  }): Promise<SearchCoursesResult> {
+  }, signal?: AbortSignal): Promise<SearchCoursesResult> {
     const qs = new URLSearchParams();
     if (params.query.trim()) qs.set("q", params.query.trim());
     if (params.department) qs.set("department", params.department);
@@ -1261,15 +1280,13 @@ export const webApi = {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const raw = await fetchJson<{ items?: any[]; results?: any[]; count?: number; total?: number }>(
-      apiUrl(`/api/jcourse/courses?${qs.toString()}`)
+      apiUrl(`/api/jcourse/courses?${qs.toString()}`), signal
     );
     const stars = await loadStars();
     const rows = raw.items ?? raw.results ?? [];
     const items: CourseItem[] = [];
     for (const r of rows) {
-      const existing = await idbGet<CourseItem>(STORE_COURSES, Number(r.id));
-      const item = normalizeCourseItem(r, existing, stars);
-      await upsertCourseCache(item);
+      const item = await storeCourseSummary(r, stars);
       items.push(item);
     }
     return {
@@ -1337,9 +1354,7 @@ export const webApi = {
     }
     const courses: CourseItem[] = [];
     for (const r of rows) {
-      const existing = await idbGet<CourseItem>(STORE_COURSES, Number(r.id));
-      const item = normalizeCourseItem(r, existing, stars);
-      await upsertCourseCache(item);
+      const item = await storeCourseSummary(r, stars);
       courses.push(item);
     }
     return { teacher, courses };
@@ -1350,7 +1365,8 @@ export const webApi = {
     title?: string | null;
     userPreference?: string | null;
     ensureReviews: boolean;
-  }): Promise<AiChatPackResult> {
+  }, versions: string[] = []): Promise<AiChatPackResult> {
+    let courseCount = 0;
     const lines: string[] = [];
     const missing: number[] = [];
     let totalReviews = 0;
@@ -1363,35 +1379,35 @@ export const webApi = {
       "请根据以下来自上海交大选课社区（course.sjtu.plus）的真实评价，帮我对比各位老师/课程的给分、任务量、考勤点名、考核方式与潜在避坑点，最后给出明确的推荐排序（注：过往评价仅供参考）。\n"
     );
 
-    for (const id of params.courseIds) {
-      let detail: CourseDetailPayload | null = null;
-      try {
-        detail = await this.getCourseDetail(id, false);
-      } catch {
-        const c = await idbGet<CourseItem>(STORE_COURSES, id);
-        if (c) {
-          detail = {
-            course: c,
-            reviews: [],
-            trends: [],
-            sameCodeCourses: [c],
-            offeredSemesters: [],
-            aiSummary: null,
-          };
+    for (const id of new Set(params.courseIds)) {
+      const cached = await cachedSample(id);
+      let course = cached.course;
+      let reviews = cached.sample?.reviews ?? [];
+      if (params.ensureReviews && (!course || !cached.sample || !reviewsFresh(course.reviewsFetchedAt))) {
+        const detail = await this.getCourseDetail(id).catch(() => null);
+        if (detail) {
+          course = detail.course;
+          reviews = detail.reviews;
         }
       }
-      if (!detail) continue;
-      const c = detail.course;
+      if (!course) {
+        missing.push(id);
+        versions.push(JSON.stringify([id, null]));
+        continue;
+      }
+      courseCount++;
+      const picked = aiSample(reviews);
+      versions.push(sampleVersion(course, reviews));
+      const c = course;
       lines.push(
         `## ${c.code} ${c.name} · ${c.mainTeacher?.name || "未知教师"}（评分 ${(
           c.rating.score || c.rating.avg
         ).toFixed(1)}，${c.rating.count} 条点评）`
       );
-      if (detail.reviews.length === 0) {
+      if (picked.length === 0) {
         missing.push(id);
         lines.push("- 暂无详细点评内容\n");
       } else {
-        const picked = detail.reviews.slice(0, 12);
         totalReviews += picked.length;
         for (const r of picked) {
           lines.push(
@@ -1409,7 +1425,7 @@ export const webApi = {
       markdown,
       charCount: markdown.length,
       estimatedTokens: Math.ceil(markdown.length * 0.65),
-      courseCount: params.courseIds.length,
+      courseCount,
       reviewCount: totalReviews,
       missingReviewCourseIds: missing,
     };
@@ -1420,20 +1436,14 @@ export const webApi = {
     courseId: number,
     forceRefresh = false
   ): Promise<AiSummaryRecord> {
-    const cacheKey = `course:${courseId}`;
-    if (!forceRefresh) {
-      const cached = await idbGet<AiSummaryRecord>(STORE_AI, cacheKey);
-      if (cached) return { ...cached, fromCache: true };
-    }
+    const versions: string[] = [];
     const pack = await this.generateAiChatPack({
       courseIds: [courseId],
       title: "单门课程深度总结",
       userPreference: "请简明分点总结给分、作业量、点名考勤、考核方式与避坑建议",
       ensureReviews: true,
-    });
-    const rec = await runBrowserOpenAiStream(requestId, cacheKey, pack.markdown, pack.reviewCount);
-    await idbPut(STORE_AI, cacheKey, rec);
-    return rec;
+    }, versions);
+    return summarizePack("course", versions, pack, requestId, forceRefresh);
   },
 
   async compareCoursesAi(
@@ -1441,20 +1451,14 @@ export const webApi = {
     courseIds: number[],
     forceRefresh = false
   ): Promise<AiSummaryRecord> {
-    const cacheKey = `compare:${[...courseIds].sort((a, b) => a - b).join(",")}`;
-    if (!forceRefresh) {
-      const cached = await idbGet<AiSummaryRecord>(STORE_AI, cacheKey);
-      if (cached) return { ...cached, fromCache: true };
-    }
+    const versions: string[] = [];
     const pack = await this.generateAiChatPack({
-      courseIds,
+      courseIds: [...courseIds].sort((a, b) => a - b),
       title: "多课程/同课老师横向对比",
       userPreference: "请制作对比表格并给出明确推荐顺序",
       ensureReviews: true,
-    });
-    const rec = await runBrowserOpenAiStream(requestId, cacheKey, pack.markdown, pack.reviewCount);
-    await idbPut(STORE_AI, cacheKey, rec);
-    return rec;
+    }, versions);
+    return summarizePack("compare", versions, pack, requestId, forceRefresh);
   },
 
   async exportExcel(_params: {
@@ -1527,7 +1531,7 @@ export const webApi = {
         firstDay: r.first_day ?? "", installedUpdatedAt: term?.installedUpdatedAt ?? "",
         fetchedAt: term?.fetchedAt ?? term?.updatedAt ?? null,
         lessonCount: term?.lessons.length ?? 0,
-        cached: term?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION,
+        cached: currentCatalog(term),
       };
     }).sort((a, b) => b.termId.localeCompare(a.termId));
   },
@@ -1617,8 +1621,14 @@ export const webApi = {
         if (!previous || plan.revision !== previous.revision) {
           throw new Error("这个方案刚刚有了新改动，请确认后再替换专业。");
         }
-        plan.codes = [];
-        plan.picks = {};
+        plan.codes = plan.codes.filter(c => codes.has(c.code));
+        const keptCodes = new Set(plan.codes.map(c => c.code));
+        const lessons = new Map(data!.lessons.map(l => [l.jxbId, l.code]));
+        const validPicks = Object.entries(plan.picks[params.termId] ?? {}).filter(([code, id]) =>
+          keptCodes.has(code) && lessons.get(data!.legacyPickIds?.[id] ?? id) === code);
+        plan.picks = validPicks.length ? { [params.termId]: Object.fromEntries(validPicks) } : {};
+      } else if (plan.termId && plan.termId !== params.termId) {
+        throw new Error("只能追加同一学期的课程。请切换学期，或为新学期另建一个方案。");
       }
       addCodes(plan, [...codes]);
       plan.termId = params.termId;
@@ -1679,17 +1689,8 @@ export const webApi = {
       const lessons = lessonsByCode.get(item.code) ?? [];
       const cachedCourses = coursesByCode.get(item.code) ?? [];
       const pickedJxbId = pickedLessons.get(item.code)?.jxbId ?? null;
-      const coursesByTeacher = new Map<string, CourseItem>();
-      for (const course of cachedCourses) {
-        const name = teacherToken(course.mainTeacher?.name ?? "");
-        if (name && !coursesByTeacher.has(name)) coursesByTeacher.set(name, course);
-      }
-
       const offeredClasses: OfferedClassView[] = lessons.map((lesson) => {
-        const matchedCourse = [lesson.mainTeacher, ...lesson.teachers.split(/[,，]/)]
-          .map(teacherToken)
-          .map((name) => coursesByTeacher.get(name))
-          .find(Boolean) ?? null;
+        const matchedCourse = matchLessonTeacher(lesson, cachedCourses);
 
         const conflictsWith: string[] = [];
         for (const other of pickedLessons.values()) {
@@ -1712,9 +1713,7 @@ export const webApi = {
       const bestOfferedScore =
         scoredOffered.length > 0
           ? Math.max(...scoredOffered.map((c) => c.rating.score))
-          : cachedCourses.length > 0
-            ? Math.max(...cachedCourses.map((c) => c.rating.score || 0)) || null
-            : null;
+          : null;
       const totalReviews = cachedCourses.reduce((s, c) => s + c.rating.count, 0);
 
       const repLesson = lessons[0];
@@ -1921,13 +1920,42 @@ export const webApi = {
   },
 };
 
+function aiSample(reviews: ReviewItem[]) {
+  return reviews.filter(review => review.content.trim()).slice(0, 12);
+}
+
+function sampleVersion(course: CourseItem, reviews: ReviewItem[]): string {
+  return JSON.stringify([course.id, course.code, course.name, course.mainTeacher?.name, course.rating,
+    course.reviewsFetchedAt, aiSample(reviews)]);
+}
+
+async function summaryKey(scope: string, versions: string[], cfg: StoredAiConfig) {
+  const provider = cfg.providers[cfg.activeProvider];
+  const input = JSON.stringify([scope, provider.provider, provider.baseUrl, provider.model, versions]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return scope + ":" + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function summarizePack(scope: string, versions: string[], pack: AiChatPackResult, requestId: string, force: boolean) {
+  if (!pack.reviewCount) throw new Error("这些课程还没有可供总结的评价。");
+  const cfg = loadAiConfig();
+  const key = await summaryKey(scope, versions, cfg);
+  if (!force) {
+    const cached = await idbGet<AiSummaryRecord>(STORE_AI, key);
+    if (cached) return { ...cached, fromCache: true };
+  }
+  const rec = await runBrowserOpenAiStream(requestId, key, pack.markdown, pack.reviewCount, cfg);
+  await idbPut(STORE_AI, key, rec);
+  return rec;
+}
+
 async function runBrowserOpenAiStream(
   requestId: string,
   cacheKey: string,
   prompt: string,
-  sampleCount: number
+  sampleCount: number,
+  cfg: StoredAiConfig
 ): Promise<AiSummaryRecord> {
-  const cfg = loadAiConfig();
   if (!cfg.aiPrivacyAccepted) {
     throw new Error("请先在「偏好设置 → AI 评价分析」中勾选允许将公开评价发送至 AI 服务商。");
   }

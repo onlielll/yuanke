@@ -1,3 +1,5 @@
+import { echoesKey, publicFields } from "../../server/public-fields.mjs";
+
 interface Env {
   JCOURSE_KEY?: string;
   ALLOWED_ORIGINS?: string;
@@ -181,8 +183,8 @@ async function proxy(url: URL, route: Route, key: string | undefined, ctx: Execu
   const edge = (caches as CacheStorage & { default: Cache }).default;
   const cacheUrl = new URL(url.pathname, url.origin);
   cacheUrl.search = route.upstream.search;
-  // Earlier cache entries could contain HTML mislabeled as JSON.
-  cacheUrl.searchParams.set("__proxy_version", "3");
+  // Previous cache entries predate public-field projection.
+  cacheUrl.searchParams.set("__proxy_version", "4");
   const cacheKey = new Request(cacheUrl, { method: "GET" });
   const cached = await edge.match(cacheKey).catch(() => undefined);
   if (cached) {
@@ -198,8 +200,9 @@ async function proxy(url: URL, route: Route, key: string | undefined, ctx: Execu
       response = error(503, "上游暂时触发安全校验，请稍后重试或使用桌面客户端");
     } else if (upstream.status === 200) {
       const body = await upstream.text();
-      JSON.parse(body);
-      response = new Response(body, {
+      const parsed = JSON.parse(body);
+      if (echoesKey(body, parsed, key)) return error(503, "暂时无法读取课程数据，请稍后再试");
+      response = Response.json(publicFields(route.resource, parsed), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": `public, max-age=${route.hours * 3600}`,
@@ -278,7 +281,9 @@ async function courseSnapshot(env: Env): Promise<CourseSnapshot | null> {
 }
 
 async function loadCourseSnapshot(env: Env): Promise<CourseSnapshot | null> {
-  const rows = await readKV(env, "jcourse:courses:all", "json");
+  const source = await readKV(env, "jcourse:courses:all", "json");
+  if (env.JCOURSE_KEY && JSON.stringify(source)?.includes(env.JCOURSE_KEY)) return null;
+  const rows = publicFields("courses", source);
   if (!Array.isArray(rows) || !rows.every((row): row is Course =>
     isRecord(row) && typeof row.id === "number" && typeof row.code === "string" &&
     typeof row.name === "string"
@@ -346,9 +351,12 @@ async function fromSnapshot(route: Route, env: Env): Promise<Response | null> {
   if (route.resource === "index" || route.resource === "term") {
     const key = route.resource === "index" ? "catalog:index" : `catalog:term:${route.id}`;
     const body = await readKV(env, key, "text");
-    return typeof body === "string"
-      ? new Response(body, { headers: { ...kvHeaders, "Content-Type": "application/json; charset=utf-8" } })
-      : null;
+    if (typeof body !== "string") return null;
+    try {
+      const parsed = JSON.parse(body);
+      if (echoesKey(body, parsed, env.JCOURSE_KEY)) return null;
+      return Response.json(publicFields(route.resource, parsed), { headers: kvHeaders });
+    } catch { return null; }
   }
 
   const data = await courseSnapshot(env);
@@ -364,10 +372,11 @@ async function fromSnapshot(route: Route, env: Env): Promise<Response | null> {
     const q = query.get("q")?.trim().toLowerCase() ?? "";
     const teachers = Array.from(data.teachers.values(), group => group.teacher)
       .filter(t => matches(q, t.name, t.tid, t.code, t.department));
+    if (!teachers.length && q && env.JCOURSE_KEY) return null;
     return paginate(teachers, query);
   }
   const group = data.teachers.get(Number(route.id));
-  if (!group) return error(404, "快照中没有该教师");
+  if (!group) return env.JCOURSE_KEY ? null : error(404, "快照中没有该教师");
   if (route.resource === "teacherCourses") return coursePage(group.courses, query);
   return Response.json({ ...group.teacher, courses: group.courses }, { headers: kvHeaders });
 }

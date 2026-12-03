@@ -278,7 +278,7 @@ export function WatchlistPage({
       setBanner({
         tone: res.pausedByRateLimit || res.errorMessage ? "warn" : "ok",
         text:
-          res.errorMessage ||
+          (res.cancelled ? "已停止获取评价" : res.errorMessage) ||
           (res.processed > 0 ? `已更新 ${res.processed} 门课评价` : "评价已是最新"),
       });
     } catch (e) {
@@ -470,7 +470,7 @@ export function WatchlistPage({
                 {syncProgress.current} / {syncProgress.total}
               </span>
             </div>
-            <Button variant="danger" size="sm" onClick={() => api.cancelSync()}>
+            <Button variant="danger" size="sm" onClick={() => api.cancelSync(syncProgress.jobId)}>
               <XCircle className="h-3.5 w-3.5" />
               停止
             </Button>

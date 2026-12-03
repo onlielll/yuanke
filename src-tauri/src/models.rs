@@ -384,6 +384,9 @@ pub struct CatalogLesson {
     pub credit: f64,
     pub department: String,
     pub main_teacher: String,
+    pub main_teacher_id: Option<i64>,
+    #[serde(default)]
+    pub main_teacher_code: String,
     pub teachers: String,
     pub schedule_text: String,
     pub time_slots: Vec<TimeSlot>,

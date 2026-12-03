@@ -9,7 +9,7 @@ import {
 } from "recharts";
 import type { TrendPoint } from "@/types/ipc";
 
-export function TrendChart({ trends }: { trends: TrendPoint[] }) {
+export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampleOnly?: boolean }) {
   if (!trends || trends.length === 0) {
     return (
       <div className="flex h-36 items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted">
@@ -19,7 +19,9 @@ export function TrendChart({ trends }: { trends: TrendPoint[] }) {
   }
 
   return (
-    <div className="h-44 w-full">
+    <>
+      {sampleOnly && <p className="mb-2 text-[11px] text-muted">按已获取的 {trends.reduce((n, t) => n + t.count, 0)} 条有评分的评价统计</p>}
+      <div className="h-44 w-full">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={trends} margin={{ top: 8, right: 12, left: -20, bottom: 4 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
@@ -60,6 +62,7 @@ export function TrendChart({ trends }: { trends: TrendPoint[] }) {
           />
         </LineChart>
       </ResponsiveContainer>
-    </div>
+      </div>
+    </>
   );
 }

@@ -118,6 +118,10 @@ struct LessonApi {
     xf: Option<f64>,
     kkxy: Option<String>,
     zjs: Option<String>,
+    #[serde(default, deserialize_with = "optional_number")]
+    main_teacher_id: Option<i64>,
+    #[serde(default, deserialize_with = "optional_number")]
+    zjsgh: Option<String>,
     jszc: Option<String>,
     sksj: Option<String>,
     jxdd: Option<String>,
@@ -203,6 +207,8 @@ impl LessonApi {
             credit,
             department: self.kkxy.unwrap_or_default(),
             main_teacher: repair_teacher_name(main_teacher),
+            main_teacher_id: self.main_teacher_id.filter(|id| *id > 0),
+            main_teacher_code: self.zjsgh.unwrap_or_default(),
             teachers: repair_teacher_name(teachers),
             schedule_text,
             time_slots,

@@ -34,38 +34,39 @@ function memoryDb() {
       stores.set(name, values);
       return { put: (v, k) => values.set(k, structuredClone(v)) };
     },
-    transaction(name, mode) {
+    transaction(names, mode) {
+      const scope = Array.isArray(names) ? names : [names];
       const requests = [];
       let aborted = false;
-      const enqueue = operation => {
+      const enqueue = (store, operation) => {
         const req = {};
         requests.push(data => {
-          req.result = operation(data);
+          req.result = operation(data.get(store));
           req.onsuccess?.();
         });
         return req;
       };
       const tx = {
         abort: () => { aborted = true; },
-        objectStore: () => ({
-          get: k => enqueue(data => structuredClone(data.get(k))),
-          getAll: () => enqueue(data => structuredClone([...data.values()])),
-          put: (v, k) => enqueue(data => data.set(k, structuredClone(v))),
-          clear: () => enqueue(data => data.clear()),
+        objectStore: store => ({
+          get: k => enqueue(store, data => structuredClone(data.get(k))),
+          getAll: () => enqueue(store, data => structuredClone([...data.values()])),
+          put: (v, k) => enqueue(store, data => data.set(k, structuredClone(v))),
+          clear: () => enqueue(store, data => data.clear()),
         }),
       };
       queue = queue.then(() => {
-        const data = structuredClone(stores.get(name));
+        const data = new Map(scope.map(name => [name, structuredClone(stores.get(name))]));
         for (const request of requests) {
           if (aborted) break;
           request(data);
         }
-        if (mode === "readwrite" && abortStore === name) {
+        if (mode === "readwrite" && scope.includes(abortStore)) {
           aborted = true;
           abortStore = null;
         }
         if (aborted) return tx.onabort?.();
-        if (mode === "readwrite") stores.set(name, data);
+        if (mode === "readwrite") for (const [name, values] of data) stores.set(name, values);
         tx.oncomplete?.();
       });
       return tx;
@@ -249,4 +250,56 @@ test("网页密钥仅供保存时的服务地址使用，清空地址或更换�
     await save(url, "local-key");
     assert.ok((await probe(url)).ok);
   }
+});
+
+test("评价正文、学期和评分一同更新，过期刷新失败或提交中止不会改动原缓存", async t => {
+  const course = { id: 7001, code: "CS7001", name: "课程", rating: { count: 1, distribution: [0,0,0,0,1] },
+    offered_courses: [{ semester: { name: "秋季" } }], same_code_courses: [{ id: 7002, code: "CS7001", name: "同课" }] };
+  let rejectReviews = false;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    calls++;
+    if (url.includes("/courses?")) return Response.json({ items: [course] });
+    if (!url.includes("/reviews?")) return Response.json(course);
+    if (rejectReviews) return Response.json({}, { status: 503 });
+    return Response.json({ items: [{ id: 1, rating: 5, semester: "春季", content: "不错", vote: { like_count: 2, dislike_count: 1 } }] });
+  });
+  const detail = await api.getCourseDetail(course.id, true);
+  assert.deepEqual(detail.offeredSemesters, ["秋季", "春季"]);
+  assert.deepEqual(detail.sameCodeCourses.map(c => c.id), [7002]);
+  assert.deepEqual([detail.reviews[0].likeCount, detail.reviews[0].dislikeCount], [2, 1]);
+  assert.equal((await api.fetchReviewsForCourses([course.id], false)).skippedCached, 1);
+  assert.equal(calls, 2);
+  const courses = db.stores.get("courses");
+  const original = { ...courses.get(course.id), reviewsFetchedAt: "2000-01-01" };
+  courses.set(course.id, original);
+  rejectReviews = true;
+  const failed = await api.fetchReviewsForCourses([course.id], false);
+  assert.deepEqual([failed.processed, failed.failed, failed.skippedCached], [0, 1, 0]);
+  await assert.rejects(api.getCourseDetail(course.id, true));
+  rejectReviews = false;
+  db.abortNextWrite("reviews");
+  await assert.rejects(api.getCourseDetail(course.id, true));
+  assert.deepEqual(db.stores.get("courses").get(course.id), original);
+  for (const rating of [{ count: 3 }, { count: 0 }, { count: 1, distribution: [0,0,0,0,0] }]) {
+    db.stores.get("courses").set(course.id, original);
+    course.rating = rating;
+    const { items } = await api.searchCourses({ query: course.code });
+    assert.deepEqual(items[0].rating.distribution, [0,0,0,0,0]);
+  }
+});
+
+test("对比包按需获取评价，缺课与重复课号不会虚增课程数；没有正文时不调用 AI", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 404 }));
+  const params = { courseIds: [7001, 7001, 99999], ensureReviews: false };
+  const pack = await api.generateAiChatPack(params);
+  assert.deepEqual([pack.courseCount, pack.reviewCount, pack.missingReviewCourseIds], [1, 1, [99999]]);
+  assert.equal(fetch.mock.callCount(), 0);
+  const calls = [];
+  fetch.mock.mockImplementation(async (url, init) => {
+    calls.push([String(url), init?.method]);
+    return Response.json({}, { status: 404 });
+  });
+  await assert.rejects(api.compareCoursesAi("empty", [99999]), /没有可供总结的评价/);
+  assert.ok(calls.length > 0 && calls.every(([, method]) => method !== "POST"));
 });

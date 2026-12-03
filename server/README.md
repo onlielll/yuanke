@@ -10,7 +10,7 @@
 getent passwd yuanke-api >/dev/null || sudo useradd --system --user-group \
   --home-dir /var/lib/yuanke-api --no-create-home --shell /usr/sbin/nologin yuanke-api
 sudo install -d -m 0755 /opt/yuanke-api
-sudo install -m 0644 server/review-proxy.mjs LICENSE /opt/yuanke-api/
+sudo install -m 0644 server/review-proxy.mjs server/public-fields.mjs LICENSE /opt/yuanke-api/
 sudo install -d -m 0700 /etc/yuanke-api
 sudo test -f /etc/yuanke-api/env || sudo install -m 0600 server/env.example /etc/yuanke-api/env
 sudoedit /etc/yuanke-api/env

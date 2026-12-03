@@ -3832,6 +3832,7 @@ dependencies = [
  "csv",
  "futures-util",
  "hex",
+ "icu_normalizer",
  "keyring",
  "regex",
  "reqwest 0.12.28",

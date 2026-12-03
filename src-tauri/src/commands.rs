@@ -837,21 +837,30 @@ fn match_lesson_course<'a>(
     lesson: &CatalogLesson,
     courses: &'a [CourseItem],
 ) -> Option<&'a CourseItem> {
-    let match_teacher = |name: &str| {
-        let name = name.trim();
-        if name.is_empty() {
-            return None;
+    let candidates = courses.iter().filter_map(|course| {
+        Some((course, course.main_teacher.as_ref()?)).filter(|_| course.code == lesson.code)
+    });
+    if let Some(id) = lesson.main_teacher_id {
+        return candidates.clone().find(|(_, t)| t.id == id).map(|(c, _)| c);
+    }
+    if !lesson.main_teacher_code.is_empty() {
+        if let Some((course, _)) = candidates.clone().find(|(_, t)| t.code == lesson.main_teacher_code) {
+            return Some(course);
         }
-        courses.iter().find(|course| {
-            course.code == lesson.code
-                && course
-                    .main_teacher
-                    .as_ref()
-                    .is_some_and(|teacher| teacher.name.trim() == name)
-        })
-    };
-    match_teacher(&lesson.main_teacher)
-        .or_else(|| lesson.teachers.split([',', '，']).find_map(match_teacher))
+    }
+    let normalize = |name: &str| icu_normalizer::ComposingNormalizer::new_nfkc()
+        .normalize(name).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    for name in [&lesson.main_teacher, &lesson.teachers].into_iter()
+        .flat_map(|s| s.split([',', '，', '、', ';', '；'])) {
+        let name = normalize(name);
+        if name.is_empty() { continue; }
+        let mut matches = candidates.clone().filter(|(_, t)|
+            (lesson.main_teacher_code.is_empty() || t.code.is_empty()) && normalize(&t.name) == name);
+        if let Some((course, teacher)) = matches.next() {
+            if matches.all(|(_, t)| t.id == teacher.id) { return Some(course); }
+        }
+    }
+    None
 }
 
 fn watchlist_schedule(

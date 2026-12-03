@@ -13,9 +13,7 @@ npx wrangler deploy
 npx wrangler secret put JCOURSE_KEY
 ```
 
-也可以在 Cloudflare 控制台的 **Workers & Pages** 中创建名为 `yuanke-api` 的 Worker，将 `src/index.ts` 粘贴到支持 TypeScript 的编辑器并部署。兼容日期设为 `2025-01-01`，在 **Settings → Variables and Secrets** 中以 Secret 类型添加 `JCOURSE_KEY`。
-
-如果网页编辑器只接受 JavaScript，可在项目根目录用 `pnpm exec tsc worker/src/index.ts --target ES2022 --module ESNext --moduleResolution bundler --outDir /tmp/yuanke-api` 生成 `/tmp/yuanke-api/index.js`，再粘贴生成的代码。
+也可以在 Cloudflare 控制台的 **Workers & Pages** 中创建名为 `yuanke-api` 的 Worker。在 `worker` 目录运行 `npx wrangler deploy --dry-run --outdir /tmp/yuanke-api`，将生成的 JavaScript 模块粘贴到控制台编辑器。兼容日期设为 `2025-01-01`，在 **Settings → Variables and Secrets** 中以 Secret 类型添加 `JCOURSE_KEY`。
 
 打开 `https://yuanke-api.<你的子域>.workers.dev/api/health`，确认返回 `ok: true` 和 `hasKey: true`。开课目录接口无需配置 Key。
 

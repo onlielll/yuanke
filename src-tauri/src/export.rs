@@ -105,10 +105,7 @@ fn save_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result
     let mut temp = NamedTempFile::new_in(parent)?;
     write(temp.as_file_mut())?;
     temp.as_file().sync_all()?;
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
+    // tempfile uses MoveFileExW with MOVEFILE_REPLACE_EXISTING on Windows.
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }

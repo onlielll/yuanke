@@ -1,5 +1,6 @@
 import type {
   CatalogLesson,
+  CourseItem,
   OfferedClassView,
   ScheduleCourseEntry,
   TimeSlot,
@@ -60,6 +61,25 @@ export function isPeCourse(input: {
     !!input.courseNature?.includes("体育") ||
     (dept === "" && !!input.code?.trim().toUpperCase().startsWith("PE"))
   );
+}
+
+export function matchLessonTeacher(lesson: CatalogLesson, candidates: CourseItem[]): CourseItem | null {
+  const courses = candidates.filter(c => c.code === lesson.code && c.mainTeacher);
+  if (lesson.mainTeacherId) {
+    return courses.find(c => c.mainTeacher!.id === lesson.mainTeacherId) ?? null;
+  }
+  if (lesson.mainTeacherCode) {
+    const byCode = courses.find(c => c.mainTeacher!.code === lesson.mainTeacherCode);
+    if (byCode) return byCode;
+  }
+  const token = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const names = [lesson.mainTeacher, lesson.teachers].join(",").split(/[,，、;；]/).map(token).filter(Boolean);
+  for (const name of names) {
+    const matches = courses.filter(c => token(c.mainTeacher!.name) === name &&
+      (!lesson.mainTeacherCode || !c.mainTeacher!.code));
+    if (matches.length && matches.every(c => c.mainTeacher!.id === matches[0].mainTeacher!.id)) return matches[0];
+  }
+  return null;
 }
 
 export function slotsOverlap(
@@ -214,7 +234,7 @@ export function generateAutoSchedules(
 
     // Track morning (1-5) and afternoon (6-10) occupancy Mon..Fri
     const halfDayBusy = new Set<string>();
-    const dayPeriods: Record<number, Set<number>> = { 1: new Set(), 2: new Set(), 3: new Set(), 4: new Set(), 5: new Set() };
+    const dayPeriods = new Map<string, Set<number>>();
 
     const all = [...kept, ...sol];
     for (const item of all) {
@@ -227,30 +247,29 @@ export function generateAutoSchedules(
       }
       for (const s of item.offered.lesson.timeSlots) {
         if (s.startPeriod <= 2) early8Count += 1;
-        if (s.day >= 1 && s.day <= 5) {
-          if (s.startPeriod <= 5) halfDayBusy.add(`${s.day}-am`);
-          if (s.endPeriod >= 6 && s.startPeriod <= 10) halfDayBusy.add(`${s.day}-pm`);
-          for (let p = s.startPeriod; p <= s.endPeriod; p++) {
-            dayPeriods[s.day].add(p);
+        for (const parity of [0x55555555, 0xaaaaaaaa]) {
+          if (!(s.weekMask & parity)) continue;
+          const day = `${parity}-${s.day}`;
+          if (s.day <= 5) {
+            if (s.startPeriod <= 5) halfDayBusy.add(day + "-am");
+            if (s.endPeriod >= 6 && s.startPeriod <= 10) halfDayBusy.add(day + "-pm");
           }
+          const periods = dayPeriods.get(day) ?? new Set<number>();
+          for (let p = s.startPeriod; p <= s.endPeriod; p++) periods.add(p);
+          dayPeriods.set(day, periods);
         }
       }
     }
 
-    // Count max consecutive classes >= 4
-    for (let d = 1; d <= 5; d++) {
+    for (const periods of dayPeriods.values()) {
       let streak = 0;
-      for (let p = 1; p <= 13; p++) {
-        if (dayPeriods[d].has(p)) {
-          streak += 1;
-          if (streak >= 4) longStreakPenalty += 1;
-        } else {
-          streak = 0;
-        }
+      for (let p = 1; p <= 14; p++) {
+        streak = periods.has(p) ? streak + 1 : 0;
+        if (streak >= 4) longStreakPenalty += 0.5;
       }
     }
 
-    const freeHalfDays = 10 - halfDayBusy.size;
+    const freeHalfDays = 10 - halfDayBusy.size / 2;
     const avgScore = scoredCount > 0 ? scoreSum / scoredCount : null;
 
     let rank = 100;

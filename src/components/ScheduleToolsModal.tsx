@@ -30,6 +30,7 @@ import {
   type AutoScheduleResult,
   isPeCourse,
   lessonConflictsWithSlots,
+  matchLessonTeacher,
 } from "@/lib/scheduleEngine";
 import { Badge, Button, Card, Input, Modal, SegmentedControl, Select } from "@/components/ui/primitives";
 import { RatingBadge } from "@/components/RatingBadge";
@@ -370,14 +371,7 @@ export function ScheduleToolsModal({
       } else if (OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory) && categoryCourses) {
         const candidates = communityByCode.get(l.code);
         if (!candidates || candidates.length === 0) continue;
-        // Only attach teacher-specific rating when the teacher matches; never borrow another teacher's score
-        matchedCourse =
-          candidates.find(
-            (c) =>
-              c.mainTeacher?.name &&
-              (l.mainTeacher.includes(c.mainTeacher.name) ||
-                l.teachers.includes(c.mainTeacher.name))
-          ) ?? null;
+        matchedCourse = matchLessonTeacher(l, candidates);
       } else if (genedCategory) {
         if (!matchesGenedModule(l, genedCategory)) continue;
       }
@@ -883,7 +877,7 @@ export function ScheduleToolsModal({
                             <Badge tone={plan.early8Count === 0 ? "ok" : "warn"}>
                               早八 {plan.early8Count} 次
                             </Badge>
-                            {!plan.hasUnknownTime && <Badge tone="neutral">空闲半天 {plan.freeHalfDays} 个</Badge>}
+                            {!plan.hasUnknownTime && <Badge tone="neutral">平均每周空闲 {plan.freeHalfDays} 个半天</Badge>}
                             {plan.avgScore !== null && (
                               <Badge tone="ok">均分 {plan.avgScore.toFixed(2)}</Badge>
                             )}

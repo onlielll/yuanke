@@ -35,7 +35,7 @@ export function RatingBadge({
 export function MiniDistributionBar({ rating }: { rating: RatingInfo }) {
   const dist = rating.distribution ?? [0, 0, 0, 0, 0];
   const total = dist.reduce((a, b) => a + b, 0);
-  if (total === 0) {
+  if (total === 0 || total !== rating.count) {
     return null;
   }
   const colors = [
@@ -63,6 +63,7 @@ export function RatingDistributionBars({ rating }: { rating: RatingInfo }) {
   const dist = rating.distribution ?? [0, 0, 0, 0, 0];
   const max = Math.max(...dist, 1);
   const total = dist.reduce((a, b) => a + b, 0);
+  if (total !== rating.count) return <p className="text-xs text-muted">暂时没有完整的星级分布</p>;
   return (
     <div className="space-y-1.5">
       {[5, 4, 3, 2, 1].map((star) => {

@@ -129,6 +129,8 @@ export function normalizeCatalogLesson(row: Record<string, unknown>, termId: str
     credit: Number(row.xf || 0) || 0,
     department: String(row.kkxy || "").trim(),
     mainTeacher: repairTeacherName(rawMainTeacher),
+    mainTeacherId: unsigned(row.main_teacher_id),
+    mainTeacherCode: String(row.zjsgh ?? "").trim(),
     teachers: repairTeacherName(String(row.jszc || rawMainTeacher).trim()),
     scheduleText,
     timeSlots,
