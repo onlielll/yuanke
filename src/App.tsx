@@ -71,7 +71,7 @@ export default function App() {
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
-    const match = (window.location.hash || "").match(/sync=(YKS1:[A-Za-z0-9_-]+)/);
+    const match = (window.location.hash || "").match(/^#sync=(YKS1:.*)$/);
     if (match) {
       setInitialSyncToken(match[1]);
       setSyncModalOpen(true);
@@ -139,6 +139,9 @@ export default function App() {
     );
   }, [watchlistsQuery.data]);
 
+  const planLabel = (plan: { id: string; name: string; termId?: string | null }) =>
+    watchlistsQuery.data?.some(w => w.id !== plan.id && w.name === plan.name)
+      ? `${plan.name}（${plan.termId ? plan.termId.replace("_", " 第") + "学期" : "未选学期"}）` : plan.name;
   const activeWatchlist = watchlistsQuery.data?.find((w) => w.id === activeWatchlistId) ?? null;
   React.useEffect(() => {
     try {
@@ -405,7 +408,7 @@ export default function App() {
                               isActive ? "text-accent" : "text-muted"
                             )}
                           />
-                          <span className="truncate">{w.name}</span>
+                          <span className="truncate">{planLabel(w)}</span>
                         </button>
 
                         <div className="flex shrink-0 items-center gap-0.5">
@@ -584,7 +587,7 @@ export default function App() {
                   >
                     {(watchlistsQuery.data ?? []).map((w) => (
                       <option key={w.id} value={w.id}>
-                        {w.name}
+                        {planLabel(w)}
                       </option>
                     ))}
                   </select>

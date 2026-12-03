@@ -478,8 +478,8 @@ pub async fn save_ai_config(
         }
         let mut settings = ai_settings(db)?;
         let slot = Secret::Ai(config.provider);
-        if api_key.is_none() && state.secrets.status(slot)?.configured {
-            ai::ensure_saved_origin(&settings.get(config.provider).base_url, &new_url)?;
+        if api_key.is_none() {
+            state.secrets.ai_key(config.provider, &new_url)?;
         }
         settings.active_provider = config.active_provider;
         settings.set(
@@ -495,7 +495,7 @@ pub async fn save_ai_config(
         let value = serde_json::to_string(&settings)?;
         if let Some(key) = api_key {
             let old = state.secrets.get(slot)?;
-            state.secrets.save(slot, key)?;
+            state.secrets.save_ai(config.provider, &new_url, key)?;
             if let Err(error) = db.set_setting(AI_CONFIG, &value) {
                 restore_secret(&state.secrets, slot, old)?;
                 return Err(error);
@@ -536,12 +536,10 @@ fn ai_connection_key(
         validate_key(key)?;
         return Ok(key.into());
     }
-    state.db(|db| {
-        let settings = ai_settings(db)?;
-        ai::ensure_saved_origin(&settings.get(input.provider).base_url, url)?;
+    state.db(|_| {
         let key = state
             .secrets
-            .get(Secret::Ai(input.provider))?
+            .ai_key(input.provider, url)?
             .ok_or(AppError::Input("请先输入 AI API Key"))?;
         validate_key(&key)?;
         Ok(key)
@@ -575,6 +573,51 @@ pub async fn clear_cache(state: AppStateRef<'_>, scope: String) -> Result<CacheS
     let _course = state.course_refresh.lock().await;
     let _catalog = state.catalog_refresh.lock().await;
     Ok(state.db(|db| db.clear_cache(&scope))?)
+}
+
+#[tauri::command]
+pub async fn read_sync_plans(state: AppStateRef<'_>) -> Result<Vec<RawSyncPlan>, String> {
+    Ok(state.db(|db| db.read_sync_plans())?)
+}
+
+#[tauri::command]
+pub async fn read_star_ids(state: AppStateRef<'_>) -> Result<Vec<i64>, String> {
+    Ok(state.db(|db| db.read_star_ids())?)
+}
+
+#[tauri::command]
+pub async fn add_star(state: AppStateRef<'_>, course_id: i64) -> Result<bool, String> {
+    if course_id <= 0 {
+        return Err(AppError::Input("课程编号无效").into());
+    }
+    Ok(state.db(|db| db.add_star(course_id))?)
+}
+
+#[tauri::command]
+pub async fn merge_sync_plan(
+    state: AppStateRef<'_>,
+    input: SyncPlanInput,
+) -> Result<SyncPlanTarget, String> {
+    if !input.term_id.is_empty() {
+        validate_term_id(&input.term_id)?;
+    }
+    if state
+        .secrets
+        .redaction_keys()?
+        .iter()
+        .any(|key| input.name.contains(key))
+    {
+        return Err(AppError::Input("方案名称不能包含已配置的 API Key").into());
+    }
+    // Catalog imports can contain valid local course codes outside the paste parser's pattern.
+    if input
+        .codes
+        .iter()
+        .any(|c| c.is_empty() || normalize_code(c) != *c || c.encode_utf16().count() > 16)
+    {
+        return Err(AppError::Input("方案中有无法识别的课号").into());
+    }
+    Ok(state.db(|db| db.merge_sync_plan(&input))?)
 }
 
 #[tauri::command]
@@ -1530,7 +1573,10 @@ async fn summary_task(
         }
         let key = state
             .secrets
-            .get(Secret::Ai(provider))?
+            .ai_key(
+                provider,
+                &ai::completion_url(&settings.get(provider).base_url)?,
+            )?
             .ok_or(AppError::Input("尚未配置当前 AI 服务的 API Key"))?;
         let keys = state.secrets.redaction_keys()?;
         Ok((settings, record, Some((key, keys))))
@@ -1847,7 +1893,7 @@ mod tests {
         std::fs::write(
             dir.path().join("secrets.json"),
             json!({
-                "ai_api_key_custom": "saved-key",
+                "ai_api_key_custom": json!({"key":"saved-key", "origin":"https://api.example.test"}).to_string(),
                 "ai_api_key_deepseek": "other-key",
             })
             .to_string(),
@@ -1865,7 +1911,6 @@ mod tests {
             ai_connection_key(&state, &input, &url)
         };
         for base_url in [
-            "http://api.example.test/v1",
             "https://other.example.test/v1",
             "https://api.example.test:8443/v1",
             "https://api.deepseek.com",

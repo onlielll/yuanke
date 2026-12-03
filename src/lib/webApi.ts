@@ -20,6 +20,9 @@ import type {
   ParsedCodesResult,
   RatingInfo,
   ReviewItem,
+  RawSyncPlan,
+  SyncPlanInput,
+  SyncPlanTarget,
   SaveAiConfigInput,
   ScheduleCourseEntry,
   SearchCoursesResult,
@@ -53,13 +56,17 @@ const LS_REVIEW_BASE = `${LS_PREFIX}review_base`;
 const LS_SYNCED_CODES = `${LS_PREFIX}synced_codes`; // Record<code, timestampMs>
 
 const IDB_NAME = "yuanke_web_cache_v1";
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
+const STORE_PERSONAL = "personal";
 const STORE_CATALOG = "catalog_terms";
 const STORE_COURSES = "courses";
 const STORE_REVIEWS = "reviews";
 const STORE_AI = "ai_summaries";
 
 interface StoredWatchlist {
+  syncId: string;
+  revision: number;
+  picks: Record<string, Record<string, string>>;
   id: string;
   name: string;
   termId: string | null;
@@ -88,6 +95,7 @@ interface StoredAiProvider {
   baseUrl: string;
   model: string;
   apiKey: string;
+  keyOrigin?: string;
 }
 
 interface StoredAiConfig {
@@ -153,13 +161,35 @@ function openIdb(): Promise<IDBDatabase> {
       const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_PERSONAL)) {
+          const personal = db.createObjectStore(STORE_PERSONAL);
+          try {
+            personal.put(migratePlans(), "plans");
+            const stars = JSON.parse(localStorage.getItem(LS_STARS) ?? "[]");
+            if (!Array.isArray(stars)) throw new Error();
+            personal.put(new Set(stars), "stars");
+          } catch {
+            req.transaction!.abort();
+            return;
+          }
+        }
         if (!db.objectStoreNames.contains(STORE_CATALOG)) db.createObjectStore(STORE_CATALOG);
         if (!db.objectStoreNames.contains(STORE_COURSES)) db.createObjectStore(STORE_COURSES);
         if (!db.objectStoreNames.contains(STORE_REVIEWS)) db.createObjectStore(STORE_REVIEWS);
         if (!db.objectStoreNames.contains(STORE_AI)) db.createObjectStore(STORE_AI);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onblocked = () => {
+        reject(new Error("请关闭其他打开的源课网页，然后刷新此页以继续读取选课数据。"));
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        resolve(db);
+      };
+      req.onerror = () => {
+        dbPromise = null;
+        reject(new Error("无法读取这台设备保存的选课数据，请重新打开网页后再试。"));
+      };
     });
   }
   return dbPromise;
@@ -211,58 +241,85 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function loadWatchlists(): StoredWatchlist[] {
-  try {
-    const raw = localStorage.getItem(LS_WATCHLISTS);
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredWatchlist[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch {
-    // fallback
-  }
-  const initial: StoredWatchlist = {
-    id: "default-plan",
-    name: "我的选课方案",
-    termId: "",
-    groupName: "",
-    codes: [],
-    createdAt: nowIso(),
-    updatedAt: nowIso(),
+function newPlan(name: string): StoredWatchlist {
+  const id = crypto.randomUUID?.() ?? `plan-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return {
+    id, syncId: id, revision: 0, name, termId: "", groupName: "", codes: [], picks: {},
+    createdAt: nowIso(), updatedAt: nowIso(),
   };
-  saveWatchlists([initial]);
-  return [initial];
 }
 
-function saveWatchlists(list: StoredWatchlist[]): void {
-  localStorage.setItem(LS_WATCHLISTS, JSON.stringify(list));
+function migratePlans(): StoredWatchlist[] {
+  const plans: StoredWatchlist[] = JSON.parse(localStorage.getItem(LS_WATCHLISTS) ?? "[]");
+  const picks = JSON.parse(localStorage.getItem(LS_PICKS) ?? "{}");
+  if (!Array.isArray(plans) || !picks || typeof picks !== "object" || Array.isArray(picks)) throw new Error();
+  if (!plans.length) return [newPlan("我的选课方案")];
+  return plans.map(plan => ({
+    ...plan,
+    // Early versions gave every browser's first plan the same local id.
+    syncId: plan.id === "default-plan" ? newPlan(plan.name).id : plan.id,
+    revision: 0,
+    picks: picks[plan.id] ?? {},
+  }));
 }
 
-function loadStars(): Set<number> {
-  try {
-    const raw = localStorage.getItem(LS_STARS);
-    if (!raw) return new Set();
-    return new Set(JSON.parse(raw) as number[]);
-  } catch {
-    return new Set();
+async function readPersonal<T>(key: string): Promise<T> {
+  const value = await idbGet<T>(STORE_PERSONAL, key);
+  if (value == null) throw new Error("未能读取已保存的选课数据，请重新打开网页后再试。");
+  return value;
+}
+
+const loadWatchlists = () => readPersonal<StoredWatchlist[]>("plans");
+const loadStars = () => readPersonal<Set<number>>("stars");
+
+// The read, validation and write run in one exclusive IndexedDB transaction.
+// Resolve only after commit, including on quota and other late aborts.
+async function updatePersonal<T, R>(key: string, update: (value: T) => R): Promise<R> {
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_PERSONAL, "readwrite");
+    const store = tx.objectStore(STORE_PERSONAL);
+    const read = store.get(key);
+    let result: R;
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = () => reject(new Error("未能保存本次更改，请检查浏览器的可用空间后重试。"));
+    read.onsuccess = () => {
+      try {
+        const value = read.result as T;
+        result = update(value);
+        store.put(value, key);
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    };
+  });
+}
+
+function updatePlans<R>(update: (plans: StoredWatchlist[]) => R): Promise<R> {
+  return updatePersonal("plans", update);
+}
+
+function updatePlan(id: string, update: (plan: StoredWatchlist) => void): Promise<StoredWatchlist> {
+  return updatePlans(plans => {
+    const plan = plans.find(plan => plan.id === id);
+    if (!plan) throw new Error("方案不存在");
+    update(plan);
+    plan.revision++;
+    plan.updatedAt = nowIso();
+    return plan;
+  });
+}
+
+function addCodes(plan: StoredWatchlist, codes: string[]) {
+  const existing = new Set(plan.codes.map(c => c.code));
+  for (const raw of codes) {
+    const code = raw.trim().toUpperCase();
+    if (code && !existing.has(code)) {
+      existing.add(code);
+      plan.codes.push({ code, note: "", addedAt: nowIso() });
+    }
   }
-}
-
-function saveStars(stars: Set<number>): void {
-  localStorage.setItem(LS_STARS, JSON.stringify(Array.from(stars)));
-}
-
-function loadPicks(): Record<string, Record<string, Record<string, string>>> {
-  try {
-    const raw = localStorage.getItem(LS_PICKS);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
-}
-
-function savePicks(picks: Record<string, Record<string, Record<string, string>>>): void {
-  localStorage.setItem(LS_PICKS, JSON.stringify(picks));
 }
 
 function defaultAiConfig(): StoredAiConfig {
@@ -361,7 +418,7 @@ function normalizeDistribution(raw: any): [number, number, number, number, numbe
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function normalizeCourseItem(raw: any, existing?: CourseItem | null, stars?: Set<number>): CourseItem {
+function normalizeCourseItem(raw: any, existing: CourseItem | null, stars: Set<number>): CourseItem {
   const newDist = normalizeDistribution(raw?.rating?.distribution);
   const newDistHasData = newDist.some((v) => v > 0);
   const oldDist = existing?.rating.distribution ?? [0, 0, 0, 0, 0];
@@ -389,7 +446,6 @@ function normalizeCourseItem(raw: any, existing?: CourseItem | null, stars?: Set
     : existing?.mainTeacher ?? null;
 
   const id = Number(raw.id);
-  const starSet = stars ?? loadStars();
 
   return {
     id,
@@ -413,7 +469,7 @@ function normalizeCourseItem(raw: any, existing?: CourseItem | null, stars?: Set
     reviewsFetchedAt: countChanged ? null : existing?.reviewsFetchedAt ?? null,
     cachedReviewCount: existing?.cachedReviewCount ?? 0,
     hasAiSummary: existing?.hasAiSummary ?? false,
-    starred: starSet.has(id),
+    starred: stars.has(id),
   };
 }
 
@@ -462,7 +518,7 @@ function parseSafeAiBaseUrl(rawUrl: string): URL {
   const isLocal =
     parsed.hostname === "localhost" ||
     parsed.hostname === "127.0.0.1" ||
-    parsed.hostname === "::1";
+    parsed.hostname === "[::1]";
   if (parsed.protocol !== "https:" && !(isLocal && parsed.protocol === "http:")) {
     throw new Error("远程 AI 接口地址必须使用 HTTPS");
   }
@@ -472,14 +528,12 @@ function parseSafeAiBaseUrl(rawUrl: string): URL {
   return parsed;
 }
 
-function sameAiOrigin(a: string, b: string): boolean {
-  try {
-    const ua = new URL(a.trim());
-    const ub = new URL(b.trim());
-    return ua.origin === ub.origin;
-  } catch {
-    return false;
-  }
+function aiEndpoint(raw: string): URL {
+  const url = parseSafeAiBaseUrl(raw);
+  if (url.search || url.hash) throw new Error("AI 服务地址不能包含查询参数或页面锚点。");
+  const path = url.pathname.replace(/\/+$/, "");
+  url.pathname = path.endsWith("/chat/completions") ? path : `${path}/chat/completions`;
+  return url;
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -544,7 +598,7 @@ async function upsertCourseCache(course: CourseItem): Promise<void> {
 }
 
 async function getAllCachedCourses(): Promise<CourseItem[]> {
-  const stars = loadStars();
+  const stars = await loadStars();
   const list = await idbGetAll<CourseItem>(STORE_COURSES);
   return list.map((c) => ({
     ...c,
@@ -779,23 +833,22 @@ export const webApi = {
   async saveAiConfig(config: SaveAiConfigInput): Promise<AiConfigView> {
     const cur = loadAiConfig();
     const trimmedUrl = config.baseUrl.trim();
-    if (trimmedUrl) {
-      parseSafeAiBaseUrl(trimmedUrl);
-    }
+    const origin = trimmedUrl ? aiEndpoint(trimmedUrl).origin : "";
     cur.activeProvider = config.activeProvider;
     if (config.aiPrivacyAccepted != null) {
       cur.aiPrivacyAccepted = config.aiPrivacyAccepted;
     }
     const target = cur.providers[config.provider];
-    const originChanged =
-      !!target.baseUrl.trim() && !!trimmedUrl && !sameAiOrigin(target.baseUrl, trimmedUrl);
     target.baseUrl = trimmedUrl;
     target.model = config.model.trim();
-    if (config.apiKey != null && config.apiKey.trim()) {
-      target.apiKey = config.apiKey.trim();
-    } else if (originChanged) {
-      // Never reuse old API key across changed origins
+    const newKey = config.apiKey?.trim();
+    if (newKey) {
+      if (!origin) throw new Error("请先填写 AI 服务地址，再保存密钥。");
+      target.apiKey = newKey;
+      target.keyOrigin = origin;
+    } else if (!origin || target.keyOrigin !== origin) {
       target.apiKey = "";
+      delete target.keyOrigin;
     }
     saveAiConfigStore(cur);
     return toAiConfigView(cur);
@@ -804,6 +857,7 @@ export const webApi = {
   async deleteAiKey(provider: AiProviderId): Promise<AiConfigView> {
     const cur = loadAiConfig();
     cur.providers[provider].apiKey = "";
+    delete cur.providers[provider].keyOrigin;
     saveAiConfigStore(cur);
     return toAiConfigView(cur);
   },
@@ -812,7 +866,7 @@ export const webApi = {
     const courses = await idbGetAll<CourseItem>(STORE_COURSES);
     const reviews = await idbGetAll<{ reviews: ReviewItem[] }>(STORE_REVIEWS);
     const ai = await idbGetAll<AiSummaryRecord>(STORE_AI);
-    const watchlists = loadWatchlists();
+    const watchlists = await loadWatchlists();
     const reviewCount = reviews.reduce((s, r) => s + (r.reviews?.length ?? 0), 0);
     return {
       courseCount: courses.length,
@@ -850,7 +904,7 @@ export const webApi = {
   },
 
   async listWatchlists(): Promise<WatchlistSummary[]> {
-    const list = loadWatchlists();
+    const list = await loadWatchlists();
     const allCourses = await getAllCachedCourses();
     const countByCode = new Map<string, number>();
     for (const c of allCourses) {
@@ -869,18 +923,8 @@ export const webApi = {
   },
 
   async createWatchlist(name: string): Promise<WatchlistSummary> {
-    const list = loadWatchlists();
-    const item: StoredWatchlist = {
-      id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: name.trim() || "新选课方案",
-      termId: null,
-      groupName: "",
-      codes: [],
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    };
-    list.push(item);
-    saveWatchlists(list);
+    const item = newPlan(name.trim() || "新选课方案");
+    await updatePlans(plans => plans.push(item));
     return {
       id: item.id,
       name: item.name,
@@ -894,23 +938,16 @@ export const webApi = {
   },
 
   async renameWatchlist(watchlistId: string, name: string): Promise<WatchlistSummary> {
-    const list = loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId);
-    if (!found) throw new Error("方案不存在");
-    found.name = name.trim() || found.name;
-    found.updatedAt = nowIso();
-    saveWatchlists(list);
+    await updatePlan(watchlistId, plan => { plan.name = name.trim() || plan.name; });
     const summaries = await this.listWatchlists();
     return summaries.find((w) => w.id === watchlistId)!;
   },
 
   async deleteWatchlist(watchlistId: string): Promise<void> {
-    const list = loadWatchlists();
-    if (list.length <= 1 || !list.some((watchlist) => watchlist.id === watchlistId)) return;
-    saveWatchlists(list.filter((w) => w.id !== watchlistId));
-    const picks = loadPicks();
-    delete picks[watchlistId];
-    savePicks(picks);
+    await updatePlans(plans => {
+      const index = plans.findIndex(plan => plan.id === watchlistId);
+      if (plans.length > 1 && index >= 0) plans.splice(index, 1);
+    });
   },
 
   async parseCourseCodes(rawText: string): Promise<ParsedCodesResult> {
@@ -923,48 +960,20 @@ export const webApi = {
   },
 
   async addCodesToWatchlist(watchlistId: string, codes: string[]): Promise<WatchlistDetail> {
-    const list = loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId);
-    if (!found) throw new Error("方案不存在");
-    const existing = new Set(found.codes.map((c) => c.code));
-    for (const raw of codes) {
-      const code = raw.trim().toUpperCase();
-      if (code && !existing.has(code)) {
-        existing.add(code);
-        found.codes.push({ code, note: "", addedAt: nowIso() });
-      }
-    }
-    found.updatedAt = nowIso();
-    saveWatchlists(list);
-    return buildWatchlistDetail(found);
+    return buildWatchlistDetail(await updatePlan(watchlistId, plan => addCodes(plan, codes)));
   },
 
   async removeCodeFromWatchlist(watchlistId: string, code: string): Promise<WatchlistDetail> {
-    const list = loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId);
-    if (!found) throw new Error("方案不存在");
     const norm = code.trim().toUpperCase();
-    found.codes = found.codes.filter((c) => c.code !== norm);
-    found.updatedAt = nowIso();
-    saveWatchlists(list);
-    // Also clean up stale picked class entries for this code in this watchlist
-    const picks = loadPicks();
-    const planPicks = picks[watchlistId];
-    if (planPicks) {
-      let changed = false;
-      for (const term of Object.keys(planPicks)) {
-        if (planPicks[term] && norm in planPicks[term]) {
-          delete planPicks[term][norm];
-          changed = true;
-        }
-      }
-      if (changed) savePicks(picks);
-    }
-    return buildWatchlistDetail(found);
+    const plan = await updatePlan(watchlistId, plan => {
+      plan.codes = plan.codes.filter(c => c.code !== norm);
+      for (const byCode of Object.values(plan.picks)) delete byCode[norm];
+    });
+    return buildWatchlistDetail(plan);
   },
 
   async getWatchlistDetail(watchlistId: string): Promise<WatchlistDetail> {
-    const list = loadWatchlists();
+    const list = await loadWatchlists();
     const found = list.find((w) => w.id === watchlistId) ?? list[0];
     return buildWatchlistDetail(found);
   },
@@ -983,7 +992,7 @@ export const webApi = {
   ): Promise<SyncSummary> {
     syncCancelled = false;
     const jobId = `web-sync-${Date.now()}`;
-    const list = loadWatchlists();
+    const list = await loadWatchlists();
     const found = list.find((w) => w.id === watchlistId);
     if (!found) throw new Error("方案不存在");
     const targetCodes = codes && codes.length > 0 ? codes : found.codes.map((c) => c.code);
@@ -1124,7 +1133,7 @@ export const webApi = {
   },
 
   async getCourseDetail(courseId: number, forceRefresh = false): Promise<CourseDetailPayload> {
-    const stars = loadStars();
+    const stars = await loadStars();
     let cachedCourse = await idbGet<CourseItem>(STORE_COURSES, courseId);
     const cachedRev = await idbGet<{ reviews: ReviewItem[]; trends: TrendPoint[] }>(
       STORE_REVIEWS,
@@ -1254,7 +1263,7 @@ export const webApi = {
     const raw = await fetchJson<{ items?: any[]; results?: any[]; count?: number; total?: number }>(
       apiUrl(`/api/jcourse/courses?${qs.toString()}`)
     );
-    const stars = loadStars();
+    const stars = await loadStars();
     const rows = raw.items ?? raw.results ?? [];
     const items: CourseItem[] = [];
     for (const r of rows) {
@@ -1300,7 +1309,7 @@ export const webApi = {
   async getTeacherCourses(teacherId: number): Promise<TeacherCoursesPayload> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const raw = await fetchJson<any>(apiUrl(`/api/jcourse/teacher/${teacherId}`));
-    const stars = loadStars();
+    const stars = await loadStars();
     const teacher: TeacherInfo = {
       id: Number(raw.id ?? teacherId),
       code: String(raw.tid || raw.code || ""),
@@ -1588,6 +1597,8 @@ export const webApi = {
     includeLimitedElective: boolean;
     replaceExisting?: boolean;
   }): Promise<WatchlistDetail> {
+    const previous = params.replaceExisting
+      ? (await loadWatchlists()).find(plan => plan.id === params.watchlistId) : undefined;
     const data = await getCachedCatalog(params.termId);
     const codes = new Set<string>();
     for (const l of data?.lessons ?? []) {
@@ -1601,26 +1612,18 @@ export const webApi = {
     }
     if (codes.size === 0) throw new Error("未找到该专业可载入的课程，请检查学期、专业与选课范围。");
 
-    const list = loadWatchlists();
-    const found = list.find((w) => w.id === params.watchlistId);
-    if (!found) throw new Error("方案不存在");
-    const timestamp = nowIso();
-    const existing = new Set(params.replaceExisting ? [] : found.codes.map((c) => c.code));
-    found.codes = [
-      ...(params.replaceExisting ? [] : found.codes),
-      ...Array.from(codes).filter((code) => !existing.has(code)).map((code) => ({
-        code, note: "", addedAt: timestamp,
-      })),
-    ];
-    found.termId = params.termId;
-    found.groupName = params.groupName;
-    found.updatedAt = timestamp;
-    saveWatchlists(list);
-    if (params.replaceExisting) {
-      const picks = loadPicks();
-      delete picks[found.id];
-      savePicks(picks);
-    }
+    const found = await updatePlan(params.watchlistId, plan => {
+      if (params.replaceExisting) {
+        if (!previous || plan.revision !== previous.revision) {
+          throw new Error("这个方案刚刚有了新改动，请确认后再替换专业。");
+        }
+        plan.codes = [];
+        plan.picks = {};
+      }
+      addCodes(plan, [...codes]);
+      plan.termId = params.termId;
+      plan.groupName = params.groupName;
+    });
     return buildWatchlistDetail(found);
   },
 
@@ -1629,13 +1632,10 @@ export const webApi = {
     termId: string | null,
     groupName: string | null
   ): Promise<WatchlistSummary> {
-    const list = loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId);
-    if (!found) throw new Error("方案不存在");
-    if (termId !== null) found.termId = termId;
-    if (groupName !== null) found.groupName = groupName;
-    found.updatedAt = nowIso();
-    saveWatchlists(list);
+    await updatePlan(watchlistId, plan => {
+      if (termId !== null) plan.termId = termId;
+      if (groupName !== null) plan.groupName = groupName;
+    });
     const summaries = await this.listWatchlists();
     return summaries.find((w) => w.id === watchlistId)!;
   },
@@ -1644,13 +1644,12 @@ export const webApi = {
     watchlistId: string,
     termId?: string | null
   ): Promise<WatchlistSchedulePayload> {
-    const list = loadWatchlists();
+    const list = await loadWatchlists();
     const found = list.find((w) => w.id === watchlistId) ?? list[0];
     const targetTerm = termId || found.termId || "";
     const catalogData = targetTerm ? await getCachedCatalog(targetTerm) : null;
     const allCourses = await getAllCachedCourses();
-    const picksStore = loadPicks();
-    const planPicks = picksStore[found.id]?.[targetTerm] ?? {};
+    const planPicks = found.picks[targetTerm] ?? {};
 
     const lessonsByCode = new Map<string, CatalogLesson[]>();
     for (const l of catalogData?.lessons ?? []) {
@@ -1745,47 +1744,78 @@ export const webApi = {
     };
   },
 
+  async readSyncPlans(): Promise<RawSyncPlan[]> {
+    return (await loadWatchlists()).map(plan => ({
+      id: plan.syncId, name: plan.name, termId: plan.termId || "", groupName: plan.groupName,
+      codes: plan.codes.map(c => c.code), picks: plan.picks,
+    }));
+  },
+
+  async readStarIds(): Promise<number[]> {
+    return [...await loadStars()];
+  },
+
+  async addStar(courseId: number): Promise<boolean> {
+    return updatePersonal("stars", (stars: Set<number>) => {
+      if (stars.has(courseId)) return false;
+      stars.add(courseId);
+      return true;
+    });
+  },
+
+  async mergeSyncPlan(input: SyncPlanInput): Promise<SyncPlanTarget> {
+    return updatePlans(plans => {
+      const matches = plans.filter(plan => input.id ? plan.syncId === input.id : plan.name === input.name);
+      let target = matches.find(plan => (plan.termId || "") === input.termId);
+      if (!target && input.id) target = matches.find(plan => !plan.termId || !input.termId);
+      if (!target) {
+        target = newPlan(input.name);
+        target.syncId = input.id ?? target.id;
+        plans.push(target);
+      }
+      target.termId ||= input.termId;
+      target.groupName = input.groupName || target.groupName;
+      addCodes(target, input.codes);
+      target.revision++;
+      target.updatedAt = nowIso();
+      return { id: target.id, termId: target.termId || "" };
+    });
+  },
+
   async toggleStarCourse(courseId: number): Promise<boolean> {
-    const stars = loadStars();
-    const next = !stars.has(courseId);
-    if (next) stars.add(courseId);
-    else stars.delete(courseId);
-    saveStars(stars);
-    const existing = await idbGet<CourseItem>(STORE_COURSES, courseId);
-    if (existing) {
-      await upsertCourseCache({ ...existing, starred: next });
-    }
-    return next;
+    return updatePersonal("stars", (stars: Set<number>) => {
+      if (stars.delete(courseId)) return false;
+      stars.add(courseId);
+      return true;
+    });
   },
 
   async applySchedulePicks(watchlistId: string, termId: string, picks: Record<string, string>,
     expected: Record<string, string | null>, allowUnknown: boolean): Promise<void> {
     const catalog = await getCachedCatalog(termId);
-    const plan = loadWatchlists().find(w => w.id === watchlistId);
-    if (!catalog || !plan || plan.termId !== termId) throw new Error("方案或学期已变更，请重新排课。");
-    const store = loadPicks();
-    const current = store[watchlistId]?.[termId] ?? {};
-    const lessons = new Map(catalog.lessons.map(l => [l.jxbId, l]));
-    const targets = Object.entries(picks);
-    if (!targets.length || targets.some(([code, id]) => !id || !Object.prototype.hasOwnProperty.call(expected, code))
-        || plan.codes.length !== Object.keys(expected).length) throw new Error("候选课程已变更，请重新排课。");
-    const occupied: TimeSlot[] = [];
-    for (const { code } of plan.codes) {
-      const savedId = current[code];
-      const old = lessons.get(catalog.legacyPickIds?.[savedId] ?? savedId);
-      const previous = old?.code === code ? old.jxbId : null;
-      if (expected[code] !== previous) throw new Error("已选班次有变化，请重新排课。");
-      const target = picks[code] ?? previous;
-      if (!target) continue;
-      const lesson = lessons.get(target);
-      if (!lesson || lesson.code !== code) throw new Error("有班次已停开或换班，请重新排课。");
-      if (!allowUnknown && !lesson.timeSlots.length) throw new Error("有班次的上课时间待定，请重新排课。");
-      if (lessonConflictsWithSlots(lesson, occupied)) throw new Error("有班次的上课时间重叠，请重新排课。");
-      occupied.push(...lesson.timeSlots);
-    }
-    store[watchlistId] ??= {};
-    store[watchlistId][termId] = { ...current, ...picks };
-    savePicks(store);
+    await updatePlan(watchlistId, plan => {
+      if (!catalog || plan.termId !== termId) throw new Error("方案或学期已变更，请重新排课。");
+      const current = plan.picks[termId] ?? {};
+      const lessons = new Map(catalog.lessons.map(l => [l.jxbId, l]));
+      const targets = Object.entries(picks);
+      if (!targets.length || targets.some(([code, id]) => !id || !Object.prototype.hasOwnProperty.call(expected, code))
+          || plan.codes.length !== Object.keys(expected).length) throw new Error("候选课程已变更，请重新排课。");
+      const occupied: TimeSlot[] = [];
+      for (const { code } of plan.codes) {
+        const savedId = current[code];
+        const old = lessons.get(catalog.legacyPickIds?.[savedId] ?? savedId);
+        const previous = old?.code === code ? old.jxbId : null;
+        if (expected[code] !== previous) throw new Error("已选班次有变化，请重新排课。");
+        const target = picks[code] ?? previous;
+        if (!target) continue;
+        const lesson = lessons.get(target);
+        if (!lesson || lesson.code !== code) throw new Error("有班次已停开或换班，请重新排课。");
+        if (!allowUnknown && !lesson.timeSlots.length) throw new Error("有班次的上课时间待定，请重新排课。");
+        if (lessonConflictsWithSlots(lesson, occupied)) throw new Error("有班次的上课时间重叠，请重新排课。");
+        occupied.push(...lesson.timeSlots);
+      }
+      plan.picks[termId] = { ...current, ...picks };
+    });
   },
 
   async setWatchlistPick(
@@ -1794,12 +1824,21 @@ export const webApi = {
     termId: string,
     jxbId: string | null
   ): Promise<void> {
-    const picks = loadPicks();
-    picks[watchlistId] = picks[watchlistId] ?? {};
-    picks[watchlistId][termId] = picks[watchlistId][termId] ?? {};
-    if (jxbId) picks[watchlistId][termId][code] = jxbId;
-    else delete picks[watchlistId][termId][code];
-    savePicks(picks);
+    const catalog = jxbId ? await getCachedCatalog(termId) : null;
+    const resolved = jxbId && (catalog?.legacyPickIds?.[jxbId] ?? jxbId);
+    await updatePlan(watchlistId, plan => {
+      if ((plan.termId && plan.termId !== termId) || !plan.codes.some(c => c.code === code)) {
+        throw new Error("方案的学期或课号已变更，请重新选择班次。");
+      }
+      if (resolved) {
+        if (!catalog?.lessons.some(l => l.code === code && l.jxbId === resolved)) {
+          throw new Error("本学期的开课目录中找不到这个班次。");
+        }
+        (plan.picks[termId] ??= {})[code] = resolved;
+      } else if (plan.picks[termId]) {
+        delete plan.picks[termId][code];
+      }
+    });
   },
 
   async openJwImportWindow(_url?: string | null): Promise<void> {
@@ -1822,13 +1861,14 @@ export const webApi = {
   async testAiConnection(input: TestAiConnectionInput): Promise<TestAiConnectionResult> {
     const cfg = loadAiConfig();
     const stored = cfg.providers[input.provider];
+    let url: URL;
     try {
-      parseSafeAiBaseUrl(input.baseUrl);
+      url = aiEndpoint(input.baseUrl);
     } catch (e) {
       return { ok: false, latencyMs: 0, message: e instanceof Error ? e.message : "接口地址无效" };
     }
     const canReuseStored =
-      !!stored?.apiKey && !!stored.baseUrl && sameAiOrigin(input.baseUrl, stored.baseUrl);
+      stored?.keyOrigin === url.origin;
     const apiKey = (input.apiKey?.trim() || (canReuseStored ? stored.apiKey : "")).trim();
     if (!apiKey) {
       return {
@@ -1839,10 +1879,10 @@ export const webApi = {
           : "请先填写 API Key",
       };
     }
-    const base = input.baseUrl.replace(/\/+$/, "");
     const t0 = Date.now();
     try {
-      const res = await fetch(`${base}/chat/completions`, {
+      const res = await fetch(url, {
+        redirect: "error",
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1895,9 +1935,12 @@ async function runBrowserOpenAiStream(
   if (!provider?.apiKey.trim()) {
     throw new Error("未配置内置 AI 密钥，建议直接使用免费的「复制并打开 DeepSeek / 豆包」。");
   }
-  parseSafeAiBaseUrl(provider.baseUrl);
-  const base = provider.baseUrl.replace(/\/+$/, "");
-  const res = await fetch(`${base}/chat/completions`, {
+  const url = aiEndpoint(provider.baseUrl);
+  if (provider.keyOrigin !== url.origin) {
+    throw new Error("请在偏好设置中重新填写密钥，以确认使用该密钥的 AI 服务地址。");
+  }
+  const res = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: {
       "Content-Type": "application/json",

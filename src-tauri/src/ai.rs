@@ -88,6 +88,11 @@ pub fn completion_url(base_url: &str) -> Result<Url> {
             "AI 服务地址须为不含认证信息、查询参数或片段的 HTTP(S) 地址",
         ));
     }
+    if url.scheme() == "http"
+        && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    {
+        return Err(AppError::Input("远程 AI 服务地址必须使用 HTTPS"));
+    }
     let path = url.path().trim_end_matches('/');
     let path = if path.ends_with("/chat/completions") {
         path.to_owned()
@@ -96,16 +101,6 @@ pub fn completion_url(base_url: &str) -> Result<Url> {
     };
     url.set_path(&path);
     Ok(url)
-}
-
-pub fn ensure_saved_origin(saved_base_url: &str, url: &Url) -> Result<()> {
-    if completion_url(saved_base_url.trim()).is_ok_and(|saved| saved.origin() == url.origin()) {
-        Ok(())
-    } else {
-        Err(AppError::Input(
-            "更换 AI 服务地址（协议、域名或端口）时，为防止旧密钥发往新地址，请重新输入 API Key",
-        ))
-    }
 }
 
 pub async fn test_connection(
@@ -672,6 +667,25 @@ mod tests {
         assert_eq!(cross_cache.scope_key, same_cache.scope_key);
         assert_ne!(cross_cache.cache_key, same_cache.cache_key);
         assert_eq!(prompt(&data[..1], false, &keys).1, 15);
+    }
+
+    #[test]
+    fn only_loopback_ai_services_can_use_http() {
+        for local in [
+            "http://localhost:8080",
+            "http://127.0.0.1/v1",
+            "http://[::1]:80",
+        ] {
+            assert!(completion_url(local).is_ok(), "{local}");
+        }
+        for remote in [
+            "http://api.example.test",
+            "http://localhost.example.test",
+            "http://192.168.1.1",
+            "http://[::2]",
+        ] {
+            assert!(completion_url(remote).is_err(), "{remote}");
+        }
     }
 
     #[test]

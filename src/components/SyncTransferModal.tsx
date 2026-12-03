@@ -5,6 +5,7 @@ import { extractErrorMessage } from "@/lib/utils";
 import {
   applySyncBundle,
   decodeSyncToken,
+  readSyncToken,
   exportSyncToken,
 } from "@/lib/syncTransfer";
 import { Badge, Button, Card, Input, Modal } from "@/components/ui/primitives";
@@ -20,6 +21,8 @@ export function SyncTransferModal({
   onClose: () => void;
   onSynced: () => Promise<void>;
 }) {
+  const [exportVersion, setExportVersion] = React.useState(0);
+  const [exportError, setExportError] = React.useState("");
   const [exporting, setExporting] = React.useState(false);
   const [exported, setExported] = React.useState<{
     token: string;
@@ -32,18 +35,26 @@ export function SyncTransferModal({
 
   const [importInput, setImportInput] = React.useState(initialToken);
   const [importing, setImporting] = React.useState(false);
-  const [resultMsg, setResultMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [resultMsg, setResultMsg] = React.useState<{ ok: boolean; text: string; issues?: string[] } | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
     setResultMsg(null);
     if (initialToken) setImportInput(initialToken);
+  }, [open, initialToken]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setExported(null);
+    setExportError("");
     setExporting(true);
     exportSyncToken()
-      .then((res) => setExported(res))
-      .catch((e) => setResultMsg({ ok: false, text: extractErrorMessage(e) }))
-      .finally(() => setExporting(false));
-  }, [open, initialToken]);
+      .then(res => { if (current) setExported(res); })
+      .catch(error => { if (current) setExportError(extractErrorMessage(error)); })
+      .finally(() => { if (current) setExporting(false); });
+    return () => { current = false; };
+  }, [open, exportVersion]);
 
   const previewBundle = React.useMemo(() => {
     if (!importInput.trim()) return null;
@@ -67,24 +78,22 @@ export function SyncTransferModal({
   };
 
   const handleImport = async () => {
-    const bundle = decodeSyncToken(importInput);
-    if (!bundle) {
-      setResultMsg({
-        ok: false,
-        text: "无法识别这段同步口令，请确认完整复制了以 YKS1: 开头的内容。",
-      });
-      return;
-    }
     setImporting(true);
     setResultMsg(null);
     try {
-      const res = await applySyncBundle(bundle);
-      await onSynced();
+      const res = await applySyncBundle(readSyncToken(importInput));
+      setExportVersion(v => v + 1);
+      try {
+        await onSynced();
+      } catch {
+        res.issues.push("页面上的课程列表暂时无法更新，重新打开后可查看已导入的内容。");
+      }
       setResultMsg({
-        ok: true,
+        ok: res.issues.length === 0,
+        issues: res.issues,
         text: `已合并 ${res.mergedPlans} 个选课方案（${res.mergedCodes} 门课）与 ${res.mergedStars} 个新星标。`,
       });
-      setImportInput("");
+      if (!res.issues.length) setImportInput("");
     } catch (e) {
       setResultMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
@@ -104,7 +113,7 @@ export function SyncTransferModal({
         <div className="flex items-start gap-2 rounded-xl border border-ok/25 bg-ok-soft/40 px-3.5 py-2.5 text-xs text-secondary">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
           <span>
-            无需注册登录，数据仅在本地打包成口令或链接，**不上传任何服务器**。发到微信「文件传输助手」，另一端粘贴或点开即可 1 秒合并。
+            口令里保存了你的方案、选班和星标。把口令发到另一台设备，粘贴后即可导入。
           </span>
         </div>
 
@@ -123,6 +132,7 @@ export function SyncTransferModal({
             )}
           </div>
 
+          {exportError && <p role="alert" className="text-xs text-bad">{exportError}</p>}
           {exporting ? (
             <div className="flex items-center gap-2 py-2 text-xs text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
@@ -210,6 +220,14 @@ export function SyncTransferModal({
             }`}
           >
             {resultMsg.text}
+            {!!resultMsg.issues?.length && (
+              <>
+                <p className="mt-2 font-semibold">以下内容未能恢复</p>
+                <ul className="mt-1 max-h-48 list-disc space-y-1 overflow-y-auto break-words pl-5">
+                  {resultMsg.issues.map((issue, i) => <li key={i}>{issue}</li>)}
+                </ul>
+              </>
+            )}
           </div>
         )}
       </div>

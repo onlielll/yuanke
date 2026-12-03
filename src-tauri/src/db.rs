@@ -4,8 +4,8 @@ use crate::{
     models::{
         AiSummaryRecord, CacheStats, CatalogGroupOption, CatalogLesson, CatalogQueryInput,
         CatalogQueryResult, CatalogSemester, CatalogSyncResult, CourseApiItem, CourseDetailPayload,
-        CourseItem, RatingInfo, ReviewItem, TeacherInfo, TrendPoint, WatchlistCodeGroup,
-        WatchlistDetail, WatchlistSummary,
+        CourseItem, RatingInfo, RawSyncPlan, ReviewItem, SyncPlanInput, SyncPlanTarget,
+        TeacherInfo, TrendPoint, WatchlistCodeGroup, WatchlistDetail, WatchlistSummary,
     },
     parser::{normalize_code, repair_teacher_name},
 };
@@ -171,7 +171,7 @@ impl Db {
                 .collect::<rusqlite::Result<BTreeSet<_>>>()?;
             columns
         };
-        for column in ["term_id", "group_name"] {
+        for column in ["term_id", "group_name", "sync_id"] {
             if !watchlist_columns.contains(column) {
                 tx.execute_batch(&format!(
                     "ALTER TABLE watchlists ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
@@ -293,6 +293,93 @@ impl Db {
             )
             .optional()?
             .ok_or(AppError::NotFound("课表方案"))?)
+    }
+
+    pub fn read_sync_plans(&self) -> Result<Vec<RawSyncPlan>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT id, COALESCE(NULLIF(sync_id,''),id), name, term_id, group_name
+             FROM watchlists ORDER BY created_at, rowid",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut plans = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let codes = self
+                .watchlist_codes(&id)?
+                .into_iter()
+                .map(|c| c.0)
+                .collect();
+            let mut picks = BTreeMap::<String, BTreeMap<String, String>>::new();
+            for (code, (term, class)) in self.watchlist_picks(&id)? {
+                picks.entry(term).or_default().insert(code, class);
+            }
+            plans.push(RawSyncPlan {
+                plan: SyncPlanInput {
+                    id: Some(row.get(1)?),
+                    name: row.get(2)?,
+                    term_id: row.get(3)?,
+                    group_name: row.get(4)?,
+                    codes,
+                },
+                picks,
+            });
+        }
+        Ok(plans)
+    }
+
+    pub fn merge_sync_plan(&mut self, input: &SyncPlanInput) -> Result<SyncPlanTarget> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM watchlists WHERE
+              ((?1 IS NOT NULL AND COALESCE(NULLIF(sync_id,''),id)=?1 AND
+                    (term_id=?3 OR term_id='' OR ?3=''))
+               OR (?1 IS NULL AND name=?2 AND term_id=?3))
+             ORDER BY (term_id=?3) DESC, rowid LIMIT 1",
+                params![input.id, input.name, input.term_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let id = insert_watchlist(&tx, &input.name)?;
+                tx.execute(
+                    "UPDATE watchlists SET sync_id=COALESCE(?2,id) WHERE id=?1",
+                    params![id, input.id],
+                )?;
+                id
+            }
+        };
+        let term_id = tx.query_row(
+            "UPDATE watchlists SET term_id=CASE WHEN term_id='' THEN ?2 ELSE term_id END,
+                    group_name=COALESCE(NULLIF(?3,''),group_name), updated_at=?4 WHERE id=?1 RETURNING term_id",
+            params![id, input.term_id, input.group_name, now()],
+            |row| row.get(0),
+        )?;
+        insert_codes(&tx, &id, &input.codes)?;
+        tx.commit()?;
+        Ok(SyncPlanTarget { id, term_id })
+    }
+
+    pub fn read_star_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT course_id FROM starred_courses ORDER BY course_id")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    pub fn add_star(&self, id: i64) -> Result<bool> {
+        Ok(self.connection.execute(
+            "INSERT INTO starred_courses(course_id,created_at) VALUES (?1,?2)
+             ON CONFLICT(course_id) DO NOTHING",
+            params![id, now()],
+        )? != 0)
     }
 
     pub fn create_watchlist(&self, name: &str) -> Result<WatchlistSummary> {
@@ -765,7 +852,8 @@ impl Db {
             let changed = tx.execute(
                 "INSERT INTO watchlist_picks (watchlist_id,code,term_id,jxb_id,updated_at)
                  SELECT ?1,?2,?3,?4,?5
-                 WHERE EXISTS(SELECT 1 FROM watchlist_codes WHERE watchlist_id=?1 AND code=?2)
+                 WHERE EXISTS(SELECT 1 FROM watchlists WHERE id=?1 AND (term_id=?3 OR term_id=''))
+                   AND EXISTS(SELECT 1 FROM watchlist_codes WHERE watchlist_id=?1 AND code=?2)
                    AND EXISTS(SELECT 1 FROM catalog_lessons WHERE term_id=?3 AND jxb_id=?4 AND code=?2)
                  ON CONFLICT(watchlist_id,code) DO UPDATE SET
                     term_id=excluded.term_id, jxb_id=excluded.jxb_id, updated_at=excluded.updated_at",
@@ -1777,6 +1865,51 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn sync_keeps_semesters_separate_and_exports_raw_rows_after_clearing_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let mut plan = SyncPlanInput {
+            id: Some("source-plan".into()),
+            name: "我的计划".into(),
+            term_id: TERM.into(),
+            group_name: "".into(),
+            codes: vec!["CS1501".into()],
+        };
+        let first = db.merge_sync_plan(&plan).unwrap().id;
+        db.replace_catalog_lessons(TERM, &[catalog_lesson("class1", "CS1501", "", "")], "")
+            .unwrap();
+        db.set_watchlist_pick(&first, "CS1501", TERM, Some("class1"))
+            .unwrap();
+        assert!(db.add_star(42).unwrap());
+        assert!(!db.add_star(42).unwrap());
+        db.clear_cache("all").unwrap();
+        assert!(db.list_starred_courses().unwrap().is_empty());
+        assert_eq!(db.read_star_ids().unwrap(), [42]);
+        let exported = db
+            .read_sync_plans()
+            .unwrap()
+            .into_iter()
+            .find(|raw| raw.plan.id == plan.id)
+            .unwrap();
+        assert_eq!(exported.picks[TERM]["CS1501"], "class1");
+        plan.term_id = OTHER_TERM.into();
+        plan.codes = vec!["MA1203".into()];
+        let copy = db.merge_sync_plan(&plan).unwrap().id;
+        assert_ne!(copy, first);
+        assert_eq!(db.merge_sync_plan(&plan).unwrap().id, copy);
+        plan.id = None;
+        assert_eq!(db.merge_sync_plan(&plan).unwrap().id, copy);
+        plan.term_id = "2024-2025_1".into();
+        let legacy_copy = db.merge_sync_plan(&plan).unwrap().id;
+        assert_ne!(legacy_copy, first);
+        assert_ne!(legacy_copy, copy);
+        let original = db.watchlist_detail(&first).unwrap();
+        assert_eq!(original.term_id, TERM);
+        assert_eq!(original.groups.len(), 1);
+        assert_eq!(original.groups[0].code, "CS1501");
     }
 
     #[test]

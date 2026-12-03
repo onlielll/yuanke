@@ -377,3 +377,22 @@ export interface UpdateCheckResult {
   publishedAt: string | null;
   message: string;
 }
+
+/** Stable identity is optional only when importing older sync tokens. */
+export interface SyncPlanInput {
+  id?: string;
+  name: string;
+  termId: string;
+  groupName: string;
+  codes: string[];
+}
+
+export interface RawSyncPlan extends SyncPlanInput {
+  id: string;
+  picks: Record<string, Record<string, string>>;
+}
+
+export interface SyncPlanTarget {
+  id: string;
+  termId: string;
+}

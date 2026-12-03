@@ -710,3 +710,27 @@ impl<T> Items<T> {
         }
     }
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPlanInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub term_id: String,
+    pub group_name: String,
+    pub codes: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct RawSyncPlan {
+    #[serde(flatten)]
+    pub plan: SyncPlanInput,
+    pub picks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPlanTarget {
+    pub id: String,
+    pub term_id: String,
+}

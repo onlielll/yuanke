@@ -1,220 +1,198 @@
+import type { SyncPlanTarget } from "@/types/ipc";
 import { api } from "@/lib/tauri";
+import { extractErrorMessage } from "@/lib/utils";
 
 export interface SyncWatchlistSnapshot {
-  n: string; // name
-  t: string; // termId
-  g: string; // groupName
-  c: string[]; // course codes
-  p: Record<string, string>; // code -> picked jxbId
+  id?: string;
+  n: string;
+  t: string;
+  g: string;
+  c: string[];
+  p: Record<string, string>;
 }
 
 export interface SyncBundleV1 {
   v: 1;
   ts: number;
-  stars: number[]; // starred courseIds
+  stars: number[];
   plans: SyncWatchlistSnapshot[];
 }
 
-function toBase64Url(str: string): string {
-  const bytes = new TextEncoder().encode(str);
+const MAX_CHARS = 65536;
+const MAX_PLANS = 20;
+const MAX_CODES = 120;
+const MAX_STARS = 300;
+const MAX_NAME = 40;
+const MAX_GROUP = 60;
+const TERM = /^[0-9]{4}-[0-9]{4}_[123]$/;
+const PREFIX = "YKS1:";
+const invalid = "无法识别这段同步口令，请完整复制口令或同步链接。";
+const tooLong = `同步口令最多可包含 ${MAX_CHARS} 个字符，当前数据过多。`;
+
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function validate(value: unknown): asserts value is SyncBundleV1 {
+  if (!object(value) || value.v !== 1 || !Number.isFinite(value.ts)
+      || !Array.isArray(value.plans) || !Array.isArray(value.stars)) throw new Error(invalid);
+  if (value.plans.length > MAX_PLANS) throw new Error(`一次最多可同步 ${MAX_PLANS} 个方案。`);
+  if (value.stars.length > MAX_STARS) throw new Error(`一次最多可同步 ${MAX_STARS} 个星标。`);
+  if (!value.stars.every(id => Number.isSafeInteger(id) && id > 0)) throw new Error("星标课程的编号无效。");
+  for (const plan of value.plans) {
+    if (!object(plan) || typeof plan.n !== "string" || !plan.n.trim()
+        || typeof plan.g !== "string" || typeof plan.t !== "string"
+        || !Array.isArray(plan.c) || !object(plan.p)) throw new Error(invalid);
+    if (plan.id !== undefined && (typeof plan.id !== "string" || !/^[\w-]{1,128}$/.test(plan.id))) throw new Error(invalid);
+    if (plan.n.length > MAX_NAME) throw new Error(`方案名称最多可填写 ${MAX_NAME} 个字符。`);
+    if (plan.g.length > MAX_GROUP) throw new Error(`「${plan.n}」的专业名称超过了 ${MAX_GROUP} 个字符。`);
+    if (plan.t && !TERM.test(plan.t)) throw new Error(`「${plan.n}」的学期无效。`);
+    if (plan.c.length > MAX_CODES) throw new Error(`每个方案最多可同步 ${MAX_CODES} 个课号，「${plan.n}」已超出上限。`);
+    const codes = new Set(plan.c);
+    for (const code of codes) {
+      if (typeof code !== "string" || code.length < 4 || code.length > 16
+          || code !== code.trim().toUpperCase() || /\s/.test(code)) {
+        throw new Error(`「${plan.n}」中有无法识别的课号。`);
+      }
+    }
+    for (const [code, picked] of Object.entries(plan.p)) {
+      if (!codes.has(code) || typeof picked !== "string" || !picked.trim()) {
+        throw new Error(`「${plan.n}」中有选班记录缺少对应的课号或班号。`);
+      }
+    }
+  }
+}
+
+function encode(bundle: SyncBundleV1): string {
+  validate(bundle);
+  const bytes = new TextEncoder().encode(JSON.stringify(bundle));
+  if (PREFIX.length + Math.ceil(bytes.length * 4 / 3) > MAX_CHARS) throw new Error(tooLong);
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return PREFIX + btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function fromBase64Url(b64: string): string {
-  const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
-  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
-  const binary = atob(norm + pad);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
-
-/**
- * Exports all local watchlists, picked classes, and starred course IDs
- * into a compact client-only YKS1:... token (zero server storage).
- */
-export async function exportSyncToken(): Promise<{
-  token: string;
-  planCount: number;
-  codeCount: number;
-  starCount: number;
-}> {
-  const [watchlists, starred] = await Promise.all([
-    api.listWatchlists(),
-    api.listStarredCourses(),
-  ]);
-
+export async function exportSyncToken() {
+  const [raw, stars] = await Promise.all([api.readSyncPlans(), api.readStarIds()]);
   const plans: SyncWatchlistSnapshot[] = [];
-  let totalCodes = 0;
-
-  for (const w of watchlists) {
-    const detail = await api.getWatchlistDetail(w.id);
-    const codes = detail.groups.map((g) => g.code);
-    totalCodes += codes.length;
-    const picks: Record<string, string> = {};
-    if (codes.length > 0 && w.termId) {
-      try {
-        const sched = await api.getWatchlistSchedule(w.id, w.termId);
-        for (const e of sched.entries) {
-          if (e.pickedJxbId) picks[e.code] = e.pickedJxbId;
-        }
-      } catch {
-        // ignore schedule read errors
-      }
-    }
+  for (const plan of raw) {
+    // Older devices may have kept selections for several semesters in one plan.
+    // Keep each semester's classes together, including when its catalog is gone.
+    const terms = Object.keys(plan.picks).filter(t => Object.keys(plan.picks[t]).length);
+    const mainTerm = plan.termId || terms[0] || "";
     plans.push({
-      n: w.name,
-      t: w.termId || "",
-      g: w.groupName || "",
-      c: codes,
-      p: picks,
+      id: plan.id, n: plan.name, t: mainTerm, g: plan.groupName,
+      c: plan.codes, p: plan.picks[mainTerm] ?? {},
     });
+    for (const t of terms.filter(t => t !== mainTerm)) {
+      const p = plan.picks[t];
+      plans.push({ id: plan.id, n: plan.name, t, g: "", c: Object.keys(p), p });
+    }
   }
-
-  const starIds = Array.from(new Set(starred.map((c) => c.id)));
-  const bundle: SyncBundleV1 = {
-    v: 1,
-    ts: Date.now(),
-    stars: starIds,
-    plans,
-  };
-
+  const token = encode({ v: 1, ts: Date.now(), stars, plans });
   return {
-    token: `YKS1:${toBase64Url(JSON.stringify(bundle))}`,
-    planCount: plans.length,
-    codeCount: totalCodes,
-    starCount: starIds.length,
+    token, planCount: plans.length, codeCount: plans.reduce((n, p) => n + p.c.length, 0),
+    starCount: stars.length,
   };
 }
 
-const MAX_SYNC_TOKEN_CHARS = 65536;
-const MAX_SYNC_PLANS = 20;
-const MAX_SYNC_CODES_PER_PLAN = 120;
-const MAX_SYNC_STARS = 300;
-const VALID_TERM_RE = /^[0-9]{4}-[0-9]{4}_[123]$/;
+export function readSyncToken(raw: string): SyncBundleV1 {
+  const trimmed = raw.trim();
+  const fragment = trimmed.indexOf("#sync=");
+  const token = fragment >= 0 ? trimmed.slice(fragment + 6) : trimmed.replace(/^sync=/, "");
+  const base64 = token.startsWith(PREFIX) ? token.slice(PREFIX.length) : token;
+  if (base64.length + PREFIX.length > MAX_CHARS) throw new Error(tooLong);
+  let value: unknown;
+  try {
+    if (!/^[A-Za-z0-9_-]+$/.test(base64)) throw new Error();
+    const binary = atob(base64.replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error(invalid);
+  }
+  validate(value);
+  return value;
+}
 
 export function decodeSyncToken(raw: string): SyncBundleV1 | null {
-  try {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > MAX_SYNC_TOKEN_CHARS) return null;
-    const match = trimmed.match(/YKS1:([A-Za-z0-9_-]+)/);
-    const b64 = match ? match[1] : trimmed.replace(/^#?sync=/, "");
-    if (!b64) return null;
-    const parsed = JSON.parse(fromBase64Url(b64)) as SyncBundleV1;
-    if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.plans)) return null;
-
-    const starSet = new Set<number>();
-    if (Array.isArray(parsed.stars)) {
-      for (const rawId of parsed.stars) {
-        const n = Number(rawId);
-        if (Number.isInteger(n) && n > 0) {
-          starSet.add(n);
-          if (starSet.size >= MAX_SYNC_STARS) break;
-        }
-      }
-    }
-
-    const plans: SyncWatchlistSnapshot[] = parsed.plans
-      .slice(0, MAX_SYNC_PLANS)
-      .map((p) => {
-        const term = String(p.t || "").trim();
-        const safePicks: Record<string, string> = Object.create(null);
-        if (p.p && typeof p.p === "object" && !Array.isArray(p.p)) {
-          for (const [k, v] of Object.entries(p.p)) {
-            if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
-            const normCode = String(k).trim().toUpperCase();
-            const val = String(v || "").trim();
-            if (normCode && val && val.length <= 128) {
-              safePicks[normCode] = val;
-            }
-          }
-        }
-        const codes = Array.isArray(p.c)
-          ? Array.from(
-              new Set(
-                p.c
-                  .map((x) => String(x).trim().toUpperCase())
-                  .filter((x) => x.length >= 4 && x.length <= 16)
-              )
-            ).slice(0, MAX_SYNC_CODES_PER_PLAN)
-          : [];
-        return {
-          n: String(p.n || "同步方案").trim().slice(0, 40) || "同步方案",
-          t: VALID_TERM_RE.test(term) ? term : "",
-          g: String(p.g || "").trim().slice(0, 60),
-          c: codes,
-          p: safePicks,
-        };
-      });
-
-    return {
-      v: 1,
-      ts: Number(parsed.ts || Date.now()),
-      stars: Array.from(starSet),
-      plans,
-    };
-  } catch {
-    return null;
-  }
+  try { return readSyncToken(raw); } catch { return null; }
 }
 
-/**
- * Merges a decoded sync bundle into the current device without deleting existing data.
- */
-export async function applySyncBundle(bundle: SyncBundleV1): Promise<{
-  mergedPlans: number;
-  mergedCodes: number;
-  mergedStars: number;
-}> {
-  const existingLists = await api.listWatchlists();
-  const existingStarred = await api.listStarredCourses();
-  const starredSet = new Set(existingStarred.map((c) => c.id));
-
+export async function applySyncBundle(bundle: SyncBundleV1) {
+  encode(bundle);
+  const issues: string[] = [];
   let mergedPlans = 0;
   let mergedCodes = 0;
+  let mergedStars = 0;
+  const catalogs = new Map<string, boolean>();
 
   for (const snap of bundle.plans) {
-    let target = existingLists.find((w) => w.name === snap.n);
-    if (!target) {
-      target = await api.createWatchlist(snap.n);
-      existingLists.push(target);
-    }
-    mergedPlans += 1;
-
-    if (snap.t || snap.g) {
-      await api.setWatchlistTerm(target.id, snap.t || null, snap.g || null).catch(() => {});
-    }
-    if (snap.c.length > 0) {
-      await api.addCodesToWatchlist(target.id, snap.c);
+    let target: SyncPlanTarget;
+    try {
+      target = await api.mergeSyncPlan({
+        id: snap.id, name: snap.n, termId: snap.t, groupName: snap.g, codes: snap.c,
+      });
+      mergedPlans++;
       mergedCodes += snap.c.length;
-    }
-    if (snap.t && Object.keys(snap.p).length > 0) {
-      for (const [code, jxbId] of Object.entries(snap.p)) {
-        await api.setWatchlistPick(target.id, code, snap.t, jxbId).catch(() => {});
+    } catch (error) {
+      issues.push(`「${snap.n}」未能保存：${extractErrorMessage(error)}`);
+      for (const [code, classId] of Object.entries(snap.p)) {
+        issues.push(`「${snap.n}」${code}（班号 ${classId}）：请先恢复选课方案。`);
       }
+      continue;
     }
-  }
-
-  let mergedStars = 0;
-  for (const id of Array.from(new Set(bundle.stars))) {
-    if (!starredSet.has(id)) {
+    const picks = Object.entries(snap.p);
+    if (!picks.length) continue;
+    const termId = target.termId;
+    if (termId && !catalogs.has(termId)) {
       try {
-        await api.getCourseDetail(id, false).catch(() => {});
-        const nowStarred = await api.toggleStarCourse(id);
-        if (!nowStarred) {
-          // Ensure idempotent "star = true" even if course existed starred outside initial snapshot
-          await api.toggleStarCourse(id);
-        } else {
-          mergedStars += 1;
-        }
-        starredSet.add(id);
+        await api.syncCatalogSemester(termId, false);
+        catalogs.set(termId, true);
       } catch {
-        // skip courses that cannot be fetched offline
+        catalogs.set(termId, false);
+      }
+    }
+    for (const [code, classId] of picks) {
+      const semester = termId ? termId.replace("_", " 第") + "学期" : "";
+      const label = `「${snap.n}」${semester} · ${code}（班号 ${classId}）`;
+      if (!termId) {
+        issues.push(`${label}：缺少学期，无法恢复选班。`);
+        continue;
+      }
+      try {
+        // A locally cached catalog may still be usable when refreshing failed.
+        await api.setWatchlistPick(target.id, code, termId, classId);
+      } catch (error) {
+        issues.push(catalogs.get(termId)
+          ? `${label}：${extractErrorMessage(error)}`
+          : `${label}：暂时无法载入本学期的开课目录，请联网后重新导入。`);
       }
     }
   }
-
-  return { mergedPlans, mergedCodes, mergedStars };
+  // Restore star IDs even offline. Fetch missing details separately so that
+  // restored stars also appear on a device with an empty course cache.
+  const savedIds: number[] = [];
+  for (const id of new Set(bundle.stars)) {
+    try {
+      if (await api.addStar(id)) mergedStars++;
+      savedIds.push(id);
+    } catch {
+      issues.push(`课程 ${id} 的星标未能保存。`);
+    }
+  }
+  if (savedIds.length) {
+    // This cache lookup is an optimization only. A failed lookup falls back
+    // to loading each course and cannot prevent the IDs from being restored.
+    const cached = await api.listStarredCourses().catch(() => []);
+    const visible = new Set(cached.map(course => course.id));
+    for (const id of savedIds.filter(id => !visible.has(id))) {
+      try {
+        await api.getCourseDetail(id, false);
+      } catch {
+        issues.push(`课程 ${id} 的星标已保存，课程详情暂时无法载入。联网后可重新导入。`);
+      }
+    }
+  }
+  return { mergedPlans, mergedCodes, mergedStars, issues };
 }

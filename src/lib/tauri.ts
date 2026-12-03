@@ -21,6 +21,9 @@ import type {
   ImportJCourseResult,
   JwExtractedEvent,
   ParsedCodesResult,
+  RawSyncPlan,
+  SyncPlanInput,
+  SyncPlanTarget,
   SaveAiConfigInput,
   SearchCoursesResult,
   SearchTeachersResult,
@@ -77,6 +80,11 @@ const tauriApi = {
   deleteAiKey: (provider: AiProviderId) => invoke<AiConfigView>("delete_ai_key", { provider }),
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
   clearCache: (scope: "reviews" | "ai" | "all") => invoke<CacheStats>("clear_cache", { scope }),
+
+  readSyncPlans: () => invoke<RawSyncPlan[]>("read_sync_plans"),
+  readStarIds: () => invoke<number[]>("read_star_ids"),
+  addStar: (courseId: number) => invoke<boolean>("add_star", { courseId }),
+  mergeSyncPlan: (input: SyncPlanInput) => invoke<SyncPlanTarget>("merge_sync_plan", { input }),
 
   // Watchlists & import
   listWatchlists: () => invoke<WatchlistSummary[]>("list_watchlists"),

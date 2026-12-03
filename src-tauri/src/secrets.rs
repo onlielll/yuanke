@@ -2,6 +2,7 @@ use crate::{
     error::{AppError, Result},
     models::{KeyStatus, Provider, StorageBackend},
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -27,6 +28,31 @@ impl Secret {
             Self::Ai(Provider::Gemini) => "ai_api_key_gemini",
             Self::Ai(Provider::Custom) => "ai_api_key_custom",
         }
+    }
+}
+
+// Store the origin and key in the same credential so a settings write or crash
+// cannot associate a previous key with a new host.
+#[derive(Serialize, Deserialize)]
+struct AiCredential {
+    origin: String,
+    key: String,
+}
+
+fn credential_key(slot: Secret, raw: String) -> String {
+    if let Secret::Ai(_) = slot {
+        if let Ok(saved) = serde_json::from_str::<AiCredential>(&raw) {
+            return saved.key;
+        }
+    }
+    raw
+}
+
+fn keychain_value(result: keyring::Result<String>) -> Result<Option<String>> {
+    match result {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(AppError::Secrets),
     }
 }
 
@@ -113,14 +139,37 @@ impl Secrets {
         if let Some(value) = self.read_file()?.remove(account) {
             return Ok(value.map(|key| (key, StorageBackend::File0600)));
         }
-        Ok(self
-            .entry(account)
-            .and_then(|entry| entry.get_password().ok())
-            .map(|key| (key, StorageBackend::Keychain)))
+        if !self.native {
+            return Ok(None);
+        }
+        let entry = keyring::Entry::new(SERVICE, account).map_err(|_| AppError::Secrets)?;
+        Ok(keychain_value(entry.get_password())?.map(|key| (key, StorageBackend::Keychain)))
     }
 
     pub fn get(&self, secret: Secret) -> Result<Option<String>> {
         Ok(self.read(secret)?.map(|(key, _)| key))
+    }
+
+    pub fn save_ai(&self, provider: Provider, url: &reqwest::Url, key: &str) -> Result<()> {
+        let value = serde_json::to_string(&AiCredential {
+            origin: url.origin().ascii_serialization(),
+            key: key.into(),
+        })?;
+        self.save(Secret::Ai(provider), &value)?;
+        Ok(())
+    }
+
+    pub fn ai_key(&self, provider: Provider, url: &reqwest::Url) -> Result<Option<String>> {
+        let Some(raw) = self.get(Secret::Ai(provider))? else {
+            return Ok(None);
+        };
+        let saved = serde_json::from_str::<AiCredential>(&raw)
+            .ok()
+            .filter(|saved| saved.origin == url.origin().ascii_serialization())
+            .ok_or(AppError::Input(
+                "请重新输入 API Key，以确认使用该密钥的 AI 服务地址",
+            ))?;
+        Ok(Some(saved.key))
     }
 
     pub fn redaction_keys(&self) -> Result<Vec<String>> {
@@ -133,7 +182,7 @@ impl Secrets {
         let mut keys = Vec::new();
         for secret in slots {
             if let Some(key) = self.get(secret)?.filter(|key| !key.is_empty()) {
-                keys.push(key);
+                keys.push(credential_key(secret, key));
             }
         }
         keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
@@ -144,7 +193,7 @@ impl Secrets {
         Ok(match self.read(secret)? {
             Some((key, storage_backend)) => KeyStatus {
                 configured: true,
-                fingerprint: Some(fingerprint(&key)),
+                fingerprint: Some(fingerprint(&credential_key(secret, key))),
                 storage_backend,
             },
             None => KeyStatus::default(),
@@ -204,6 +253,45 @@ fn fingerprint(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_keychain_is_not_an_absent_credential() {
+        assert!(keychain_value(Err(keyring::Error::NoEntry))
+            .unwrap()
+            .is_none());
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            keychain_value(Err(keyring::Error::NoStorageAccess(Box::new(denied)))),
+            Err(AppError::Secrets)
+        ));
+    }
+
+    #[test]
+    fn ai_key_stays_bound_after_reopening_and_unbound_legacy_keys_require_reentry() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Secrets {
+            native: false,
+            ..Secrets::new(dir.path())
+        };
+        let provider = Provider::Custom;
+        let url = |s| crate::ai::completion_url(s).unwrap();
+        let a = url("https://API.example.test:443/first");
+        let b = url("https://elsewhere.test");
+        let secrets = open();
+        secrets.save(Secret::Ai(provider), "legacy-key").unwrap();
+        assert!(secrets.ai_key(provider, &a).is_err());
+        secrets.save_ai(provider, &a, "bound-key").unwrap();
+        let reopened = open();
+        assert_eq!(
+            reopened
+                .ai_key(provider, &url("https://api.example.test/second"))
+                .unwrap()
+                .as_deref(),
+            Some("bound-key")
+        );
+        assert!(reopened.ai_key(provider, &b).is_err());
+        assert_eq!(reopened.redaction_keys().unwrap(), ["bound-key"]);
+    }
 
     #[test]
     fn file_storage_fingerprint_permissions_and_deletion() {
