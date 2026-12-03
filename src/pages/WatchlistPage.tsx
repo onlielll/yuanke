@@ -896,7 +896,7 @@ export function WatchlistPage({
 
       {/* Floating selection bar */}
       {selectedCourses.length > 0 && (
-        <div className="view-enter fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.2)]">
+        <div className="view-enter fixed bottom-18 md:bottom-5 left-1/2 z-35 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 md:gap-2 rounded-2xl border border-border bg-surface px-3 md:px-4 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.2)]">
           <span className="text-xs font-medium text-foreground whitespace-nowrap">
             已选 <span className="font-mono font-semibold text-accent">{selectedCourses.length}</span> 门
           </span>

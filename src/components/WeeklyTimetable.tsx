@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Calendar,
@@ -357,6 +358,12 @@ export function WeeklyTimetable({
       visibleDays: Math.min(7, Math.max(5, maxDay)),
     };
   }, [schedule.entries, schedule.groupName]);
+
+  React.useEffect(() => {
+    if (selectedDay > visibleDays) {
+      setSelectedDay(1);
+    }
+  }, [selectedDay, visibleDays]);
 
   const handlePick = async (code: string, jxbId: string | null) => {
     setBusyJxb(jxbId ?? "__clear__");
@@ -820,15 +827,41 @@ export function WeeklyTimetable({
           </div>
         </Card>
 
-        {/* Teacher Inspector: Bottom Sheet on < xl, Side Panel on xl+ */}
+        {/* Desktop Right-Side Panel (xl+) */}
         {activeEntry && (
+          <div className="hidden xl:block">
+            <CourseSlotInspector
+              entry={activeEntry}
+              groupName={schedule.groupName}
+              busyJxb={busyJxb}
+              onClose={() => setActiveCode(null)}
+              onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
+              onToggleStar={onToggleStar}
+              onOpenCourse={onOpenCourse}
+              onOpenTeacher={onOpenTeacher}
+              onBrowseSlot={onBrowseSlot}
+              onCompareCourses={onCompareCourses}
+              onRemoveCode={async () => {
+                const code = activeEntry.code;
+                setActiveCode(null);
+                await onRemoveCode(code);
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Mobile / Tablet Bottom Sheet via Portal (avoids CSS transform containing-block traps) */}
+      {activeEntry &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="fixed inset-0 z-40 flex items-end bg-black/35 backdrop-blur-[2px] xl:static xl:inset-auto xl:z-auto xl:block xl:bg-transparent xl:backdrop-blur-none"
+            className="xl:hidden fixed inset-0 z-50 flex items-end bg-black/35 backdrop-blur-[2px]"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setActiveCode(null);
             }}
           >
-            <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background shadow-2xl xl:max-h-none xl:overflow-visible xl:rounded-none xl:bg-transparent xl:shadow-none">
+            <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               <CourseSlotInspector
                 entry={activeEntry}
                 groupName={schedule.groupName}
@@ -847,9 +880,9 @@ export function WeeklyTimetable({
                 }}
               />
             </div>
-          </div>
+          </div>,
+          document.body
         )}
-      </div>
     </div>
   );
 }

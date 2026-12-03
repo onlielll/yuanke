@@ -15,6 +15,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { api } from "@/lib/tauri";
+import { isPeCourse } from "@/lib/scheduleEngine";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type {
   CatalogLesson,
@@ -28,12 +29,61 @@ import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 
 const NATURE_FILTERS = [
   { value: "", label: "全部性质" },
+  { value: "通识核心课程", label: "全部通识核心" },
+  { value: "__GENED_HUM__", label: "通识 · 人文学科" },
+  { value: "__GENED_SOC__", label: "通识 · 社会科学" },
+  { value: "__GENED_NAT__", label: "通识 · 自然科学" },
+  { value: "__GENED_ENG__", label: "通识 · 工程科学与技术" },
+  { value: "__PE__", label: "体育课" },
   { value: "必修", label: "必修课" },
   { value: "限选", label: "限选课" },
-  { value: "通识核心课程", label: "通识核心" },
   { value: "公共选修课", label: "公共选修" },
   { value: "新生研讨课", label: "新生研讨" },
 ];
+
+const COMMUNITY_CATEGORY_FILTERS = [
+  { value: "", label: "全部分类" },
+  { value: "人文学科", label: "人文学科" },
+  { value: "社会科学", label: "社会科学" },
+  { value: "自然科学", label: "自然科学" },
+  { value: "工程科学与技术", label: "工程科学与技术" },
+  { value: "艺术修养（2022）", label: "艺术修养（2022）" },
+  { value: "中华优秀传统文化（2022）", label: "中华优秀传统文化" },
+];
+
+function matchesCatalogGenedFilter(lesson: CatalogLesson, filterKey: string): boolean {
+  if (filterKey === "__PE__") return isPeCourse(lesson);
+  const isGened =
+    lesson.courseNature.includes("通识") || lesson.courseNature.includes("公共选修");
+  if (!isGened) return false;
+  const code = lesson.code.toUpperCase();
+  const hay = `${lesson.courseNature} ${lesson.department} ${lesson.note} ${lesson.name}`;
+  if (filterKey === "__GENED_HUM__") {
+    return (
+      /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA[0-9])/.test(code) ||
+      /(人文|艺术|历史|哲学|文学|音乐|媒体|设计|影视|外语|语言|文化|审美)/.test(hay)
+    );
+  }
+  if (filterKey === "__GENED_SOC__") {
+    return (
+      /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
+      /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)
+    );
+  }
+  if (filterKey === "__GENED_NAT__") {
+    return (
+      /^(MATH|PHYS|CHEM|BIO|LIFE|ASTR|GEO|OCEA|STAT)/.test(code) ||
+      /(自然|物理|化学|生物|生命|天文|数学|海洋|地球|药学|医学|农生)/.test(hay)
+    );
+  }
+  if (filterKey === "__GENED_ENG__") {
+    return (
+      /^(CS|EE|ME|AE|CE|SE|MSE|AI|IS|ENGR)/.test(code) ||
+      /(工程|信息|计算机|电子|机械|材料|航空|船舶|能源|环境|人工智能)/.test(hay)
+    );
+  }
+  return true;
+}
 
 export function SearchPage({
   activeWatchlistId,
@@ -52,6 +102,7 @@ export function SearchPage({
   const [mode, setMode] = React.useState<"catalog" | "course" | "teacher">("catalog");
   const [query, setQuery] = React.useState("");
   const [orderBy, setOrderBy] = React.useState<string>("rating_score");
+  const [communityCategory, setCommunityCategory] = React.useState<string>("");
   const [page, setPage] = React.useState(1);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -74,23 +125,27 @@ export function SearchPage({
   const [selectedTeacher, setSelectedTeacher] = React.useState<TeacherCoursesPayload | null>(null);
   const [teacherLoading, setTeacherLoading] = React.useState(false);
   const teacherReqSeqRef = React.useRef(0);
+  const searchReqSeqRef = React.useRef(0);
 
   const [addedCodes, setAddedCodes] = React.useState<Set<string>>(new Set());
 
   // Initialize semester list for catalog mode
   React.useEffect(() => {
     if (mode !== "catalog" || semesters.length > 0) return;
+    const seq = ++searchReqSeqRef.current;
     setLoading(true);
     setError(null);
     api
       .listCatalogSemesters(false)
       .then(async (list) => {
+        if (searchReqSeqRef.current !== seq) return;
         setSemesters(list);
         if (list.length > 0) {
           const latest = list[0];
           setTermId(latest.termId);
           if (!latest.cached) {
             await api.syncCatalogSemester(latest.termId, false);
+            if (searchReqSeqRef.current !== seq) return;
             setSemesters((prev) =>
               prev.map((s) => (s.termId === latest.termId ? { ...s, cached: true } : s))
             );
@@ -100,46 +155,72 @@ export function SearchPage({
             limit: 40,
             offset: 0,
           });
+          if (searchReqSeqRef.current !== seq) return;
           setCatalogItems(res.items);
           setCatalogTotal(res.total);
         }
       })
-      .catch((err) => setError(extractErrorMessage(err)))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
+      })
+      .finally(() => {
+        if (searchReqSeqRef.current === seq) setLoading(false);
+      });
   }, [mode, semesters.length]);
 
   const runCatalogQuery = async (targetTerm: string, q: string, nat: string, offset: number) => {
     if (!targetTerm) return;
+    const seq = ++searchReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const sem = semesters.find((s) => s.termId === targetTerm);
       if (sem && !sem.cached) {
         await api.syncCatalogSemester(targetTerm, false);
+        if (searchReqSeqRef.current !== seq) return;
         setSemesters((prev) =>
           prev.map((s) => (s.termId === targetTerm ? { ...s, cached: true } : s))
         );
       }
-      const res = await api.queryCatalogLessons({
-        termId: targetTerm,
-        query: q.trim() || null,
-        nature: nat || null,
-        limit: 40,
-        offset,
-      });
-      setCatalogItems(res.items);
-      setCatalogTotal(res.total);
-      setCatalogOffset(offset);
+      const isClientFilter = nat.startsWith("__");
+      if (isClientFilter) {
+        const res = await api.queryCatalogLessons({
+          termId: targetTerm,
+          query: q.trim() || null,
+          nature: null,
+          limit: 20000,
+          offset: 0,
+        });
+        if (searchReqSeqRef.current !== seq) return;
+        const matched = res.items.filter((item) => matchesCatalogGenedFilter(item, nat));
+        setCatalogItems(matched.slice(offset, offset + 40));
+        setCatalogTotal(matched.length);
+        setCatalogOffset(offset);
+      } else {
+        const res = await api.queryCatalogLessons({
+          termId: targetTerm,
+          query: q.trim() || null,
+          nature: nat || null,
+          limit: 40,
+          offset,
+        });
+        if (searchReqSeqRef.current !== seq) return;
+        setCatalogItems(res.items);
+        setCatalogTotal(res.total);
+        setCatalogOffset(offset);
+      }
     } catch (err) {
-      setError(extractErrorMessage(err));
+      if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (searchReqSeqRef.current === seq) setLoading(false);
     }
   };
 
-  const runCommunitySearch = async (targetPage: number) => {
+  const runCommunitySearch = async (targetPage: number, overrideCategory?: string) => {
     const q = query.trim();
-    if (!q) return;
+    const cat = overrideCategory !== undefined ? overrideCategory : communityCategory;
+    if (!q && !(mode === "course" && cat)) return;
+    const seq = ++searchReqSeqRef.current;
     setLoading(true);
     setError(null);
     teacherReqSeqRef.current += 1;
@@ -148,15 +229,18 @@ export function SearchPage({
       if (mode === "course") {
         const res = await api.searchCourses({
           query: q,
+          categories: cat ? [cat] : null,
           orderBy: orderBy || null,
           page: targetPage,
         });
+        if (searchReqSeqRef.current !== seq) return;
         setCourseResults(res.items);
         setCourseTotal(res.total);
         setCoursePageSize(res.pageSize || 50);
         setPage(targetPage);
       } else {
         const res = await api.searchTeachers(q, targetPage);
+        if (searchReqSeqRef.current !== seq) return;
         setTeacherResults(res.items);
         setPage(targetPage);
         if (res.items.length === 1) {
@@ -164,9 +248,9 @@ export function SearchPage({
         }
       }
     } catch (err) {
-      setError(extractErrorMessage(err));
+      if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (searchReqSeqRef.current === seq) setLoading(false);
     }
   };
 
@@ -224,6 +308,7 @@ export function SearchPage({
               setError(null);
             }}
             size="sm"
+            className="max-w-full overflow-x-auto"
             options={[
               { value: "catalog", icon: Calendar, label: "本学期开课库" },
               { value: "course", icon: BookOpen, label: "社区课程" },
@@ -255,7 +340,7 @@ export function SearchPage({
                   setNature(next);
                   runCatalogQuery(termId, query, next, 0);
                 }}
-                wrapperClassName="w-28"
+                wrapperClassName="w-36"
               >
                 {NATURE_FILTERS.map((f) => (
                   <option key={f.value} value={f.value}>
@@ -275,7 +360,7 @@ export function SearchPage({
                 mode === "catalog"
                   ? "搜课号、课名、老师或开课学院（如 通识、思修、体育、MATH）…"
                   : mode === "course"
-                    ? "输入课号或课程名（如 MATH1205H、线性代数）…"
+                    ? "输入课号或课程名（也可直接按右侧通识分类浏览）…"
                     : "输入教师姓名…"
               }
               className="pl-8.5"
@@ -283,21 +368,45 @@ export function SearchPage({
           </div>
 
           {mode === "course" && (
-            <Select
-              value={orderBy}
-              onChange={(e) => setOrderBy(e.target.value)}
-              wrapperClassName="w-36"
-            >
-              <option value="rating_score">按综合评分</option>
-              <option value="rating_count">按评价人数</option>
-              <option value="">按相关度</option>
-            </Select>
+            <>
+              <Select
+                value={communityCategory}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCommunityCategory(next);
+                  if (next || query.trim()) {
+                    runCommunitySearch(1, next);
+                  } else {
+                    searchReqSeqRef.current += 1;
+                    setCourseResults([]);
+                    setCourseTotal(0);
+                    setPage(1);
+                  }
+                }}
+                wrapperClassName="w-36"
+              >
+                {COMMUNITY_CATEGORY_FILTERS.map((f) => (
+                  <option key={f.value} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                value={orderBy}
+                onChange={(e) => setOrderBy(e.target.value)}
+                wrapperClassName="w-32"
+              >
+                <option value="rating_score">按综合评分</option>
+                <option value="rating_count">按评价人数</option>
+                <option value="">按相关度</option>
+              </Select>
+            </>
           )}
 
           <Button
             type="submit"
             variant="primary"
-            disabled={loading || (mode !== "catalog" && !query.trim())}
+            disabled={loading || (mode === "teacher" && !query.trim()) || (mode === "course" && !query.trim() && !communityCategory)}
           >
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             搜索

@@ -64,6 +64,7 @@ export function CourseDetailDrawer({
   onOpenTeacher,
   onCompareCourses,
   hasAiKey,
+  hasJcourseKey = false,
   onOpenSettings,
 }: {
   courseId: number | null;
@@ -72,6 +73,7 @@ export function CourseDetailDrawer({
   onOpenTeacher?: (name: string, teacherId?: number | null) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
   hasAiKey: boolean;
+  hasJcourseKey?: boolean;
   onOpenSettings: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -420,22 +422,69 @@ export function CourseDetailDrawer({
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-foreground">学期评分趋势</h3>
                     <span className="text-[11px] text-muted">
-                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : "暂无数据"}
+                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : "需解锁查看"}
                     </span>
                   </div>
-                  {!isTauriRuntime() && data.trends.length === 0 && data.course.rating.count > 0 ? (
-                    <div className="flex h-36 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-surface-subtle/40 px-4 text-center">
-                      <p className="text-xs text-muted">
-                        网页端暂不可用，如需查看评分趋势请下载应用
-                      </p>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                  {data.trends.length === 0 &&
+                  data.course.rating.count > 0 &&
+                  (!isTauriRuntime() || !hasJcourseKey) ? (
+                    <div className="relative h-38 overflow-hidden rounded-lg border border-border/70 bg-surface-subtle/30">
+                      {/* Blurred unified trend template preview */}
+                      <svg
+                        viewBox="0 0 320 120"
+                        aria-hidden="true"
+                        className="h-full w-full select-none pointer-events-none blur-[4.5px] opacity-55"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        下载应用
-                      </Button>
+                        <g stroke="currentColor" className="text-border" strokeWidth="1" strokeDasharray="3 3">
+                          <line x1="24" y1="24" x2="300" y2="24" />
+                          <line x1="24" y1="56" x2="300" y2="56" />
+                          <line x1="24" y1="88" x2="300" y2="88" />
+                        </g>
+                        <path
+                          d="M36 78 L98 54 L160 62 L222 36 L284 42"
+                          fill="none"
+                          stroke="currentColor"
+                          className="text-accent"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <g className="fill-accent">
+                          <circle cx="36" cy="78" r="4" />
+                          <circle cx="98" cy="54" r="4" />
+                          <circle cx="160" cy="62" r="4" />
+                          <circle cx="222" cy="36" r="4" />
+                          <circle cx="284" cy="42" r="4" />
+                        </g>
+                        <g className="fill-muted text-[10px]" fontFamily="monospace">
+                          <text x="24" y="108">2023-2</text>
+                          <text x="86" y="108">2024-1</text>
+                          <text x="148" y="108">2024-2</text>
+                          <text x="210" y="108">2025-1</text>
+                          <text x="268" y="108">2025-2</text>
+                        </g>
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface/40 px-4 text-center backdrop-blur-[1px]">
+                        <p className="text-xs font-medium text-foreground">
+                          {isTauriRuntime()
+                            ? "请配置 API 后使用"
+                            : "网页端暂不可用，如需使用请下载应用"}
+                        </p>
+                        {isTauriRuntime() ? (
+                          <Button variant="primary" size="sm" onClick={onOpenSettings}>
+                            前往配置
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            下载应用
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <TrendChart trends={data.trends} />
@@ -706,52 +755,65 @@ export function CourseDetailDrawer({
                 </div>
 
                 {filteredReviews.length === 0 ? (
-                  data.reviews.length === 0 && data.course.rating.count > 0 ? (
-                    <Card className="p-6 text-center space-y-3">
-                      <div className="space-y-1">
+                  data.reviews.length === 0 &&
+                  data.course.rating.count > 0 &&
+                  (!isTauriRuntime() || !hasJcourseKey) ? (
+                    <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
+                      {/* Blurred unified review template preview */}
+                      <div
+                        aria-hidden="true"
+                        className="space-y-3 p-4 select-none pointer-events-none blur-[5px] opacity-50"
+                      >
+                        {[
+                          { score: "4.8", sem: "2025-2026-1", text: "老师讲课条理清晰，给分比较宽松，平时作业量适中，考前会划重点，整体体验很不错。" },
+                          { score: "4.5", sem: "2024-2025-2", text: "课堂氛围轻松，很少点名，大作业提前准备拿高分不难，推荐时间合适的同学选。" },
+                        ].map((sample, idx) => (
+                          <div key={idx} className="rounded-lg border border-border bg-surface-subtle/50 p-3.5 space-y-2">
+                            <div className="flex items-center justify-between text-xs">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded bg-ok-soft px-1.5 py-0.5 font-mono font-semibold text-ok">
+                                  {sample.score}
+                                </span>
+                                <span className="text-muted">{sample.sem}</span>
+                              </div>
+                              <span className="text-muted">2025-11-12</span>
+                            </div>
+                            <p className="text-xs leading-relaxed text-foreground">{sample.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-surface/45 px-5 text-center backdrop-blur-[1px]">
                         <p className="text-xs font-medium text-foreground">
                           {isTauriRuntime()
-                            ? `共有 ${data.course.rating.count} 条评价，暂未拉取正文`
-                            : "网页端暂不可用，如需查看全部评价请下载应用"}
+                            ? "请配置 API 后使用"
+                            : "网页端暂不可用，如需使用请下载应用"}
                         </p>
-                        {isTauriRuntime() && (
-                          <p className="text-xs leading-relaxed text-muted">
-                            在「偏好设置」中填入个人选课社区密钥即可在应用内查看，或直接前往原站浏览。
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        {!isTauriRuntime() && (
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {isTauriRuntime() ? (
+                            <Button variant="primary" size="sm" onClick={onOpenSettings}>
+                              前往配置
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              下载应用
+                            </Button>
+                          )}
                           <Button
-                            variant="primary"
+                            variant="outline"
                             size="sm"
-                            onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
+                            onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
-                            下载应用
+                            前往原站
                           </Button>
-                        )}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          前往原站
-                        </Button>
-                        {isTauriRuntime() && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={isFetching || refreshing}
-                            onClick={handleForceRefresh}
-                          >
-                            <RefreshCw className={cn("h-3.5 w-3.5", (isFetching || refreshing) && "animate-spin")} />
-                            重试
-                          </Button>
-                        )}
+                        </div>
                       </div>
-                    </Card>
+                    </div>
                   ) : (
                     <Card className="p-8 text-center text-xs text-muted">
                       当前筛选条件下暂无评价

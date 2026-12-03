@@ -551,19 +551,38 @@ export default function App() {
           <div data-tauri-drag-region className="flex-1 h-full" />
           {/* Mobile quick actions */}
           <div className="flex md:hidden shrink-0 items-center gap-1">
-            {(watchlistsQuery.data?.length ?? 0) > 1 && tab === "watchlist" && (
-              <select
-                aria-label="切换选课方案"
-                value={activeWatchlistId || ""}
-                onChange={(e) => setActiveWatchlistId(e.target.value)}
-                className="max-w-[110px] truncate rounded-lg border border-border bg-surface-subtle px-2 py-1 text-xs text-foreground"
-              >
-                {(watchlistsQuery.data ?? []).map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
+            {tab === "watchlist" && (
+              <div className="flex items-center gap-1">
+                {(watchlistsQuery.data?.length ?? 0) > 1 && (
+                  <select
+                    aria-label="切换选课方案"
+                    value={activeWatchlistId || ""}
+                    onChange={(e) => setActiveWatchlistId(e.target.value)}
+                    className="max-w-[100px] truncate rounded-lg border border-border bg-surface-subtle px-2 py-1 text-xs text-foreground"
+                  >
+                    {(watchlistsQuery.data ?? []).map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const name = window.prompt("新建选课方案名称：", `方案 ${(watchlistsQuery.data?.length ?? 0) + 1}`)?.trim();
+                    if (!name) return;
+                    const created = await api.createWatchlist(name);
+                    queryClient.invalidateQueries({ queryKey: ["watchlists"] });
+                    setActiveWatchlistId(created.id);
+                  }}
+                  aria-label="新建选课方案"
+                  title="新建选课方案"
+                  className="rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
             )}
             <button
               type="button"
@@ -676,6 +695,7 @@ export default function App() {
           setCompareCourses(list);
         }}
         hasAiKey={activeAiConfigured}
+        hasJcourseKey={hasJcourseKey}
         onOpenSettings={() => {
           setDetailCourseId(null);
           setTab("settings");
