@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Frontend build
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local secrets & databases (never commit)
+*.sqlite
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+secrets.json
+worker/wrangler.jsonc

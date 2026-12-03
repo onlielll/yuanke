@@ -1,0 +1,997 @@
+import React from "react";
+import {
+  AlertTriangle,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  GitCompare,
+  MapPin,
+  Search,
+  Star,
+  Users,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import type {
+  CourseItem,
+  OfferedClassView,
+  ScheduleCourseEntry,
+  TimeSlot,
+  WatchlistSchedulePayload,
+} from "@/types/ipc";
+import { Badge, Button, Card } from "@/components/ui/primitives";
+import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
+
+const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const PERIOD_TIMES = [
+  "08:00",
+  "08:55",
+  "10:00",
+  "10:55",
+  "12:00",
+  "12:55",
+  "14:00",
+  "14:55",
+  "16:00",
+  "16:55",
+  "18:00",
+  "18:55",
+  "19:50",
+  "20:45",
+];
+const ROW_HEIGHT = 44;
+
+interface GridBlock {
+  key: string;
+  code: string;
+  courseName: string;
+  day: number;
+  startPeriod: number;
+  endPeriod: number;
+  weeksText: string;
+  location: string;
+  pickedTeacher: string | null;
+  teacherCount: number;
+  bestScore: number | null;
+  totalReviews: number;
+  isPicked: boolean;
+  hasConflict: boolean;
+  entry: ScheduleCourseEntry;
+}
+
+interface PositionedBlock extends GridBlock {
+  colIndex: number;
+  colCount: number;
+}
+
+/**
+ * Assign side-by-side columns to overlapping blocks on the same day
+ * (e.g. odd-week / even-week classes sharing the same period) so cards never overlap.
+ */
+function layoutDayBlocks(blocks: GridBlock[]): PositionedBlock[] {
+  if (blocks.length === 0) return [];
+  const sorted = [...blocks].sort((a, b) => {
+    if (a.startPeriod !== b.startPeriod) return a.startPeriod - b.startPeriod;
+    if (b.endPeriod !== a.endPeriod) return b.endPeriod - a.endPeriod;
+    return a.code.localeCompare(b.code);
+  });
+
+  // Group into connected overlap clusters
+  const result: PositionedBlock[] = [];
+  let cluster: GridBlock[] = [];
+  let clusterEnd = -1;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const colEnds: number[] = [];
+    const assigned: Array<{ block: GridBlock; colIndex: number }> = [];
+    for (const blk of cluster) {
+      let col = colEnds.findIndex((end) => end < blk.startPeriod);
+      if (col === -1) {
+        col = colEnds.length;
+        colEnds.push(blk.endPeriod);
+      } else {
+        colEnds[col] = blk.endPeriod;
+      }
+      assigned.push({ block: blk, colIndex: col });
+    }
+    const colCount = Math.max(1, colEnds.length);
+    for (const item of assigned) {
+      result.push({ ...item.block, colIndex: item.colIndex, colCount });
+    }
+    cluster = [];
+    clusterEnd = -1;
+  };
+
+  for (const blk of sorted) {
+    if (cluster.length === 0 || blk.startPeriod <= clusterEnd) {
+      cluster.push(blk);
+      clusterEnd = Math.max(clusterEnd, blk.endPeriod);
+    } else {
+      flushCluster();
+      cluster.push(blk);
+      clusterEnd = blk.endPeriod;
+    }
+  }
+  flushCluster();
+  return result;
+}
+
+function parityBadge(weeksText: string): string | null {
+  if (!weeksText) return null;
+  const hasOdd = weeksText.includes("单");
+  const hasEven = weeksText.includes("双");
+  if (hasOdd && !hasEven) return "单";
+  if (hasEven && !hasOdd) return "双";
+  return null;
+}
+
+function slotKey(s: TimeSlot): string {
+  return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
+}
+
+function matchesGroupName(jxbzc: string, groupName: string): boolean {
+  const target = groupName.trim();
+  if (!target || !jxbzc) return false;
+  return jxbzc
+    .split(/[;；]/)
+    .map((s) => s.trim())
+    .some((name) => name === target);
+}
+
+export function WeeklyTimetable({
+  schedule,
+  onPickClass,
+  onToggleStar,
+  onOpenCourse,
+  onOpenTeacher,
+  onBrowseSlot,
+  onCompareCourses,
+  onRemoveCode,
+}: {
+  schedule: WatchlistSchedulePayload;
+  onPickClass: (code: string, jxbId: string | null) => Promise<void>;
+  onToggleStar: (courseId: number) => Promise<void>;
+  onOpenCourse: (courseId: number) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onBrowseSlot?: (day: number, period: number) => void;
+  onCompareCourses: (courses: CourseItem[]) => void;
+  onRemoveCode: (code: string) => Promise<void>;
+}) {
+  const [activeCode, setActiveCode] = React.useState<string | null>(null);
+  const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
+
+  const activeEntry = React.useMemo(
+    () => schedule.entries.find((e) => e.code === activeCode) ?? null,
+    [schedule.entries, activeCode]
+  );
+
+  // Build grid blocks:
+  // 1. If a course has a picked teaching class -> place its exact slots on the grid.
+  // 2. If not picked yet, and all offered classes share a single fixed schedule pattern (typical required course!) -> place it on the grid as "待选老师".
+  // 3. Otherwise (flexible / multi-slot courses like 思政/通识/体育, or no catalog slots) -> show in the "自由时段 / 待选班次" shelf!
+  const { gridBlocks, flexibleEntries, visibleDays } = React.useMemo(() => {
+    const blocks: GridBlock[] = [];
+    const flexible: ScheduleCourseEntry[] = [];
+
+    // Helper: merge multiple week-segments of the SAME course at the SAME day+period into 1 card
+    const pushMergedBlocks = (
+      base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "location">,
+      slots: TimeSlot[],
+      fallbackLocation: string,
+      keyPrefix: string
+    ) => {
+      const merged = new Map<
+        string,
+        { day: number; startPeriod: number; endPeriod: number; weeks: string[]; location: string }
+      >();
+      for (const s of slots) {
+        const k = `${s.day}-${s.startPeriod}-${s.endPeriod}`;
+        const cur = merged.get(k);
+        if (cur) {
+          if (s.weeksText && !cur.weeks.includes(s.weeksText)) cur.weeks.push(s.weeksText);
+          if (!cur.location && s.location) cur.location = s.location;
+        } else {
+          merged.set(k, {
+            day: s.day,
+            startPeriod: s.startPeriod,
+            endPeriod: s.endPeriod,
+            weeks: s.weeksText ? [s.weeksText] : [],
+            location: s.location || fallbackLocation,
+          });
+        }
+      }
+      for (const [k, m] of merged.entries()) {
+        blocks.push({
+          ...base,
+          key: `${keyPrefix}-${k}`,
+          day: m.day,
+          startPeriod: m.startPeriod,
+          endPeriod: m.endPeriod,
+          weeksText: m.weeks.join(", "),
+          location: m.location,
+        });
+      }
+    };
+
+    for (const entry of schedule.entries) {
+      const picked = entry.offeredClasses.find((c) => c.picked);
+      if (picked && picked.lesson.timeSlots.length > 0) {
+        pushMergedBlocks(
+          {
+            code: entry.code,
+            courseName: entry.courseName || entry.code,
+            pickedTeacher: picked.lesson.mainTeacher || picked.lesson.teachers,
+            teacherCount: entry.offeredClasses.length,
+            bestScore: picked.matchedCourse?.rating.score ?? entry.bestOfferedScore,
+            totalReviews: picked.matchedCourse?.rating.count ?? entry.totalReviews,
+            isPicked: true,
+            hasConflict: picked.conflictsWith.length > 0,
+            entry,
+          },
+          picked.lesson.timeSlots,
+          picked.lesson.location,
+          `${entry.code}-${picked.lesson.jxbId}`
+        );
+        continue;
+      }
+
+      // Check if classes (preferring this major's recommended group when bound) share a single fixed schedule pattern
+      const classesWithSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
+      const groupClasses = schedule.groupName
+        ? classesWithSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, schedule.groupName))
+        : [];
+      const candidateClasses = groupClasses.length > 0 ? groupClasses : classesWithSlots;
+      if (candidateClasses.length > 0) {
+        const patterns = new Set(
+          candidateClasses.map((c) =>
+            c.lesson.timeSlots
+              .map(slotKey)
+              .sort()
+              .join("|")
+          )
+        );
+        if (patterns.size === 1) {
+          const rep = candidateClasses[0];
+          const singleTeacher =
+            candidateClasses.length === 1
+              ? rep.lesson.mainTeacher || rep.lesson.teachers || null
+              : null;
+          pushMergedBlocks(
+            {
+              code: entry.code,
+              courseName: entry.courseName || entry.code,
+              pickedTeacher: singleTeacher ? `${singleTeacher}（推荐）` : null,
+              teacherCount: candidateClasses.length,
+              bestScore: entry.bestOfferedScore,
+              totalReviews: entry.totalReviews,
+              isPicked: false,
+              hasConflict: false,
+              entry,
+            },
+            rep.lesson.timeSlots,
+            singleTeacher ? rep.lesson.location : "",
+            `${entry.code}-fixed`
+          );
+          continue;
+        }
+      }
+
+      flexible.push(entry);
+    }
+
+    const maxDay = blocks.reduce((m, b) => Math.max(m, b.day), 5);
+    return {
+      gridBlocks: blocks,
+      flexibleEntries: flexible,
+      visibleDays: Math.min(7, Math.max(5, maxDay)),
+    };
+  }, [schedule.entries, schedule.groupName]);
+
+  const handlePick = async (code: string, jxbId: string | null) => {
+    setBusyJxb(jxbId ?? "__clear__");
+    try {
+      await onPickClass(code, jxbId);
+    } finally {
+      setBusyJxb(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Flexible / Multi-slot courses shelf */}
+      {flexibleEntries.length > 0 && (
+        <Card className="p-3.5">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="h-3.5 w-3.5 text-accent" />
+              <span className="text-xs font-semibold text-foreground">
+                多时段可选 / 自由排课（{flexibleEntries.length} 门）
+              </span>
+              <span className="text-[11.5px] text-muted">
+                点击课程查看本学期可选时段与老师，选定后自动排入下方课表
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {flexibleEntries.map((entry) => {
+              const selected = activeCode === entry.code;
+              return (
+                <button
+                  key={entry.code}
+                  type="button"
+                  onClick={() => setActiveCode(selected ? null : entry.code)}
+                  className={cn(
+                    "group inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-all cursor-pointer",
+                    selected
+                      ? "border-accent bg-accent-soft text-accent shadow-xs"
+                      : "border-border bg-surface-subtle/50 text-foreground hover:border-accent/40 hover:bg-surface-subtle"
+                  )}
+                >
+                  <span className="font-mono text-[11px] font-semibold text-accent">
+                    {entry.code}
+                  </span>
+                  <span className="max-w-[160px] truncate font-medium">
+                    {entry.courseName || entry.code}
+                  </span>
+                  {entry.offeredClasses.length > 0 && (
+                    <span className="text-[11px] text-muted">
+                      {entry.offeredClasses.length} 班
+                    </span>
+                  )}
+                  {entry.bestOfferedScore !== null && entry.totalReviews > 0 && (
+                    <RatingBadge
+                      score={entry.bestOfferedScore}
+                      count={entry.totalReviews}
+                      size="sm"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {/* Main Split: Weekly Grid + Inspector */}
+      <div
+        className={cn(
+          "grid gap-4 items-start",
+          activeEntry ? "grid-cols-1 xl:grid-cols-[1fr_340px]" : "grid-cols-1"
+        )}
+      >
+        {/* Weekly Grid */}
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Calendar className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="font-semibold text-foreground whitespace-nowrap">
+                {schedule.termId ? `${schedule.termId.replace("_", " 第")}学期周课表` : "周课表"}
+              </span>
+              {schedule.groupName && <Badge tone="accent">{schedule.groupName}</Badge>}
+              {schedule.termUpdatedAt && (
+                <span className="text-[11.5px] text-muted whitespace-nowrap">
+                  目录更新于 {schedule.termUpdatedAt.slice(0, 10)}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-muted whitespace-nowrap">
+              {onBrowseSlot && (
+                <span className="hidden lg:inline text-muted/85">点空白格按时段找课</span>
+              )}
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-accent/85" />
+                已选定老师
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-accent/60 bg-accent-soft" />
+                待选老师
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <div style={{ minWidth: `${Math.max(720, visibleDays * 130)}px` }}>
+              {/* Day headers */}
+              <div
+                className="grid border-b border-border bg-surface-subtle/50 text-xs font-semibold text-secondary"
+                style={{ gridTemplateColumns: `54px repeat(${visibleDays}, minmax(0, 1fr))` }}
+              >
+                <div className="px-2 py-2 text-center text-[11px] text-muted">节次</div>
+                {DAYS.slice(0, visibleDays).map((d) => (
+                  <div key={d} className="border-l border-border px-2 py-2 text-center">
+                    {d}
+                  </div>
+                ))}
+              </div>
+
+              {/* Grid Body */}
+              <div
+                className="relative grid"
+                style={{
+                  gridTemplateColumns: `54px repeat(${visibleDays}, minmax(0, 1fr))`,
+                  height: `${PERIOD_TIMES.length * ROW_HEIGHT}px`,
+                }}
+              >
+                {/* Time axis column */}
+                <div className="flex flex-col">
+                  {PERIOD_TIMES.map((time, idx) => (
+                    <div
+                      key={idx}
+                      style={{ height: `${ROW_HEIGHT}px` }}
+                      className="flex flex-col items-center justify-center border-b border-border/60 text-[10.5px] leading-tight text-muted"
+                    >
+                      <span className="font-mono font-semibold text-secondary">{idx + 1}</span>
+                      <span className="opacity-75">{time}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Day columns */}
+                {Array.from({ length: visibleDays }, (_, dayIdx) => {
+                  const dayNum = dayIdx + 1;
+                  const dayBlocks = layoutDayBlocks(gridBlocks.filter((b) => b.day === dayNum));
+                  return (
+                    <div key={dayNum} className="relative border-l border-border">
+                      {/* Background period cells (clickable to search courses in this slot) */}
+                      {PERIOD_TIMES.map((_, pIdx) => (
+                        <button
+                          key={pIdx}
+                          type="button"
+                          onClick={() => onBrowseSlot?.(dayNum, pIdx + 1)}
+                          title={onBrowseSlot ? `查找${DAYS[dayIdx]}第 ${pIdx + 1} 节附近课程` : undefined}
+                          style={{ height: `${ROW_HEIGHT}px` }}
+                          className={cn(
+                            "block w-full border-b border-border/50 text-left transition-colors",
+                            onBrowseSlot && "hover:bg-accent-soft/35 cursor-pointer",
+                            (pIdx === 3 || pIdx === 7 || pIdx === 9) && "border-b-border"
+                          )}
+                        />
+                      ))}
+
+                      {/* Course blocks (side-by-side columns when overlapping) */}
+                      {dayBlocks.map((block) => {
+                        const maxP = PERIOD_TIMES.length;
+                        const start = Math.max(1, Math.min(maxP, block.startPeriod));
+                        const end = Math.max(start, Math.min(maxP, block.endPeriod));
+                        const top = (start - 1) * ROW_HEIGHT + 2;
+                        const height = (end - start + 1) * ROW_HEIGHT - 4;
+                        const isSelected = activeCode === block.code;
+                        const widthPct = 100 / block.colCount;
+                        const leftPct = block.colIndex * widthPct;
+                        const parity = parityBadge(block.weeksText);
+
+                        return (
+                          <div
+                            key={block.key}
+                            role="button"
+                            tabIndex={0}
+                            title={`${block.courseName} · ${block.pickedTeacher || `${block.teacherCount}位老师可选`}${block.weeksText ? ` · ${block.weeksText}` : ""}${block.location ? ` · ${block.location}` : ""}`}
+                            onClick={() => setActiveCode(block.code)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") setActiveCode(block.code);
+                            }}
+                            style={{
+                              top: `${top}px`,
+                              height: `${height}px`,
+                              left: `calc(${leftPct}% + 2px)`,
+                              width: `calc(${widthPct}% - 4px)`,
+                            }}
+                            className={cn(
+                              "group absolute overflow-hidden rounded-lg p-1.5 text-left transition-all cursor-pointer flex flex-col justify-between",
+                              block.hasConflict
+                                ? "border border-bad bg-bad-soft text-bad"
+                                : block.isPicked
+                                  ? "border border-accent/30 bg-accent text-white shadow-xs hover:brightness-105"
+                                  : "border border-dashed border-accent/45 bg-surface text-foreground hover:border-accent hover:bg-accent-soft/90",
+                              isSelected && "z-10 ring-2 ring-foreground/40 ring-offset-1 ring-offset-surface"
+                            )}
+                          >
+                            <button
+                              type="button"
+                              title="移出当前课表"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (activeCode === block.code) setActiveCode(null);
+                                onRemoveCode(block.code);
+                              }}
+                              className={cn(
+                                "hidden group-hover:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
+                                block.isPicked && !block.hasConflict
+                                  ? "bg-black/20 text-white hover:bg-black/35"
+                                  : "bg-surface/90 text-muted hover:text-bad"
+                              )}
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                            <div className="min-w-0 pr-2">
+                              <div className="flex items-start gap-1 min-w-0">
+                                {parity && (
+                                  <span
+                                    className={cn(
+                                      "mt-0.5 shrink-0 rounded px-1 text-[9.5px] font-semibold leading-tight",
+                                      block.isPicked && !block.hasConflict
+                                        ? "bg-white/25 text-white"
+                                        : "bg-accent-soft text-accent"
+                                    )}
+                                  >
+                                    {parity}
+                                  </span>
+                                )}
+                                <span className="line-clamp-2 break-words text-[11px] font-semibold leading-tight">
+                                  {block.courseName}
+                                </span>
+                              </div>
+                              <div
+                                className={cn(
+                                  "truncate text-[10.5px] leading-tight mt-0.5",
+                                  block.isPicked && !block.hasConflict
+                                    ? "text-white/85"
+                                    : "text-secondary"
+                                )}
+                              >
+                                {block.isPicked
+                                  ? block.pickedTeacher
+                                  : block.pickedTeacher || `${block.teacherCount} 位老师可选`}
+                              </div>
+                            </div>
+
+                            {height >= 64 && (
+                              <div className="flex items-center justify-between gap-1 text-[10px]">
+                                <span
+                                  className={cn(
+                                    "truncate font-mono",
+                                    block.isPicked && !block.hasConflict
+                                      ? "text-white/75"
+                                      : "text-muted"
+                                  )}
+                                >
+                                  {block.location || block.code}
+                                </span>
+                                {block.bestScore !== null && block.totalReviews > 0 && (
+                                  <span
+                                    className={cn(
+                                      "shrink-0 rounded px-1 py-0.2 font-mono font-semibold",
+                                      block.isPicked && !block.hasConflict
+                                        ? "bg-white/20 text-white"
+                                        : "bg-surface/90 text-foreground"
+                                    )}
+                                  >
+                                    {block.bestScore.toFixed(1)}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </Card>
+
+        {/* Right-Side Teacher Inspector for Selected Course */}
+        {activeEntry && (
+          <CourseSlotInspector
+            entry={activeEntry}
+            groupName={schedule.groupName}
+            busyJxb={busyJxb}
+            onClose={() => setActiveCode(null)}
+            onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
+            onToggleStar={onToggleStar}
+            onOpenCourse={onOpenCourse}
+            onOpenTeacher={onOpenTeacher}
+            onBrowseSlot={onBrowseSlot}
+            onCompareCourses={onCompareCourses}
+            onRemoveCode={async () => {
+              const code = activeEntry.code;
+              setActiveCode(null);
+              await onRemoveCode(code);
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CourseSlotInspector({
+  entry,
+  groupName,
+  busyJxb,
+  onClose,
+  onPick,
+  onToggleStar,
+  onOpenCourse,
+  onOpenTeacher,
+  onBrowseSlot,
+  onCompareCourses,
+  onRemoveCode,
+}: {
+  entry: ScheduleCourseEntry;
+  groupName: string;
+  busyJxb: string | null;
+  onClose: () => void;
+  onPick: (jxbId: string | null) => void;
+  onToggleStar: (courseId: number) => Promise<void>;
+  onOpenCourse: (courseId: number) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+  onBrowseSlot?: (day: number, period: number) => void;
+  onCompareCourses: (courses: CourseItem[]) => void;
+  onRemoveCode: () => Promise<void>;
+}) {
+  const [onlyNonConflicting, setOnlyNonConflicting] = React.useState(false);
+  const [showOtherGroups, setShowOtherGroups] = React.useState(false);
+
+  React.useEffect(() => {
+    setShowOtherGroups(false);
+  }, [entry.code]);
+
+  const { majorOffered, otherOffered, hasGroupSplit } = React.useMemo(() => {
+    const filtered = [...entry.offeredClasses].filter(
+      (c) => !onlyNonConflicting || c.conflictsWith.length === 0 || c.picked
+    );
+    const sortFn = (a: OfferedClassView, b: OfferedClassView) => {
+      if (a.picked !== b.picked) return a.picked ? -1 : 1;
+      const aConf = a.conflictsWith.length > 0 ? 1 : 0;
+      const bConf = b.conflictsWith.length > 0 ? 1 : 0;
+      if (aConf !== bConf) return aConf - bConf;
+      const sa = a.matchedCourse?.rating.score ?? -1;
+      const sb = b.matchedCourse?.rating.score ?? -1;
+      if (sb !== sa) return sb - sa;
+      return (b.matchedCourse?.rating.count ?? 0) - (a.matchedCourse?.rating.count ?? 0);
+    };
+
+    if (!groupName) {
+      return {
+        majorOffered: filtered.sort(sortFn),
+        otherOffered: [] as OfferedClassView[],
+        hasGroupSplit: false,
+      };
+    }
+
+    const major: OfferedClassView[] = [];
+    const other: OfferedClassView[] = [];
+    for (const oc of filtered) {
+      if (oc.picked || matchesGroupName(oc.lesson.jxbzc, groupName)) {
+        major.push(oc);
+      } else {
+        other.push(oc);
+      }
+    }
+    if (major.length === 0) {
+      return {
+        majorOffered: filtered.sort(sortFn),
+        otherOffered: [] as OfferedClassView[],
+        hasGroupSplit: false,
+      };
+    }
+    return {
+      majorOffered: major.sort(sortFn),
+      otherOffered: other.sort(sortFn),
+      hasGroupSplit: other.length > 0,
+    };
+  }, [entry.offeredClasses, groupName, onlyNonConflicting]);
+
+  const firstSlot = React.useMemo(() => {
+    const picked = entry.offeredClasses.find((c) => c.picked && c.lesson.timeSlots.length > 0);
+    if (picked) return picked.lesson.timeSlots[0];
+    const first = majorOffered.find((c) => c.lesson.timeSlots.length > 0);
+    return first?.lesson.timeSlots[0] ?? null;
+  }, [entry.offeredClasses, majorOffered]);
+
+  const comparableCourses = React.useMemo(() => {
+    const map = new Map<number, CourseItem>();
+    for (const oc of entry.offeredClasses) {
+      if (oc.matchedCourse) map.set(oc.matchedCourse.id, oc.matchedCourse);
+    }
+    if (map.size === 0) {
+      for (const c of entry.allCachedCourses) map.set(c.id, c);
+    }
+    return Array.from(map.values()).slice(0, 8);
+  }, [entry]);
+
+  const communityCategories = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const c of entry.allCachedCourses) {
+      for (const cat of c.categories ?? []) {
+        if (cat.trim()) set.add(cat.trim());
+      }
+    }
+    return Array.from(set);
+  }, [entry.allCachedCourses]);
+
+  return (
+    <Card className="flex max-h-[650px] flex-col overflow-hidden">
+      <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone="accent" className="font-mono">
+              {entry.code}
+            </Badge>
+            {entry.credit > 0 && <Badge tone="neutral">{entry.credit} 学分</Badge>}
+            {entry.courseNature && <Badge tone="neutral">{entry.courseNature}</Badge>}
+            {communityCategories.map((cat) => (
+              <Badge key={cat} tone="warn">
+                {cat}
+              </Badge>
+            ))}
+          </div>
+          <h3 className="mt-1.5 text-sm font-semibold text-foreground leading-snug">
+            {entry.courseName || entry.code}
+          </h3>
+          {entry.department && <p className="text-[11.5px] text-muted">{entry.department}</p>}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg p-1 text-muted hover:bg-surface-subtle hover:text-foreground cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Inspector actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/35 px-4 py-2 text-xs">
+        <label className="flex items-center gap-1.5 text-secondary cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={onlyNonConflicting}
+            onChange={(e) => setOnlyNonConflicting(e.target.checked)}
+            className="accent-accent"
+          />
+          隐藏冲突时段
+        </label>
+        <div className="flex items-center gap-1.5">
+          {onBrowseSlot && firstSlot && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onBrowseSlot(firstSlot.day, firstSlot.startPeriod)}
+              title="按此时段筛选全校可选课程"
+            >
+              <Search className="h-3.5 w-3.5" />
+              此时段课程
+            </Button>
+          )}
+          {comparableCourses.length >= 2 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onCompareCourses(comparableCourses)}
+            >
+              <GitCompare className="h-3.5 w-3.5 text-accent" />
+              对比老师
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" className="text-muted hover:text-bad" onClick={onRemoveCode}>
+            移出课表
+          </Button>
+        </div>
+      </div>
+
+      {/* Offered teachers list */}
+      <div className="flex-1 overflow-y-auto">
+        {majorOffered.length === 0 && otherOffered.length === 0 ? (
+          <div className="p-6 text-center text-xs text-muted">
+            {entry.offeredClasses.length === 0
+              ? "当前学期开课目录中未找到该课号的教学班，可切换到「课程列表」查看历史授课老师。"
+              : "所有可选时段均与已选定课程冲突，取消勾选「隐藏冲突时段」可查看全部。"}
+          </div>
+        ) : (
+          <>
+            {hasGroupSplit && (
+              <div className="bg-accent-soft/35 px-4 py-1.5 text-[11px] font-semibold text-accent border-b border-border/60">
+                本专业推荐班次（{majorOffered.length}）
+              </div>
+            )}
+            <div className="divide-y divide-border/70">
+              {majorOffered.map((oc) => (
+                <OfferedClassCard
+                  key={oc.lesson.jxbId}
+                  oc={oc}
+                  courseSynced={entry.allCachedCourses.length > 0}
+                  isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
+                  busy={busyJxb !== null}
+                  onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
+                  onToggleStar={onToggleStar}
+                  onOpenCourse={onOpenCourse}
+                  onOpenTeacher={onOpenTeacher}
+                />
+              ))}
+            </div>
+
+            {hasGroupSplit && otherOffered.length > 0 && (
+              <div className="border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setShowOtherGroups((v) => !v)}
+                  className="flex w-full items-center justify-between bg-surface-subtle/50 px-4 py-2.5 text-xs font-medium text-secondary hover:bg-surface-subtle hover:text-foreground cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {showOtherGroups ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    其他学院 / 全校班次（{otherOffered.length} 个）
+                  </span>
+                  <span className="text-[11px] text-muted">
+                    {showOtherGroups ? "收起" : "展开查看"}
+                  </span>
+                </button>
+                {showOtherGroups && (
+                  <div className="divide-y divide-border/70 border-t border-border/60">
+                    {otherOffered.map((oc) => (
+                      <OfferedClassCard
+                        key={oc.lesson.jxbId}
+                        oc={oc}
+                        courseSynced={entry.allCachedCourses.length > 0}
+                        isMajorGroup={false}
+                        busy={busyJxb !== null}
+                        onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
+                        onToggleStar={onToggleStar}
+                        onOpenCourse={onOpenCourse}
+                        onOpenTeacher={onOpenTeacher}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function OfferedClassCard({
+  oc,
+  courseSynced,
+  isMajorGroup,
+  busy,
+  onPick,
+  onToggleStar,
+  onOpenCourse,
+  onOpenTeacher,
+}: {
+  oc: OfferedClassView;
+  courseSynced: boolean;
+  isMajorGroup: boolean;
+  busy: boolean;
+  onPick: () => void;
+  onToggleStar: (courseId: number) => Promise<void>;
+  onOpenCourse: (courseId: number) => void;
+  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+}) {
+  const course = oc.matchedCourse;
+  const hasConflict = oc.conflictsWith.length > 0;
+  const teacherDisplay = oc.lesson.mainTeacher || oc.lesson.teachers || "待定教师";
+
+  return (
+    <div
+      className={cn(
+        "p-3.5 transition-colors",
+        oc.picked && "bg-accent-soft/45"
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenTeacher && teacherDisplay !== "待定教师" ? (
+              <button
+                type="button"
+                onClick={() => onOpenTeacher(teacherDisplay, course?.mainTeacher?.id ?? null)}
+                title="点击查看该老师全部历史课程评分"
+                className="text-[13.5px] font-semibold text-foreground hover:text-accent hover:underline cursor-pointer text-left"
+              >
+                {teacherDisplay}
+              </button>
+            ) : (
+              <span className="text-[13.5px] font-semibold text-foreground">
+                {teacherDisplay}
+              </span>
+            )}
+            {isMajorGroup && <Badge tone="accent">本专业</Badge>}
+            {course?.mainTeacher?.title && (
+              <span className="text-[11px] text-muted">{course.mainTeacher.title}</span>
+            )}
+            {course && (
+              <button
+                type="button"
+                onClick={() => onToggleStar(course.id)}
+                className="rounded p-0.5 text-muted hover:text-warn cursor-pointer"
+                title={course.starred ? "取消星标" : "标记为意向老师"}
+              >
+                <Star
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    course.starred && "fill-warn text-warn"
+                  )}
+                />
+              </button>
+            )}
+          </div>
+          {oc.lesson.teachers && oc.lesson.teachers !== oc.lesson.mainTeacher && (
+            <div className="text-[11px] text-muted truncate">合上：{oc.lesson.teachers}</div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {course ? (
+            <RatingBadge score={course.rating.score} count={course.rating.count} size="sm" />
+          ) : (
+            <Badge tone="neutral">{courseSynced ? "暂无此课评分" : "未同步评分"}</Badge>
+          )}
+        </div>
+      </div>
+
+      {/* Schedule & classroom details */}
+      <div className="mt-2 space-y-1 text-[11.5px] text-secondary">
+        {oc.lesson.scheduleText && (
+          <div className="flex items-start gap-1.5">
+            <Clock className="mt-0.5 h-3 w-3 shrink-0 text-muted" />
+            <span className="leading-snug">{oc.lesson.scheduleText}</span>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+          {(oc.lesson.location || oc.lesson.campus) && (
+            <span className="inline-flex items-center gap-1">
+              <MapPin className="h-3 w-3" />
+              {oc.lesson.campus ? `${oc.lesson.campus} · ` : ""}
+              {oc.lesson.location || "待定"}
+            </span>
+          )}
+          {oc.lesson.capacity > 0 && (
+            <span className="inline-flex items-center gap-1 font-mono">
+              <Users className="h-3 w-3" />
+              {oc.lesson.enrolledCount}/{oc.lesson.capacity}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Rating bar if matched */}
+      {course && course.rating.count > 0 && (
+        <div className="mt-2 flex items-center gap-2 text-[11px] text-muted">
+          <MiniDistributionBar rating={course.rating} />
+          <span className="font-mono">
+            均分 {course.rating.avg.toFixed(2)} · {course.rating.count} 评
+          </span>
+        </div>
+      )}
+
+      {/* Conflict warning */}
+      {hasConflict && (
+        <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-bad-soft px-2.5 py-1.5 text-[11px] text-bad">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>与已选课程冲突：{oc.conflictsWith.join("、")}</span>
+        </div>
+      )}
+
+      {/* Action buttons */}
+      <div className="mt-2.5 flex items-center justify-between gap-2">
+        <Button
+          variant={oc.picked ? "primary" : "outline"}
+          size="sm"
+          disabled={busy}
+          onClick={onPick}
+        >
+          {oc.picked && <Check className="h-3 w-3" />}
+          {oc.picked ? "已选定上表" : "选定此班"}
+        </Button>
+        {course && (
+          <Button variant="ghost" size="sm" onClick={() => onOpenCourse(course.id)}>
+            评价与 AI 总结 →
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}

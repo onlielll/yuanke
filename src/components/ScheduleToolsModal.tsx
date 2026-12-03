@@ -1,0 +1,1047 @@
+import React from "react";
+import {
+  CalendarCheck,
+  Check,
+  Copy,
+  Filter,
+  HeartHandshake,
+  Loader2,
+  MapPin,
+  Plus,
+  Sparkles,
+  Wand2,
+} from "lucide-react";
+import { api, copyTextSafe, isTauriRuntime } from "@/lib/tauri";
+import { cn, extractErrorMessage } from "@/lib/utils";
+import type {
+  CatalogLesson,
+  CourseItem,
+  WatchlistSchedulePayload,
+} from "@/types/ipc";
+import {
+  type AutoSchedulePreferences,
+  type BuddySchedulePayload,
+  collectOccupiedSlots,
+  computeSharedFreeWindows,
+  decodeBuddySchedule,
+  encodeBuddySchedule,
+  generateAutoSchedules,
+  type GeneratedSchedulePlan,
+  isPeCourse,
+  lessonConflictsWithSlots,
+} from "@/lib/scheduleEngine";
+import { Badge, Button, Card, Input, Modal, SegmentedControl, Select } from "@/components/ui/primitives";
+import { RatingBadge } from "@/components/RatingBadge";
+
+export type ScheduleToolTab = "smart_pick" | "auto_plan" | "buddy";
+
+const OFFICIAL_COMMUNITY_CATEGORIES = new Set([
+  "人文学科",
+  "社会科学",
+  "自然科学",
+  "工程科学与技术",
+  "艺术修养（2022）",
+  "中华优秀传统文化（2022）",
+]);
+
+const GENED_FILTERS = [
+  { value: "", label: "全部类别" },
+  { value: "__PE__", label: "体育课" },
+  { value: "人文学科", label: "人文学科" },
+  { value: "社会科学", label: "社会科学" },
+  { value: "自然科学", label: "自然科学" },
+  { value: "工程科学与技术", label: "工程科学与技术" },
+  { value: "艺术修养（2022）", label: "艺术修养（2022）" },
+  { value: "中华优秀传统文化（2022）", label: "中华优秀传统文化" },
+  { value: "通识核心课程", label: "全部通识核心" },
+  { value: "公共选修课", label: "公共选修课" },
+  { value: "新生研讨课", label: "新生研讨课" },
+];
+
+function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): boolean {
+  const code = lesson.code.toUpperCase();
+  const hay = `${lesson.courseNature} ${lesson.department} ${lesson.note} ${lesson.name}`;
+  if (moduleKey === "人文学科" || moduleKey === "艺术修养（2022）" || moduleKey === "中华优秀传统文化（2022）") {
+    return (
+      /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA)/.test(code) ||
+      /(人文|艺术|历史|哲学|文学|音乐|媒体|设计|影视|外语|语言|文化|审美)/.test(hay)
+    );
+  }
+  if (moduleKey === "社会科学") {
+    return (
+      /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
+      /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)
+    );
+  }
+  if (moduleKey === "自然科学") {
+    return (
+      /^(MATH|PHYS|CHEM|BIO|LIFE|ASTR|GEO|OCEA|STAT)/.test(code) ||
+      /(自然|物理|化学|生物|生命|天文|数学|海洋|地球|药学|医学|农生)/.test(hay)
+    );
+  }
+  if (moduleKey === "工程科学与技术") {
+    return (
+      /^(CS|EE|ME|AE|CE|SE|MSE|AI|IS|ENGR)/.test(code) ||
+      /(工程|信息|计算机|电子|机械|材料|航空|船舶|能源|环境|人工智能)/.test(hay)
+    );
+  }
+  return hay.includes(moduleKey);
+}
+
+const DAY_FILTERS = [
+  { value: "0", label: "全部星期" },
+  { value: "1", label: "周一" },
+  { value: "2", label: "周二" },
+  { value: "3", label: "周三" },
+  { value: "4", label: "周四" },
+  { value: "5", label: "周五" },
+  { value: "6", label: "周六" },
+  { value: "7", label: "周日" },
+];
+
+const PERIOD_BANDS = [
+  { value: "", label: "全部时段", start: 1, end: 14 },
+  { value: "early", label: "早 1-2 节", start: 1, end: 2 },
+  { value: "morning", label: "上午 3-5 节", start: 3, end: 5 },
+  { value: "afternoon", label: "下午 6-10 节", start: 6, end: 10 },
+  { value: "evening", label: "晚间 11-14 节", start: 11, end: 14 },
+];
+
+function periodToBand(period: number): string {
+  if (period <= 2) return "early";
+  if (period <= 5) return "morning";
+  if (period <= 10) return "afternoon";
+  return "evening";
+}
+
+const CAMPUS_FILTERS = [
+  { value: "", label: "全部校区" },
+  { value: "闵行", label: "闵行校区" },
+  { value: "徐汇", label: "徐汇校区" },
+];
+
+const DAYS = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+export function ScheduleToolsModal({
+  open,
+  initialTab = "smart_pick",
+  initialCategory = "通识核心课程",
+  initialSlotFilter = null,
+  initialBuddyToken = "",
+  onClose,
+  watchlistId,
+  watchlistName,
+  schedule,
+  onApplied,
+  onOpenTeacher,
+}: {
+  open: boolean;
+  initialTab?: ScheduleToolTab;
+  initialCategory?: string;
+  initialSlotFilter?: { day: number; period: number } | null;
+  initialBuddyToken?: string;
+  onClose: () => void;
+  watchlistId: string | null;
+  watchlistName: string;
+  schedule: WatchlistSchedulePayload | undefined;
+  onApplied: () => Promise<void>;
+  onOpenTeacher?: (name: string, teacherId?: number | null) => void;
+}) {
+  const [tab, setTab] = React.useState<ScheduleToolTab>(initialTab);
+  const [termId, setTermId] = React.useState<string>("");
+  const [loadedTermId, setLoadedTermId] = React.useState<string>("");
+  const [allLessons, setAllLessons] = React.useState<CatalogLesson[]>([]);
+  const [catalogLoading, setCatalogLoading] = React.useState(false);
+  const catalogReqSeqRef = React.useRef(0);
+  const [error, setError] = React.useState<string | null>(null);
+  const [addedCodes, setAddedCodes] = React.useState<Set<string>>(new Set());
+
+  // Tab 1: Smart Pick filters
+  const [genedCategory, setGenedCategory] = React.useState(initialCategory);
+  const [campus, setCampus] = React.useState("闵行");
+  const [dayFilter, setDayFilter] = React.useState<string>("0");
+  const [periodBand, setPeriodBand] = React.useState<string>("");
+  const [keyword, setKeyword] = React.useState("");
+  const [avoidEarly8Pick, setAvoidEarly8Pick] = React.useState(false);
+  const [onlyNonConflict, setOnlyNonConflict] = React.useState(true);
+  const [categoryLoading, setCategoryLoading] = React.useState(false);
+  const [categoryFallbackNote, setCategoryFallbackNote] = React.useState<string | null>(null);
+  const [categoryCourses, setCategoryCourses] = React.useState<CourseItem[] | null>(null);
+  const categoryCacheRef = React.useRef<Map<string, CourseItem[]>>(new Map());
+
+  // Tab 2: Auto Plan
+  const [selectedCodes, setSelectedCodes] = React.useState<Set<string>>(new Set());
+  const [prefs, setPrefs] = React.useState<AutoSchedulePreferences>({
+    avoidEarly8: true,
+    preferFreeHalfDay: true,
+    preferHighScore: true,
+    avoidLongStreak: true,
+  });
+  const [plans, setPlans] = React.useState<GeneratedSchedulePlan[] | null>(null);
+  const [applyingPlanId, setApplyingPlanId] = React.useState<string | null>(null);
+
+  // Tab 3: Buddy Schedule
+  const [myNickname, setMyNickname] = React.useState("我");
+  const [copiedCode, setCopiedCode] = React.useState(false);
+  const [copiedLink, setCopiedLink] = React.useState(false);
+  const [buddyInput, setBuddyInput] = React.useState(initialBuddyToken);
+  const [buddyData, setBuddyData] = React.useState<BuddySchedulePayload | null>(null);
+  const [buddyFilterCat, setBuddyFilterCat] = React.useState("通识核心课程");
+
+  React.useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setError(null);
+      setGenedCategory(initialCategory);
+      if (initialSlotFilter) {
+        setDayFilter(String(initialSlotFilter.day));
+        setPeriodBand(periodToBand(initialSlotFilter.period));
+        setKeyword("");
+      } else {
+        setDayFilter("0");
+        setPeriodBand("");
+      }
+      if (initialBuddyToken) {
+        setBuddyInput(initialBuddyToken);
+        const decoded = decodeBuddySchedule(initialBuddyToken);
+        if (decoded) setBuddyData(decoded);
+      }
+    }
+  }, [open, initialTab, initialCategory, initialSlotFilter, initialBuddyToken]);
+
+  React.useEffect(() => {
+    if (!open || !schedule) return;
+    const initial = new Set(
+      schedule.entries.filter((e) => e.offeredClasses.length > 0).map((e) => e.code)
+    );
+    setSelectedCodes(initial);
+    setPlans(null);
+  }, [open, schedule?.watchlistId, schedule?.entries.length]);
+
+  // Load ALL semester lessons for Tab 1 & Tab 3 (paginated until total, race-safe across term switches)
+  React.useEffect(() => {
+    if (!open) return;
+    if (tab !== "smart_pick" && tab !== "buddy") return;
+    const expectedTerm = schedule?.termId || termId;
+    if (expectedTerm && loadedTermId === expectedTerm && allLessons.length > 0) return;
+
+    const seq = ++catalogReqSeqRef.current;
+    setCatalogLoading(true);
+    setError(null);
+    (async () => {
+      try {
+        let target = schedule?.termId || termId;
+        if (!target) {
+          const sems = await api.listCatalogSemesters(false);
+          if (sems.length > 0) target = sems[0].termId;
+        }
+        if (!target || catalogReqSeqRef.current !== seq) return;
+        await api.syncCatalogSemester(target, false);
+        const collected: CatalogLesson[] = [];
+        let offset = 0;
+        const pageSize = 2000;
+        for (let guard = 0; guard < 20; guard++) {
+          if (catalogReqSeqRef.current !== seq) return;
+          const res = await api.queryCatalogLessons({
+            termId: target,
+            limit: pageSize,
+            offset,
+          });
+          collected.push(...res.items);
+          offset += res.items.length;
+          if (res.items.length === 0 || collected.length >= res.total) break;
+        }
+        if (catalogReqSeqRef.current === seq) {
+          setTermId(target);
+          setLoadedTermId(target);
+          setAllLessons(collected);
+        }
+      } catch (e) {
+        if (catalogReqSeqRef.current === seq) setError(extractErrorMessage(e));
+      } finally {
+        if (catalogReqSeqRef.current === seq) setCatalogLoading(false);
+      }
+    })();
+  }, [open, tab, schedule?.termId, termId, loadedTermId, allLessons.length]);
+
+  const myOccupiedSlots = React.useMemo(
+    () => (schedule ? collectOccupiedSlots(schedule.entries, true) : []),
+    [schedule]
+  );
+
+  // Fetch official community category list when user picks a precise gen-ed module
+  React.useEffect(() => {
+    if (!open || tab !== "smart_pick") return;
+    if (!OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)) {
+      setCategoryCourses(null);
+      setCategoryFallbackNote(null);
+      setCategoryLoading(false);
+      return;
+    }
+    const cached = categoryCacheRef.current.get(genedCategory);
+    if (cached) {
+      setCategoryCourses(cached);
+      setCategoryFallbackNote(null);
+      return;
+    }
+
+    let cancelled = false;
+    setCategoryLoading(true);
+    setCategoryFallbackNote(null);
+    (async () => {
+      try {
+        const items: CourseItem[] = [];
+        let page = 1;
+        let total = Infinity;
+        for (let guard = 0; guard < 15; guard++) {
+          if (cancelled) return;
+          const res = await api.searchCourses({
+            query: "",
+            categories: [genedCategory],
+            orderBy: "rating_score",
+            page,
+            pageSize: 100,
+          });
+          items.push(...res.items);
+          total = res.total;
+          if (res.items.length === 0 || items.length >= total) break;
+          page += 1;
+        }
+        if (!cancelled) {
+          categoryCacheRef.current.set(genedCategory, items);
+          setCategoryCourses(items);
+        }
+      } catch {
+        if (!cancelled) {
+          setCategoryCourses(null);
+          setCategoryFallbackNote("未连接选课社区，当前按开课院系与课号近似筛选。");
+        }
+      } finally {
+        if (!cancelled) setCategoryLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, genedCategory]);
+
+  // Tab 1 filtered lessons (with official category intersection + live ratings)
+  const smartPickResults = React.useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    const existingCodes = new Set(schedule?.entries.map((e) => e.code) ?? []);
+    const targetDay = Number(dayFilter);
+    const band = PERIOD_BANDS.find((b) => b.value === periodBand) ?? PERIOD_BANDS[0];
+
+    const communityByCode = new Map<string, CourseItem[]>();
+    if (categoryCourses) {
+      for (const c of categoryCourses) {
+        const arr = communityByCode.get(c.code) ?? [];
+        arr.push(c);
+        communityByCode.set(c.code, arr);
+      }
+    }
+
+    const matched: Array<{
+      lesson: CatalogLesson;
+      exactBand: boolean;
+      matchedCourse: CourseItem | null;
+      score: number;
+      reviewCount: number;
+    }> = [];
+
+    for (const l of allLessons) {
+      if (genedCategory !== "__PE__" && existingCodes.has(l.code)) continue;
+      if (campus && !l.campus.includes(campus)) continue;
+
+      let matchedCourse: CourseItem | null = null;
+      if (genedCategory === "__PE__") {
+        if (!isPeCourse(l)) continue;
+      } else if (OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory) && categoryCourses) {
+        const candidates = communityByCode.get(l.code);
+        if (!candidates || candidates.length === 0) continue;
+        // Only attach teacher-specific rating when the teacher matches; never borrow another teacher's score
+        matchedCourse =
+          candidates.find(
+            (c) =>
+              c.mainTeacher?.name &&
+              (l.mainTeacher.includes(c.mainTeacher.name) ||
+                l.teachers.includes(c.mainTeacher.name))
+          ) ?? null;
+      } else if (genedCategory) {
+        if (!matchesGenedModule(l, genedCategory)) continue;
+      }
+
+      if (targetDay > 0) {
+        const daySlots = l.timeSlots.filter((s) => s.day === targetDay);
+        if (daySlots.length === 0) continue;
+        if (periodBand) {
+          const overlapsBand = daySlots.some(
+            (s) => s.endPeriod >= band.start && s.startPeriod <= band.end
+          );
+          if (!overlapsBand) continue;
+        }
+      } else if (periodBand) {
+        const overlapsBand = l.timeSlots.some(
+          (s) => s.endPeriod >= band.start && s.startPeriod <= band.end
+        );
+        if (!overlapsBand) continue;
+      }
+
+      if (avoidEarly8Pick && l.timeSlots.some((s) => s.startPeriod <= 2)) {
+        continue;
+      }
+      if (onlyNonConflict) {
+        const exemptPe = genedCategory !== "__PE__";
+        if (lessonConflictsWithSlots(l, myOccupiedSlots, exemptPe)) continue;
+      }
+      if (q) {
+        const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.scheduleText} ${l.note}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+
+      const exactBand =
+        !periodBand ||
+        l.timeSlots.some(
+          (s) =>
+            (targetDay === 0 || s.day === targetDay) &&
+            s.startPeriod >= band.start &&
+            s.endPeriod <= band.end
+        );
+
+      const score = matchedCourse && matchedCourse.rating.count > 0 ? matchedCourse.rating.score : -1;
+      const reviewCount = matchedCourse?.rating.count ?? 0;
+      matched.push({ lesson: l, exactBand, matchedCourse, score, reviewCount });
+    }
+
+    matched.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
+      return Number(b.exactBand) - Number(a.exactBand);
+    });
+    return matched.slice(0, 80);
+  }, [
+    allLessons,
+    categoryCourses,
+    schedule?.entries,
+    campus,
+    genedCategory,
+    dayFilter,
+    periodBand,
+    avoidEarly8Pick,
+    onlyNonConflict,
+    myOccupiedSlots,
+    keyword,
+  ]);
+
+  // Tab 3 buddy calculations
+  const myShareToken = React.useMemo(() => {
+    return encodeBuddySchedule(
+      myNickname || watchlistName || "我",
+      schedule?.termId || termId || "",
+      myOccupiedSlots
+    );
+  }, [myNickname, watchlistName, schedule?.termId, termId, myOccupiedSlots]);
+
+  const sharedFreeWindows = React.useMemo(() => {
+    if (!buddyData) return [];
+    return computeSharedFreeWindows(myOccupiedSlots, buddyData.slots);
+  }, [myOccupiedSlots, buddyData]);
+
+  const buddyRecommendedLessons = React.useMemo(() => {
+    if (!buddyData) return [];
+    const combinedBlocked = [
+      ...myOccupiedSlots,
+      ...buddyData.slots.map((s) => ({
+        day: s.d,
+        startPeriod: s.s,
+        endPeriod: s.e,
+        weekMask: s.w,
+      })),
+    ];
+    return allLessons
+      .filter((l) => {
+        if (l.timeSlots.length === 0) return false;
+        if (buddyFilterCat === "__PE__") {
+          if (!isPeCourse(l)) return false;
+        } else if (buddyFilterCat) {
+          if (!matchesGenedModule(l, buddyFilterCat)) return false;
+        }
+        return !lessonConflictsWithSlots(l, combinedBlocked, true);
+      })
+      .slice(0, 40);
+  }, [allLessons, myOccupiedSlots, buddyData, buddyFilterCat]);
+
+  const handleAddLessonToWatchlist = async (lesson: CatalogLesson) => {
+    if (!watchlistId) return;
+    try {
+      setError(null);
+      await api.addCodesToWatchlist(watchlistId, [lesson.code]);
+      const targetTerm = schedule?.termId || termId;
+      if (targetTerm) {
+        if (!schedule?.termId) {
+          await api.setWatchlistTerm(watchlistId, targetTerm, schedule?.groupName || null);
+        }
+        await api.setWatchlistPick(watchlistId, lesson.code, targetTerm, lesson.jxbId);
+      }
+      // Best-effort single-course community sync so rating & exact categories appear immediately
+      await api.syncWatchlistCodes(watchlistId, [lesson.code], false).catch(() => {});
+      setAddedCodes((prev) => new Set(prev).add(lesson.jxbId));
+      await onApplied();
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    }
+  };
+
+  const handleGeneratePlans = () => {
+    if (!schedule) return;
+    setError(null);
+    const res = generateAutoSchedules(schedule.entries, selectedCodes, prefs, 5);
+    setPlans(res);
+  };
+
+  const handleApplyPlan = async (plan: GeneratedSchedulePlan) => {
+    if (!watchlistId || !schedule?.termId) return;
+    setApplyingPlanId(plan.id);
+    setError(null);
+    try {
+      for (const p of plan.picks) {
+        await api.setWatchlistPick(watchlistId, p.code, schedule.termId, p.offered.lesson.jxbId);
+      }
+      await onApplied();
+      onClose();
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    } finally {
+      setApplyingPlanId(null);
+    }
+  };
+
+  const handleCopyMyToken = async (asLink: boolean) => {
+    const content =
+      asLink && !isTauriRuntime()
+        ? `${window.location.origin}${window.location.pathname}#buddy=${myShareToken}`
+        : myShareToken;
+    await copyTextSafe(content);
+    if (asLink) {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } else {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    }
+  };
+
+  const handleParseBuddy = () => {
+    const decoded = decodeBuddySchedule(buddyInput);
+    if (!decoded) {
+      setError("无法识别这段课表口令，请确认完整复制了以 YK1: 开头的内容。");
+      return;
+    }
+    setError(null);
+    setBuddyData(decoded);
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="选课助手工具箱"
+      subtitle="不撞课筛通识、避早八自动排课、和搭子拼课表"
+      maxWidth="max-w-4xl"
+    >
+      <div className="space-y-4">
+        <SegmentedControl
+          value={tab}
+          onChange={(next) => {
+            setTab(next);
+            setError(null);
+          }}
+          options={[
+            { value: "smart_pick", icon: Filter, label: "不撞课淘好课" },
+            { value: "auto_plan", icon: Wand2, label: "智能排课" },
+            { value: "buddy", icon: HeartHandshake, label: "搭子拼课表" },
+          ]}
+        />
+
+        {error && (
+          <div className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
+            {error}
+          </div>
+        )}
+
+        {/* TAB 1: Smart Pick */}
+        {tab === "smart_pick" && (
+          <div className="space-y-3">
+            <Card className="p-3.5 space-y-2.5 bg-surface-subtle/35">
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={genedCategory}
+                  onChange={(e) => setGenedCategory(e.target.value)}
+                  className="w-32 shrink-0"
+                >
+                  {GENED_FILTERS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  value={campus}
+                  onChange={(e) => setCampus(e.target.value)}
+                  className="w-28 shrink-0"
+                >
+                  {CAMPUS_FILTERS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  value={dayFilter}
+                  onChange={(e) => setDayFilter(e.target.value)}
+                  className="w-26 shrink-0"
+                >
+                  {DAY_FILTERS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </Select>
+                <Select
+                  value={periodBand}
+                  onChange={(e) => setPeriodBand(e.target.value)}
+                  className="w-32 shrink-0"
+                >
+                  {PERIOD_BANDS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder={
+                    genedCategory === "__PE__"
+                      ? "搜项目或老师（如 羽毛球、游泳、篮球）…"
+                      : "搜课程名、老师或星期…"
+                  }
+                  className="min-w-[160px] flex-1"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={onlyNonConflict}
+                      onChange={(e) => setOnlyNonConflict(e.target.checked)}
+                      className="rounded border-border accent-accent"
+                    />
+                    自动隐藏与当前课表冲突的班次（体育课不限）
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={avoidEarly8Pick}
+                      onChange={(e) => setAvoidEarly8Pick(e.target.checked)}
+                      className="rounded border-border accent-accent"
+                    />
+                    避开早八（1-2 节）
+                  </label>
+                </div>
+                <span className="text-[11px] text-muted">
+                  当前已占 {myOccupiedSlots.length} 个时段 · 匹配 {smartPickResults.length} 班
+                </span>
+              </div>
+            </Card>
+
+            {categoryFallbackNote && (
+              <div className="rounded-lg border border-warn/25 bg-warn-soft/35 px-3 py-1.5 text-[11.5px] text-warn">
+                {categoryFallbackNote}
+              </div>
+            )}
+
+            {catalogLoading || categoryLoading ? (
+              <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted">
+                <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                {categoryLoading
+                  ? `正在按「${genedCategory}」匹配本学期高分课程…`
+                  : "正在加载本学期全校开课目录…"}
+              </div>
+            ) : smartPickResults.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted">
+                没有找到符合条件的班次，可以放宽通识类别或取消“避开早八”试试。
+              </div>
+            ) : (
+              <div className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
+                {smartPickResults.map(({ lesson: l, matchedCourse }) => {
+                  const added = addedCodes.has(l.jxbId);
+                  return (
+                    <div
+                      key={l.jxbId}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs hover:border-accent/40 transition-colors"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-accent">{l.code}</span>
+                          <span className="font-semibold text-foreground truncate">{l.name}</span>
+                          <Badge tone="neutral">{l.credit} 学分</Badge>
+                          {matchedCourse && matchedCourse.categories.length > 0 ? (
+                            matchedCourse.categories.slice(0, 2).map((cat) => (
+                              <Badge key={cat} tone="warn">
+                                {cat}
+                              </Badge>
+                            ))
+                          ) : (
+                            l.courseNature && <Badge tone="neutral">{l.courseNature}</Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5 text-[11.5px] text-secondary">
+                          {onOpenTeacher && (l.mainTeacher || l.teachers) ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenTeacher(
+                                  l.mainTeacher || l.teachers,
+                                  matchedCourse?.mainTeacher?.id ?? null
+                                )
+                              }
+                              title="查看该老师全部历史课程评分"
+                              className="font-medium text-foreground hover:text-accent hover:underline cursor-pointer"
+                            >
+                              {l.mainTeacher || l.teachers}
+                            </button>
+                          ) : (
+                            <span className="font-medium text-foreground">
+                              {l.mainTeacher || l.teachers || "待定"}
+                            </span>
+                          )}
+                          <span>{l.scheduleText || "时间待定"}</span>
+                          {l.campus && (
+                            <span className="inline-flex items-center gap-0.5 text-muted">
+                              <MapPin className="h-3 w-3" />
+                              {l.campus}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        {matchedCourse && matchedCourse.rating.count > 0 && (
+                          <div className="text-right">
+                            <RatingBadge
+                              score={matchedCourse.rating.score}
+                              count={matchedCourse.rating.count}
+                              size="sm"
+                            />
+                            <div className="mt-0.5 text-[10px] text-muted">
+                              {matchedCourse.rating.count} 条
+                            </div>
+                          </div>
+                        )}
+                        <Button
+                          variant={added ? "secondary" : "outline"}
+                          size="sm"
+                          disabled={added || !watchlistId}
+                          onClick={() => handleAddLessonToWatchlist(l)}
+                        >
+                          {added ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-ok" />
+                              已加入
+                            </>
+                          ) : (
+                            <>
+                              <Plus className="h-3.5 w-3.5" />
+                              加入方案
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: Auto Plan */}
+        {tab === "auto_plan" && (
+          <div className="space-y-3.5">
+            {!schedule || schedule.entries.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted">
+                当前方案还没有课程，请先添加候选课程并同步本学期开课信息。
+              </div>
+            ) : (
+              <>
+                <Card className="p-3.5 space-y-3 bg-surface-subtle/35">
+                  <div className="text-xs font-semibold text-foreground">
+                    1. 勾选参与自动排课的课程（共 {selectedCodes.size} 门）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {schedule.entries.map((e) => {
+                      const disabled = e.offeredClasses.length === 0;
+                      const checked = selectedCodes.has(e.code);
+                      return (
+                        <button
+                          key={e.code}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            setPlans(null);
+                            setSelectedCodes((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(e.code)) next.delete(e.code);
+                              else next.add(e.code);
+                              return next;
+                            });
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all cursor-pointer",
+                            disabled && "opacity-40 cursor-not-allowed",
+                            checked
+                              ? "border-accent bg-accent-soft text-accent font-medium"
+                              : "border-border bg-surface text-secondary hover:text-foreground"
+                          )}
+                        >
+                          <span>{e.courseName || e.code}</span>
+                          <span className="font-mono text-[10.5px] opacity-75">
+                            ({e.offeredClasses.length}班)
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/60">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
+                      {[
+                        { key: "avoidEarly8" as const, label: "尽量不要早八" },
+                        { key: "preferFreeHalfDay" as const, label: "尽量留空闲半天" },
+                        { key: "preferHighScore" as const, label: "优先高分老师" },
+                        { key: "avoidLongStreak" as const, label: "避免连上 4 节" },
+                      ].map((opt) => (
+                        <label key={opt.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prefs[opt.key]}
+                            onChange={(e) => {
+                              setPlans(null);
+                              setPrefs((prev) => ({ ...prev, [opt.key]: e.target.checked }));
+                            }}
+                            className="rounded border-border accent-accent"
+                          />
+                          {opt.label}
+                        </label>
+                      ))}
+                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={selectedCodes.size === 0}
+                      onClick={handleGeneratePlans}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      生成无冲突方案
+                    </Button>
+                  </div>
+                </Card>
+
+                {plans !== null && plans.length === 0 && (
+                  <div className="rounded-xl border border-warn/30 bg-warn-soft/40 p-4 text-xs text-warn">
+                    所选课程之间存在硬性时间冲突，无法同时排入同一套课表。可以取消勾选其中一两门冲突课再试。
+                  </div>
+                )}
+
+                {plans && plans.length > 0 && (
+                  <div className="max-h-[340px] overflow-y-auto space-y-2.5 pr-1">
+                    {plans.map((plan, idx) => (
+                      <Card key={plan.id} className="p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge tone="accent">推荐方案 #{idx + 1}</Badge>
+                            <Badge tone={plan.early8Count === 0 ? "ok" : "warn"}>
+                              早八 {plan.early8Count} 次
+                            </Badge>
+                            <Badge tone="neutral">空闲半天 {plan.freeHalfDays} 个</Badge>
+                            {plan.avgScore !== null && (
+                              <Badge tone="ok">均分 {plan.avgScore.toFixed(2)}</Badge>
+                            )}
+                            <span className="text-xs text-muted">
+                              共 {plan.totalCredits.toFixed(1)} 学分
+                            </span>
+                          </div>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={applyingPlanId !== null}
+                            onClick={() => handleApplyPlan(plan)}
+                          >
+                            {applyingPlanId === plan.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <CalendarCheck className="h-3.5 w-3.5" />
+                            )}
+                            采用此方案
+                          </Button>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {plan.picks.map((p) => (
+                            <div
+                              key={p.code}
+                              className="flex items-center justify-between rounded-lg bg-surface-subtle/60 px-2.5 py-1.5 text-xs"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-medium text-foreground">{p.courseName}</span>
+                                <span className="ml-1.5 text-secondary">
+                                  {p.offered.lesson.mainTeacher || "待定"}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-[11px] text-muted ml-2">
+                                {p.offered.lesson.scheduleText.slice(0, 14) || "时间待定"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: Buddy Schedule */}
+        {tab === "buddy" && (
+          <div className="space-y-3.5">
+            <Card className="p-3.5 space-y-2.5 bg-surface-subtle/35">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground">
+                  第一步：把你的课表口令发给对象或室友（纯本地生成，不上传服务器）
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={myNickname}
+                    onChange={(e) => setMyNickname(e.target.value)}
+                    placeholder="你的昵称"
+                    className="h-7 w-24 text-xs"
+                  />
+                  <Button variant="outline" size="sm" onClick={() => handleCopyMyToken(false)}>
+                    {copiedCode ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedCode ? "已复制口令" : "复制口令"}
+                  </Button>
+                  {!isTauriRuntime() && (
+                    <Button variant="primary" size="sm" onClick={() => handleCopyMyToken(true)}>
+                      {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedLink ? "已复制链接" : "复制分享链接"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-border/60">
+                <Input
+                  value={buddyInput}
+                  onChange={(e) => setBuddyInput(e.target.value)}
+                  placeholder="第二步：粘贴 Ta 发来的 YK1:... 课表口令或链接"
+                  className="flex-1 text-xs"
+                />
+                <Button variant="primary" size="sm" onClick={handleParseBuddy}>
+                  对比空闲时段
+                </Button>
+              </div>
+            </Card>
+
+            {buddyData && (
+              <div className="space-y-3">
+                <Card className="p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-foreground">
+                      你与「{buddyData.name}」的共同空闲时段（周一至周五）
+                    </span>
+                    <Badge tone="ok">共 {sharedFreeWindows.length} 个黄金时段</Badge>
+                  </div>
+                  {sharedFreeWindows.length === 0 ? (
+                    <p className="text-xs text-muted">
+                      工作日暂无完全重叠的大段空闲时间，可以试试看单节或周末时段。
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {sharedFreeWindows.map((w, i) => (
+                        <Badge key={i} tone="ok">
+                          {DAYS[w.day]} {w.label}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      两人都不会撞课的推荐课程（共 {buddyRecommendedLessons.length} 班）
+                    </span>
+                    <Select
+                      value={buddyFilterCat}
+                      onChange={(e) => setBuddyFilterCat(e.target.value)}
+                      className="w-32"
+                    >
+                      {GENED_FILTERS.map((f) => (
+                        <option key={f.value} value={f.value}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  {catalogLoading ? (
+                    <div className="flex h-32 items-center justify-center gap-2 text-xs text-muted">
+                      <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                      正在匹配本学期全校课程…
+                    </div>
+                  ) : (
+                    <div className="max-h-[240px] overflow-y-auto space-y-1.5 pr-1">
+                      {buddyRecommendedLessons.map((l) => {
+                        const added = addedCodes.has(l.jxbId);
+                        return (
+                          <div
+                            key={l.jxbId}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="font-mono font-semibold text-accent mr-1.5">
+                                {l.code}
+                              </span>
+                              <span className="font-medium text-foreground mr-2">{l.name}</span>
+                              <span className="text-secondary mr-2">
+                                {l.mainTeacher || "待定"}
+                              </span>
+                              <span className="text-muted">{l.scheduleText}</span>
+                            </div>
+                            <Button
+                              variant={added ? "secondary" : "outline"}
+                              size="sm"
+                              disabled={added || !watchlistId}
+                              onClick={() => handleAddLessonToWatchlist(l)}
+                            >
+                              {added ? "已加入" : "一起选"}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}

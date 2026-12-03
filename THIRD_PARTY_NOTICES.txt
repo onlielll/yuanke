@@ -1,0 +1,38 @@
+SJTU Course Studio — Third-Party Open-Source Notices
+=====================================================
+
+SJTU Course Studio itself is licensed under the MIT License.
+This application uses open-source libraries under permissive licenses (MIT / Apache-2.0 / BSD / ISC).
+No AGPL or GPL source code is copied or bundled.
+
+1. calamine (v0.26.1, with local zip-2.6 compatibility patch in src-tauri/vendor/calamine)
+   License: MIT
+   Copyright (c) 2016 Johann Tuffe
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. Tauri 2 (MIT / Apache-2.0) — https://tauri.app
+3. rusqlite (MIT) — https://github.com/rusqlite/rusqlite
+4. rust_xlsxwriter (MIT / Apache-2.0) — https://github.com/jmcnamara/rust_xlsxwriter
+5. reqwest / tokio / serde / chrono / keyring (MIT / Apache-2.0)
+6. React / Vite / Tailwind CSS / TanStack Query / Recharts / Lucide Icons (MIT / ISC)
+7. API endpoint conventions, semester catalog schema & design informed by permissive open-source projects:
+   - SJTU-Geek/course-plus & course-plus-data (Apache-2.0) — https://github.com/SJTU-Geek/course-plus
+   - Flagwill/COURSE_SJTU_MCP (MIT)
+   - Ace4taurus/Course_data (MIT)

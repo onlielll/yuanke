@@ -1,0 +1,5 @@
+# 完成 ICP 备案后，将下一行的占位域名替换为已解析到本机的 API 子域名。
+# 公网开放 80 和 443 后，Caddy 2 会自动申请、续期证书，并将 HTTP 跳转到 HTTPS。
+api.your-domain.xyz {
+	reverse_proxy 127.0.0.1:8788
+}

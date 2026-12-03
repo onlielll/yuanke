@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, monospace;
+
+  --color-background: var(--bg);
+  --color-sidebar: var(--sidebar);
+  --color-foreground: var(--ink);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-2);
+  --color-muted: var(--ink-3);
+  --color-secondary: var(--ink-2);
+  --color-border: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+}
+
+:root {
+  --bg: #f5f5f7;
+  --sidebar: #ececef;
+  --surface: #ffffff;
+  --surface-2: #f0f0f4;
+  --ink: #1d1d1f;
+  --ink-2: #515154;
+  --ink-3: #86868b;
+  --line: rgba(0, 0, 0, 0.085);
+  --accent: #c82238;
+  --accent-soft: rgba(200, 34, 56, 0.09);
+  --ok: #1b8a4b;
+  --ok-soft: rgba(27, 138, 75, 0.11);
+  --warn: #b77000;
+  --warn-soft: rgba(183, 112, 0, 0.12);
+  --bad: #c9342b;
+  --bad-soft: rgba(201, 52, 43, 0.11);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #141416;
+  --sidebar: #1a1a1d;
+  --surface: #1f1f23;
+  --surface-2: #29292f;
+  --ink: #f5f5f7;
+  --ink-2: #b4b4bc;
+  --ink-3: #7d7d87;
+  --line: rgba(255, 255, 255, 0.09);
+  --accent: #d9384e;
+  --accent-soft: rgba(217, 56, 78, 0.17);
+  --ok: #38c96b;
+  --ok-soft: rgba(56, 201, 107, 0.14);
+  --warn: #f5a524;
+  --warn-soft: rgba(245, 165, 36, 0.15);
+  --bad: #f25c54;
+  --bad-soft: rgba(242, 92, 84, 0.15);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Guarantee zero horizontal layout shift when vertical scrollbar appears/disappears */
+.stable-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* Lightweight Apple-style GPU-composited view transition */
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-enter {
+  animation: viewEnter 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter {
+    animation: none;
+  }
+}
+
+/* Native macOS-like subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-3) 30%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-3) 55%, transparent);
+}
