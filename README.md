@@ -3,23 +3,37 @@
 开源、跨平台的上海交通大学选课排课与课程评价助手，提供 **网页版** 与 **macOS / Windows 桌面客户端** 双端形态。
 
 - **在线网页版**：[https://yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
-- **桌面客户端下载**：公开下载地址待发布。部署网页版时可通过 `VITE_APP_DOWNLOAD_URL` 提供公开安装包入口。
+- **桌面客户端下载**：前往 [GitHub Releases](https://github.com/onlielll/yuanke/releases) 下载对应系统安装包：
   - macOS（Apple Silicon）：`aarch64.dmg`
   - macOS（Intel）：`x64.dmg`
   - Windows：`x64-setup.exe`
 
 ---
 
-## 核心功能
+## 现在的主要功能
 
-- **可视化 14 节周课表与排课**：支持按学期浏览全校开课目录、按专业推荐课表一键导入（支持替换或合并）、同课合并与单双周并排卡片展示、时间冲突高亮、体育/通识专项筛选、多方案切换与跨设备同步码导入导出。
-- **按课号聚合对比老师**：自动关联 [course.sjtu.plus](https://course.sjtu.plus) 课程评分与 1–5 星分布，在同一课号下直观对比不同授课教师的口碑与历史开课记录。
-- **全校课程与教师检索**：按课号、课名、院系、教师快速检索，查看教师历年授课评分并一键加入选课方案。
-- **本地缓存与高效查阅**：桌面端采用本地 SQLite 缓存，课程评价、学期评分趋势与 AI 总结离线秒开，支持按学期、星级与关键词快速筛选点评。
-- **双轨 AI 选课辅助**：
-  - **免 API 网页 AI 对比包**：无需任何 API Key，一键复制或导出整理好的 Markdown 评价包，直接粘贴到 DeepSeek / Gemini / ChatGPT / Kimi 网页版即可获得对比分析；
-  - **内置 AI 流式总结**：支持 DeepSeek、Gemini 及任意 OpenAI 兼容接口，生成单课要点总结与同课多老师横向对比。
-- **Excel / CSV 课表与评价导出**：一键导出多工作表 `.xlsx` 或 UTF-8 BOM `.csv`，方便留档与二次整理。
+### 1. 查询空闲时间通识课
+如周一下午有空，点一下就列出此时段的通识课等，并支持分类，按评分排序。
+
+![查询空闲时间通识课](docs/demos/free-slot-gened.gif)
+
+### 2. 按专业导入
+选好专业和年级，专业课直接放进课表，再去补其他空档。
+
+![按专业导入](docs/demos/import-by-major.gif)
+
+### 3. 同一门课比较不同老师
+评分和评价摘要放在一个页面里，也能一键把材料复制给 AI 帮你分析。
+
+![同一门课比较不同老师](docs/demos/compare-teachers.gif)
+
+### 4. 自动检测撞课、多套方案对比与手机端适配
+自动检测撞课，支持做多套方案对比，支持手机端。
+
+<img src="docs/demos/mobile-view.gif" alt="手机端适配与多方案课表" width="320" />
+
+### 5. 从教务处网站导入
+从推荐课表网页读取（待实测）。
 
 ---
 
