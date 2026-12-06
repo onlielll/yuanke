@@ -141,6 +141,20 @@ function slotKey(s: TimeSlot): string {
   return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
 }
 
+const COURSE_PALETTE_COUNT = 8;
+
+function coursePaletteStyle(colorIndex: number): React.CSSProperties {
+  const idx = ((colorIndex % COURSE_PALETTE_COUNT) + COURSE_PALETTE_COUNT) % COURSE_PALETTE_COUNT;
+  return {
+    "--c-fill": `var(--course-${idx}-fill)`,
+    "--c-tint": `var(--course-${idx}-tint)`,
+    "--c-dash": `var(--course-${idx}-dash)`,
+    "--c-ink": `var(--course-${idx}-ink)`,
+    "--c-text": `var(--course-${idx}-text)`,
+    "--c-ring": `var(--course-${idx}-ring)`,
+  } as React.CSSProperties;
+}
+
 function matchesGroupName(jxbzc: string, groupName: string): boolean {
   const target = groupName.trim();
   if (!target || !jxbzc) return false;
@@ -183,6 +197,23 @@ export function WeeklyTimetable({
     () => schedule.entries.find((e) => e.code === activeCode) ?? null,
     [schedule.entries, activeCode]
   );
+
+  // Assign stable distinct hues (0..7) per unique course code in this watchlist
+  const courseColorMap = React.useMemo(() => {
+    const map = new Map<string, number>();
+    let next = 0;
+    for (const entry of schedule.entries) {
+      if (!map.has(entry.code)) {
+        map.set(entry.code, next % COURSE_PALETTE_COUNT);
+        next += 1;
+      }
+    }
+    return map;
+  }, [schedule.entries]);
+
+  const toggleCourseFocus = React.useCallback((code: string) => {
+    setActiveCode((prev) => (prev === code ? null : code));
+  }, []);
 
   // Build grid blocks:
   // 1. If a course has a picked teaching class -> place its exact slots on the grid (solid accent).
@@ -339,7 +370,11 @@ export function WeeklyTimetable({
       });
       const preview = sorted[0];
       if (!preview) continue;
-      const hasConflict = hasOccupiedConflict(preview);
+      const baseOccupied = [...occupiedSlots];
+      const hasBaseConflict = (cls: OfferedClassView) =>
+        cls.conflictsWith.length > 0 ||
+        cls.lesson.timeSlots.some((s) => baseOccupied.some((o) => slotsOverlap(s, o)));
+      const hasConflict = hasBaseConflict(preview);
       occupiedSlots.push(...preview.lesson.timeSlots);
       const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
       pushMergedBlocks(
@@ -362,6 +397,42 @@ export function WeeklyTimetable({
         preview.lesson.location,
         `${item.entry.code}-preview-${preview.lesson.jxbId}`
       );
+
+      // When the user focuses this multi-slot course, also reveal its other distinct candidate time patterns
+      // on the timetable (up to 6 extra patterns) so they can visually compare all options at once.
+      if (activeCode === item.entry.code) {
+        const seenPatterns = new Set<string>([
+          preview.lesson.timeSlots.map(slotKey).sort().join("|"),
+        ]);
+        let added = 0;
+        for (const alt of sorted.slice(1)) {
+          if (added >= 6) break;
+          if (alt.lesson.timeSlots.length === 0) continue;
+          const pKey = alt.lesson.timeSlots.map(slotKey).sort().join("|");
+          if (seenPatterns.has(pKey)) continue;
+          seenPatterns.add(pKey);
+          added += 1;
+          const altTeacher = alt.lesson.mainTeacher || alt.lesson.teachers || "";
+          pushMergedBlocks(
+            {
+              code: item.entry.code,
+              courseName: item.entry.courseName || item.entry.code,
+              pickedTeacher: altTeacher ? `${altTeacher} · 备选时段` : "备选时段",
+              teacherCount: item.candidates.length,
+              bestScore: alt.matchedCourse?.rating.score ?? null,
+              totalReviews: alt.matchedCourse?.rating.count ?? 0,
+              isPicked: false,
+              slotMode: "multi_preview",
+              patternCount: item.patternCount,
+              hasConflict: hasBaseConflict(alt),
+              entry: item.entry,
+            },
+            alt.lesson.timeSlots,
+            alt.lesson.location,
+            `${item.entry.code}-alt-${alt.lesson.jxbId}`
+          );
+        }
+      }
     }
 
     const maxDay = blocks.reduce((m, b) => Math.max(m, b.day), 5);
@@ -370,7 +441,7 @@ export function WeeklyTimetable({
       flexibleEntries: flexible,
       visibleDays: Math.min(7, Math.max(5, maxDay)),
     };
-  }, [schedule.entries, schedule.groupName]);
+  }, [schedule.entries, schedule.groupName, activeCode]);
 
   React.useEffect(() => {
     if (selectedDay > visibleDays) {
@@ -510,20 +581,37 @@ export function WeeklyTimetable({
             </div>
 
             <div className="hidden md:flex shrink-0 items-center gap-3 text-[11.5px] text-muted whitespace-nowrap">
-              {onBrowseSlot && (
-                <span className="hidden lg:inline text-muted/85">点空白格按时段找课</span>
-              )}
+              {activeCode ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveCode(null)}
+                  className="hidden lg:inline text-accent hover:underline cursor-pointer"
+                >
+                  已聚焦 {activeCode} · 点此取消
+                </button>
+              ) : onBrowseSlot ? (
+                <span className="hidden lg:inline text-muted/85">点课卡聚焦 · 点空白格找课</span>
+              ) : null}
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-accent/85" />
+                <span
+                  className="h-2.5 w-2.5 rounded-sm"
+                  style={{ backgroundColor: "var(--course-0-fill)" }}
+                />
                 已选定
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-accent/60 bg-accent-soft" />
-                固定时段
+                <span
+                  className="h-2.5 w-2.5 rounded-sm border border-dashed"
+                  style={{
+                    borderColor: "var(--course-1-dash)",
+                    backgroundColor: "var(--course-1-tint)",
+                  }}
+                />
+                待选班
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm border border-dashed border-warn/70 bg-warn-soft" />
-                多时段可换
+                <span className="h-2.5 w-2.5 rounded-sm course-card-conflict" />
+                撞课冲突
               </span>
             </div>
           </div>
@@ -580,65 +668,128 @@ export function WeeklyTimetable({
                     {dayList.map((block) => {
                       const parity = parityBadge(block.weeksText);
                       const startTime = PERIOD_TIMES[Math.max(0, block.startPeriod - 1)] || "";
+                      const colorIdx = courseColorMap.get(block.code) ?? 0;
+                      const isSelected = activeCode === block.code;
+                      const isDimmed = activeCode !== null && !isSelected && !block.hasConflict;
+                      const isSolid = block.slotMode === "picked" && !block.hasConflict;
                       return (
                         <button
                           key={block.key}
                           type="button"
-                          onClick={() => setActiveCode(block.code)}
+                          onClick={() => toggleCourseFocus(block.code)}
+                          style={coursePaletteStyle(colorIdx)}
                           className={cn(
-                            "flex w-full items-stretch gap-3 rounded-xl border p-3 text-left transition-all",
+                            "flex w-full items-stretch gap-3 rounded-xl p-3 text-left transition-all cursor-pointer",
                             block.hasConflict
-                              ? "border-bad bg-bad-soft/60 text-bad"
+                              ? "course-card-conflict"
                               : block.slotMode === "picked"
-                                ? "border-accent/35 bg-accent-soft/45 text-foreground"
-                                : block.slotMode === "multi_preview"
-                                  ? "border-dashed border-warn/70 bg-warn-soft/45 text-foreground"
-                                  : "border-dashed border-accent/50 bg-surface text-foreground"
+                                ? "course-card-picked"
+                                : "course-card-pending",
+                            isSelected && "course-card-selected",
+                            isDimmed && "course-card-dimmed"
                           )}
                         >
-                          <div className="flex min-w-[3.75rem] shrink-0 flex-col items-center justify-center rounded-lg bg-surface/85 px-1.5 py-1 text-center">
-                            <span className="font-mono text-xs font-semibold whitespace-nowrap text-foreground">
+                          <div
+                            className={cn(
+                              "flex min-w-[3.75rem] shrink-0 flex-col items-center justify-center rounded-lg px-1.5 py-1 text-center",
+                              isSolid ? "bg-white/15" : "bg-surface/85"
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "font-mono text-xs font-semibold whitespace-nowrap",
+                                isSolid ? "text-white" : "text-foreground"
+                              )}
+                            >
                               {block.startPeriod}-{block.endPeriod}节
                             </span>
-                            <span className="font-mono text-[10px] text-muted">{startTime}</span>
+                            <span
+                              className={cn(
+                                "font-mono text-[10px]",
+                                isSolid ? "text-white/75" : "text-muted"
+                              )}
+                            >
+                              {startTime}
+                            </span>
                           </div>
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
-                                <span className="text-[13px] font-semibold leading-snug text-foreground">
+                                <span
+                                  className={cn(
+                                    "text-[13px] font-semibold leading-snug",
+                                    isSolid ? "text-white" : block.hasConflict ? "text-bad" : "text-current"
+                                  )}
+                                >
                                   {block.courseName}
                                 </span>
-                                {parity && <Badge tone="accent">{parity}周</Badge>}
+                                {parity && (
+                                  <span
+                                    className={cn(
+                                      "rounded px-1.5 py-0.5 text-[10.5px] font-semibold",
+                                      isSolid
+                                        ? "bg-white/20 text-white"
+                                        : "bg-surface/80 text-current"
+                                    )}
+                                  >
+                                    {parity}周
+                                  </span>
+                                )}
                               </div>
                               {block.bestScore !== null && block.totalReviews > 0 && (
-                                <RatingBadge
-                                  score={block.bestScore}
-                                  count={block.totalReviews}
-                                  size="sm"
-                                />
+                                isSolid ? (
+                                  <span className="shrink-0 rounded-md bg-white/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                                    {block.bestScore.toFixed(1)}
+                                  </span>
+                                ) : (
+                                  <RatingBadge
+                                    score={block.bestScore}
+                                    count={block.totalReviews}
+                                    size="sm"
+                                  />
+                                )
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-secondary">
+                            <div
+                              className={cn(
+                                "flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px]",
+                                isSolid ? "text-white/85" : "opacity-85"
+                              )}
+                            >
                               <span>
                                 {block.pickedTeacher || `${block.teacherCount} 位老师可选`}
                               </span>
                               {block.location && (
-                                <span className="inline-flex items-center gap-0.5 text-muted">
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-0.5",
+                                    isSolid ? "text-white/75" : "opacity-75"
+                                  )}
+                                >
                                   <MapPin className="h-3 w-3" />
                                   {block.location}
                                 </span>
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 pt-0.5">
-                              {block.slotMode === "picked" ? (
-                                <Badge tone="accent">已选定</Badge>
+                              {block.hasConflict ? (
+                                <Badge tone="bad">! 撞课冲突</Badge>
+                              ) : block.slotMode === "picked" ? (
+                                <span className="inline-flex items-center rounded-md bg-white/18 px-2 py-0.5 text-[11px] font-medium text-white">
+                                  已选定
+                                </span>
                               ) : block.slotMode === "multi_preview" ? (
                                 <Badge tone="warn">多时段 · 点此换班</Badge>
                               ) : (
                                 <Badge tone="neutral">固定时段</Badge>
                               )}
                               {block.weeksText && (
-                                <span className="truncate text-[10.5px] text-muted">
+                                <span
+                                  className={cn(
+                                    "truncate text-[10.5px]",
+                                    isSolid ? "text-white/70" : "opacity-70"
+                                  )}
+                                >
                                   {block.weeksText}
                                 </span>
                               )}
@@ -682,10 +833,13 @@ export function WeeklyTimetable({
                     <div
                       key={idx}
                       style={{ height: `${ROW_HEIGHT}px` }}
-                      className="flex flex-col items-center justify-center border-b border-border/60 text-[10.5px] leading-tight text-muted"
+                      className={cn(
+                        "flex flex-col items-center justify-center border-b border-border/60 text-[10.5px] leading-tight text-muted",
+                        (idx === 3 || idx === 7 || idx === 9) && "period-band-divider"
+                      )}
                     >
                       <span className="font-mono font-semibold text-secondary">{idx + 1}</span>
-                      <span className="opacity-75">{time}</span>
+                      <span className="font-mono opacity-75">{time}</span>
                     </div>
                   ))}
                 </div>
@@ -696,18 +850,30 @@ export function WeeklyTimetable({
                   const dayBlocks = layoutDayBlocks(gridBlocks.filter((b) => b.day === dayNum));
                   return (
                     <div key={dayNum} className="relative border-l border-border">
-                      {/* Background period cells (clickable to search courses in this slot) */}
+                      {/* Background period cells (clickable to clear focus or search courses in this slot) */}
                       {PERIOD_TIMES.map((_, pIdx) => (
                         <button
                           key={pIdx}
                           type="button"
-                          onClick={() => onBrowseSlot?.(dayNum, pIdx + 1)}
-                          title={onBrowseSlot ? `查找${DAYS[dayIdx]}第 ${pIdx + 1} 节附近课程` : undefined}
+                          onClick={() => {
+                            if (activeCode) {
+                              setActiveCode(null);
+                              return;
+                            }
+                            onBrowseSlot?.(dayNum, pIdx + 1);
+                          }}
+                          title={
+                            activeCode
+                              ? "点击空白格取消课程聚焦"
+                              : onBrowseSlot
+                                ? `查找${DAYS[dayIdx]}第 ${pIdx + 1} 节附近课程`
+                                : undefined
+                          }
                           style={{ height: `${ROW_HEIGHT}px` }}
                           className={cn(
                             "block w-full border-b border-border/50 text-left transition-colors",
-                            onBrowseSlot && "hover:bg-accent-soft/35 cursor-pointer",
-                            (pIdx === 3 || pIdx === 7 || pIdx === 9) && "border-b-border"
+                            (onBrowseSlot || activeCode) && "hover:bg-accent-soft/35 cursor-pointer",
+                            (pIdx === 3 || pIdx === 7 || pIdx === 9) && "period-band-divider"
                           )}
                         />
                       ))}
@@ -720,36 +886,43 @@ export function WeeklyTimetable({
                         const top = (start - 1) * ROW_HEIGHT + 2;
                         const height = (end - start + 1) * ROW_HEIGHT - 4;
                         const isSelected = activeCode === block.code;
+                        const isDimmed = activeCode !== null && !isSelected && !block.hasConflict;
+                        const colorIdx = courseColorMap.get(block.code) ?? 0;
                         const widthPct = 100 / block.colCount;
                         const leftPct = block.colIndex * widthPct;
                         const parity = parityBadge(block.weeksText);
+                        const isSolid = block.slotMode === "picked" && !block.hasConflict;
 
                         return (
                           <div
                             key={block.key}
                             role="button"
                             tabIndex={0}
+                            aria-pressed={isSelected}
                             title={`${block.courseName} · ${block.pickedTeacher || `${block.teacherCount}位老师可选`}${block.weeksText ? ` · ${block.weeksText}` : ""}${block.location ? ` · ${block.location}` : ""}`}
-                            onClick={() => setActiveCode(block.code)}
+                            onClick={() => toggleCourseFocus(block.code)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") setActiveCode(block.code);
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                toggleCourseFocus(block.code);
+                              }
                             }}
                             style={{
+                              ...coursePaletteStyle(colorIdx),
                               top: `${top}px`,
                               height: `${height}px`,
                               left: `calc(${leftPct}% + 2px)`,
                               width: `calc(${widthPct}% - 4px)`,
                             }}
                             className={cn(
-                              "group absolute overflow-hidden rounded-lg p-1.5 text-left transition-all cursor-pointer flex flex-col justify-between",
+                              "group absolute overflow-hidden rounded-lg p-1.5 text-left transition-all duration-150 cursor-pointer flex flex-col justify-between",
                               block.hasConflict
-                                ? "border border-bad bg-bad-soft text-bad"
+                                ? "course-card-conflict"
                                 : block.slotMode === "picked"
-                                  ? "border border-accent/30 bg-accent text-white shadow-xs hover:brightness-105"
-                                  : block.slotMode === "multi_preview"
-                                    ? "border border-dashed border-warn/65 bg-warn-soft/55 text-foreground hover:border-warn hover:bg-warn-soft/85"
-                                    : "border border-dashed border-accent/45 bg-surface text-foreground hover:border-accent hover:bg-accent-soft/90",
-                              isSelected && "z-10 ring-2 ring-foreground/40 ring-offset-1 ring-offset-surface"
+                                  ? "course-card-picked"
+                                  : "course-card-pending",
+                              isSelected && "course-card-selected",
+                              isDimmed && "course-card-dimmed"
                             )}
                           >
                             <button
@@ -762,7 +935,7 @@ export function WeeklyTimetable({
                               }}
                               className={cn(
                                 "hidden group-hover:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
-                                block.isPicked && !block.hasConflict
+                                isSolid
                                   ? "bg-black/20 text-white hover:bg-black/35"
                                   : "bg-surface/90 text-muted hover:text-bad"
                               )}
@@ -771,22 +944,27 @@ export function WeeklyTimetable({
                             </button>
                             <div className="min-w-0 pr-2">
                               <div className="flex items-start gap-1 min-w-0">
+                                {block.hasConflict && (
+                                  <span className="mt-0.5 shrink-0 rounded bg-bad px-1 text-[9.5px] font-semibold leading-tight text-white">
+                                    ! 撞课
+                                  </span>
+                                )}
                                 {parity && (
                                   <span
                                     className={cn(
                                       "mt-0.5 shrink-0 rounded px-1 text-[9.5px] font-semibold leading-tight",
-                                      block.isPicked && !block.hasConflict
-                                        ? "bg-white/25 text-white"
-                                        : block.slotMode === "multi_preview"
-                                          ? "bg-warn/20 text-warn"
-                                          : "bg-accent-soft text-accent"
+                                      isSolid
+                                        ? "bg-white/22 text-white"
+                                        : block.hasConflict
+                                          ? "bg-bad/15 text-bad"
+                                          : "bg-surface/80 text-current"
                                     )}
                                   >
                                     {parity}
                                   </span>
                                 )}
                                 {block.slotMode === "multi_preview" && !block.hasConflict && block.colCount < 2 && (
-                                  <span className="mt-0.5 shrink-0 rounded bg-warn/18 px-1 text-[9.5px] font-semibold leading-tight text-warn">
+                                  <span className="mt-0.5 shrink-0 rounded bg-surface/80 px-1 text-[9.5px] font-semibold leading-tight opacity-90">
                                     多时段
                                   </span>
                                 )}
@@ -797,9 +975,7 @@ export function WeeklyTimetable({
                               <div
                                 className={cn(
                                   "truncate text-[10.5px] leading-tight mt-0.5",
-                                  block.isPicked && !block.hasConflict
-                                    ? "text-white/85"
-                                    : "text-secondary"
+                                  isSolid ? "text-white/85" : "opacity-80"
                                 )}
                               >
                                 {block.isPicked
@@ -813,9 +989,7 @@ export function WeeklyTimetable({
                                 <span
                                   className={cn(
                                     "truncate font-mono",
-                                    block.isPicked && !block.hasConflict
-                                      ? "text-white/75"
-                                      : "text-muted"
+                                    isSolid ? "text-white/75" : "opacity-70"
                                   )}
                                 >
                                   {block.location || block.code}
@@ -824,9 +998,11 @@ export function WeeklyTimetable({
                                   <span
                                     className={cn(
                                       "shrink-0 rounded px-1 py-0.2 font-mono font-semibold",
-                                      block.isPicked && !block.hasConflict
+                                      isSolid
                                         ? "bg-white/20 text-white"
-                                        : "bg-surface/90 text-foreground"
+                                        : block.hasConflict
+                                          ? "bg-surface/90 text-bad"
+                                          : "bg-ok-soft text-ok"
                                     )}
                                   >
                                     {block.bestScore.toFixed(1)}

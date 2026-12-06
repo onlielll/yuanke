@@ -116,7 +116,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         className={cn(
           "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-all duration-150 active:scale-[0.985] select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
           variant === "primary" &&
-            "bg-accent text-white hover:brightness-110 active:brightness-95 shadow-[0_1px_2px_rgba(0,0,0,0.12)]",
+            "bg-accent text-white hover:brightness-110 active:brightness-95 shadow-[var(--shadow-control)]",
           variant === "secondary" &&
             "bg-surface-subtle text-foreground hover:bg-surface-subtle/80 border border-border",
           variant === "outline" &&
@@ -145,7 +145,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-xl border border-border bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors duration-150",
+        "rounded-xl border border-border bg-surface shadow-[var(--shadow-card)] transition-colors duration-150",
         className
       )}
       {...props}

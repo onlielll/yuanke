@@ -23,42 +23,68 @@
 }
 
 :root {
-  --bg: #f5f5f7;
-  --sidebar: #ececef;
-  --surface: #ffffff;
-  --surface-2: #f0f0f4;
-  --ink: #1d1d1f;
-  --ink-2: #515154;
-  --ink-3: #86868b;
-  --line: rgba(0, 0, 0, 0.085);
+  --bg: #f6f4f1;
+  --sidebar: #eeece8;
+  --surface: #fffefe;
+  --surface-2: #f1efec;
+  --ink: #201e1c;
+  --ink-2: #4d4741;
+  --ink-3: #6e675f;
+  --line: rgba(32, 30, 28, 0.10);
+  --band: rgba(32, 30, 28, 0.19);
   --accent: #c82238;
   --accent-soft: rgba(200, 34, 56, 0.09);
-  --ok: #1b8a4b;
-  --ok-soft: rgba(27, 138, 75, 0.11);
-  --warn: #b77000;
-  --warn-soft: rgba(183, 112, 0, 0.12);
-  --bad: #c9342b;
-  --bad-soft: rgba(201, 52, 43, 0.11);
+  --ok: #216943;
+  --ok-soft: rgba(33, 105, 67, 0.11);
+  --warn: #825209;
+  --warn-soft: rgba(130, 82, 9, 0.12);
+  --bad: #b22a31;
+  --bad-soft: rgba(178, 42, 49, 0.11);
+  --shadow-card: 0 1px 3px rgba(43, 35, 28, 0.065), 0 1px 1px rgba(43, 35, 28, 0.03);
+  --shadow-control: 0 1px 2px rgba(43, 35, 28, 0.11);
+
+  /* 8-color restrained Apple Calendar / Morandi course palette (light) */
+  --course-0-fill: #48557d; --course-0-tint: #eff0f6; --course-0-dash: #69769b; --course-0-ink: #303b61; --course-0-text: #ffffff; --course-0-ring: #394873;
+  --course-1-fill: #37645a; --course-1-tint: #ecf2ee; --course-1-dash: #64857a; --course-1-ink: #284e42; --course-1-text: #ffffff; --course-1-ring: #2f6a58;
+  --course-2-fill: #795a28; --course-2-tint: #f6f0e4; --course-2-dash: #977d4f; --course-2-ink: #5d421f; --course-2-text: #ffffff; --course-2-ring: #79571e;
+  --course-3-fill: #69547b; --course-3-tint: #f3eef5; --course-3-dash: #8b7796; --course-3-ink: #533d63; --course-3-text: #ffffff; --course-3-ring: #694d7e;
+  --course-4-fill: #30646d; --course-4-tint: #e9f2f3; --course-4-dash: #5b838b; --course-4-ink: #264d54; --course-4-text: #ffffff; --course-4-ring: #28626c;
+  --course-5-fill: #805136; --course-5-tint: #f6eee7; --course-5-dash: #a2826f; --course-5-ink: #643f2b; --course-5-text: #ffffff; --course-5-ring: #87513a;
+  --course-6-fill: #4a6275; --course-6-tint: #edf1f4; --course-6-dash: #738694; --course-6-ink: #344957; --course-6-text: #ffffff; --course-6-ring: #4a657a;
+  --course-7-fill: #745662; --course-7-tint: #f4eef0; --course-7-dash: #927b83; --course-7-ink: #583b46; --course-7-text: #ffffff; --course-7-ring: #795867;
   color-scheme: light;
 }
 
 .dark {
-  --bg: #141416;
-  --sidebar: #1a1a1d;
-  --surface: #1f1f23;
-  --surface-2: #29292f;
-  --ink: #f5f5f7;
-  --ink-2: #b4b4bc;
-  --ink-3: #7d7d87;
-  --line: rgba(255, 255, 255, 0.09);
+  --bg: #1c1b1a;
+  --sidebar: #242220;
+  --surface: #282624;
+  --surface-2: #302d2a;
+  --ink: #f8f3ee;
+  --ink-2: #d6ccc2;
+  --ink-3: #a89c90;
+  --line: rgba(248, 243, 238, 0.11);
+  --band: rgba(248, 243, 238, 0.22);
   --accent: #d9384e;
-  --accent-soft: rgba(217, 56, 78, 0.17);
-  --ok: #38c96b;
-  --ok-soft: rgba(56, 201, 107, 0.14);
-  --warn: #f5a524;
-  --warn-soft: rgba(245, 165, 36, 0.15);
-  --bad: #f25c54;
-  --bad-soft: rgba(242, 92, 84, 0.15);
+  --accent-soft: rgba(217, 56, 78, 0.18);
+  --ok: #89d5a6;
+  --ok-soft: rgba(137, 213, 166, 0.14);
+  --warn: #ebbb7e;
+  --warn-soft: rgba(235, 187, 126, 0.15);
+  --bad: #ff8e95;
+  --bad-soft: rgba(255, 142, 149, 0.16);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.22);
+
+  /* 8-color restrained course palette (dark) */
+  --course-0-fill: #343d64; --course-0-tint: #2a3046; --course-0-dash: #8290bf; --course-0-ink: #d9dfff; --course-0-text: #fffaff; --course-0-ring: #abb7f0;
+  --course-1-fill: #2b5147; --course-1-tint: #25362f; --course-1-dash: #79aa95; --course-1-ink: #ccebdc; --course-1-text: #f4fff9; --course-1-ring: #8dceb3;
+  --course-2-fill: #614722; --course-2-tint: #3a3022; --course-2-dash: #b19a69; --course-2-ink: #f4dfb7; --course-2-text: #fffaf0; --course-2-ring: #d8b371;
+  --course-3-fill: #544164; --course-3-tint: #382e40; --course-3-dash: #aa8db9; --course-3-ink: #efdaff; --course-3-text: #fff8ff; --course-3-ring: #c6a5e1;
+  --course-4-fill: #274e58; --course-4-tint: #25373c; --course-4-dash: #76aab0; --course-4-ink: #caeaf0; --course-4-text: #f1fcff; --course-4-ring: #8fc9d4;
+  --course-5-fill: #623e2b; --course-5-tint: #3c2e27; --course-5-dash: #b79079; --course-5-ink: #f7dfd0; --course-5-text: #fff8f2; --course-5-ring: #d4a084;
+  --course-6-fill: #394d60; --course-6-tint: #2b343e; --course-6-dash: #8fa8b9; --course-6-ink: #d5e9f7; --course-6-text: #f5fbff; --course-6-ring: #a1bdd1;
+  --course-7-fill: #573d4a; --course-7-tint: #3c2e36; --course-7-dash: #ad8f9b; --course-7-ink: #f2dce5; --course-7-text: #fff8fb; --course-7-ring: #cba4b6;
   color-scheme: dark;
 }
 
@@ -128,4 +154,64 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--ink-3) 55%, transparent);
+}
+
+/* Timetable course palette & visual grammar */
+.period-band-divider {
+  border-bottom-color: var(--band) !important;
+}
+
+.course-card-picked {
+  border: 1px solid var(--c-fill);
+  background-color: var(--c-fill);
+  color: var(--c-text);
+  box-shadow: var(--shadow-control);
+}
+
+.course-card-picked:hover {
+  filter: brightness(1.06);
+}
+
+.course-card-pending {
+  border: 1px dashed var(--c-dash);
+  background-color: var(--c-tint);
+  color: var(--c-ink);
+}
+
+.course-card-pending:hover {
+  filter: brightness(0.97);
+}
+
+.dark .course-card-pending:hover {
+  filter: brightness(1.08);
+}
+
+.course-card-conflict {
+  border: 1.5px solid var(--bad);
+  background-color: color-mix(in srgb, var(--bad) 10%, var(--surface));
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--bad) 6%, transparent) 0px,
+    color-mix(in srgb, var(--bad) 6%, transparent) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  color: var(--bad);
+}
+
+.course-card-selected {
+  z-index: 15;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--c-ring);
+}
+
+.course-card-conflict.course-card-selected {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--bad);
+}
+
+.course-card-dimmed {
+  opacity: 0.46;
+}
+
+.course-card-dimmed:hover {
+  opacity: 0.84;
 }
