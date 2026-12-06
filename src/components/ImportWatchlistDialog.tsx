@@ -1,5 +1,5 @@
 import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ClipboardPaste,
   FileSpreadsheet,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, onJwExtracted, pickImportFile } from "@/lib/tauri";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
+import { loadWatchlistCatalog } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type { JwExtractedEvent } from "@/types/ipc";
 import { Badge, Button, Input, Modal, Select, Textarea } from "@/components/ui/primitives";
@@ -41,6 +42,7 @@ export function ImportWatchlistDialog({
   onImported: (addedCodes: string[], autoSync: boolean) => void;
 }) {
   const desktop = isTauriRuntime();
+  const queryClient = useQueryClient();
   const availableTab = desktop || initialTab === "paste" ? initialTab : "catalog";
   const [tab, setTab] = React.useState<ImportTab>(availableTab);
   const [autoSync, setAutoSync] = React.useState(true);
@@ -93,7 +95,7 @@ export function ImportWatchlistDialog({
   const selectedTerm = semesters.find((s) => s.termId === preferredTerm)?.termId ?? semesters[0]?.termId ?? "";
   const catalogQuery = useQuery({
     queryKey: ["catalog-sync", selectedTerm],
-    queryFn: () => api.syncCatalogSemester(selectedTerm, false),
+    queryFn: () => loadWatchlistCatalog(queryClient, selectedTerm),
     enabled: catalogOpen && !!selectedTerm && !semestersQuery.isFetching,
     retry: false,
   });

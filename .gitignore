@@ -5,6 +5,7 @@ node_modules/
 # Frontend build
 dist/
 dist-ssr/
+.wrangler/
 *.local
 
 # Rust / Tauri

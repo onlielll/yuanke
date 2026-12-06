@@ -52,6 +52,7 @@ const LS_STARS = `${LS_PREFIX}stars`;
 const LS_PICKS = `${LS_PREFIX}picks`; // Record<watchlistId, Record<termId, Record<code, jxbId>>>
 const LS_AI_CFG = `${LS_PREFIX}ai_cfg`;
 const LS_WORKER_BASE = `${LS_PREFIX}worker_base`;
+const LEGACY_WORKER_BASE = ["https://yuanke-api.leolinjenny", "workers", "dev"].join(".");
 const LS_REVIEW_BASE = `${LS_PREFIX}review_base`;
 const LS_SYNCED_CODES = `${LS_PREFIX}synced_codes`; // Record<code, timestampMs>
 
@@ -123,8 +124,12 @@ interface StoredReviews {
 }
 
 export function getWebWorkerBaseUrl(): string {
-  const saved = localStorage.getItem(LS_WORKER_BASE)?.trim();
-  if (saved) return saved.replace(/\/+$/, "");
+  const saved = localStorage.getItem(LS_WORKER_BASE);
+  if (saved?.replace(/\/+$/, "").toLowerCase() === LEGACY_WORKER_BASE) {
+    localStorage.removeItem(LS_WORKER_BASE);
+    return "";
+  }
+  if (saved?.trim()) return saved;
   const envBase = (
     (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE
   )?.trim();
@@ -133,7 +138,7 @@ export function getWebWorkerBaseUrl(): string {
 }
 
 export function setWebWorkerBaseUrl(url: string): void {
-  const cleaned = url.trim().replace(/\/+$/, "");
+  const cleaned = url.trim();
   if (cleaned) localStorage.setItem(LS_WORKER_BASE, cleaned);
   else localStorage.removeItem(LS_WORKER_BASE);
 }
@@ -155,14 +160,18 @@ export function setWebReviewApiBaseUrl(url: string): void {
   else localStorage.removeItem(LS_REVIEW_BASE);
 }
 
+function joinApiPath(base: string, path: string): string {
+  const root = base.trim().replace(/\/+$/, "");
+  return root + (root.endsWith("/api") && path.startsWith("/api/") ? path.slice(4) : path);
+}
+
 function apiUrl(path: string): string {
-  const base = getWebWorkerBaseUrl();
-  return `${base}${path}`;
+  return joinApiPath(getWebWorkerBaseUrl(), path);
 }
 
 function reviewApiUrl(path: string): string {
   const base = getWebReviewApiBaseUrl() || getWebWorkerBaseUrl();
-  return `${base}${path}`;
+  return joinApiPath(base, path);
 }
 
 // ---------- IndexedDB helper ----------
@@ -555,31 +564,40 @@ function aiEndpoint(raw: string): URL {
   return url;
 }
 
+class JsonResponseError extends Error {
+  status: number;
+  contentType: string;
+
+  constructor(message: string, response: Response) {
+    super(message);
+    this.status = response.status;
+    this.contentType = response.headers.get("content-type") || "";
+  }
+}
+
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  let res: Response;
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timeout = setTimeout(() => controller.abort(new Error("等待时间过长，请稍后再试。")), 8000);
   try {
-    res = await fetch(url, { signal });
-  } catch {
-    signal?.throwIfAborted();
-    throw new Error("网络连接失败，请检查网络状态或课评服务地址。");
-  }
-  const contentType = res.headers.get("content-type") || "";
-  if (!res.ok) {
-    let msg = `请求失败 (${res.status})`;
-    if (contentType.includes("application/json")) {
-      try {
-        const body = await res.json();
-        if (body?.error) msg = String(body.error);
-      } catch {
-        // ignore
-      }
+    const res = await fetch(url, { signal: controller.signal });
+    const json = res.headers.get("content-type")?.includes("application/json");
+    if (!res.ok) {
+      const body = json ? await res.json().catch(() => null) : null;
+      throw new JsonResponseError(String(body?.error || `请求失败 (${res.status})`), res);
     }
-    throw new Error(msg);
+    if (!json) throw new JsonResponseError("暂时无法读取数据，请稍后再试。", res);
+    return await res.json() as T;
+  } catch (error) {
+    controller.signal.throwIfAborted();
+    if (error instanceof JsonResponseError) throw error;
+    throw new Error("网络连接失败，请检查网络状态或课评服务地址。");
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", cancel);
   }
-  if (!contentType.includes("application/json")) {
-    throw new Error("暂时无法读取课评，请稍后再试，或在偏好设置中检查课评服务地址。");
-  }
-  return (await res.json()) as T;
 }
 
 // ---------- Health cache ----------
@@ -727,15 +745,18 @@ function catalogIndex(force: boolean): Promise<IndexTerm[]> {
   }
   indexRequest = (async () => {
     const stored = localStorage.getItem(INDEX_KEY);
-    const cached = stored ? JSON.parse(stored) as { checkedAt: number; rows: IndexTerm[] } : null;
-    if (!force && cached && (Date.now() < retryIndexAfter || Date.now() - cached.checkedAt < 15 * 60_000)) return cached.rows;
+    const base = getWebWorkerBaseUrl();
+    const url = base ? joinApiPath(base, "/api/catalog/index") : "/catalog/index.json";
+    const cached = stored ? JSON.parse(stored) as { url?: string; checkedAt: number; rows: IndexTerm[] } : null;
+    if (!force && cached?.url === url &&
+      (Date.now() < retryIndexAfter || Date.now() - cached.checkedAt < 15 * 60_000)) return cached.rows;
     try {
-      const rows = await fetchJson<IndexTerm[]>(apiUrl("/api/catalog/index"));
-      localStorage.setItem(INDEX_KEY, JSON.stringify({ rows, checkedAt: Date.now() }));
+      const rows = await fetchJson<IndexTerm[]>(url);
+      localStorage.setItem(INDEX_KEY, JSON.stringify({ url, rows, checkedAt: Date.now() }));
       return rows;
     } catch (error) {
       retryIndexAfter = Date.now() + 60_000;
-      if (!force && cached) return cached.rows;
+      if (!force && cached && (!cached.url || cached.url === url)) return cached.rows;
       throw error;
     }
   })().finally(() => { indexRequest = null; });
@@ -743,6 +764,21 @@ function catalogIndex(force: boolean): Promise<IndexTerm[]> {
 }
 
 const pendingCatalogs = new Map<string, Promise<StoredCatalog>>();
+async function fetchTermRows(termId: string): Promise<Record<string, unknown>[]> {
+  const term = encodeURIComponent(termId);
+  if (!getWebWorkerBaseUrl()) {
+    try {
+      return await fetchJson(`/catalog/${term}.json`);
+    } catch (error) {
+      // Pages can serve the SPA's HTML with status 200 for a missing static file.
+      if (!(error instanceof JsonResponseError)) throw error;
+      const spaFallback = error.status === 200 && error.contentType.includes("text/html");
+      if (error.status !== 404 && !spaFallback) throw error;
+    }
+  }
+  return fetchJson(apiUrl(`/api/catalog/term/${term}`));
+}
+
 async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> {
   const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
   const current = existing && currentCatalog(existing);
@@ -754,7 +790,7 @@ async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> 
   const reusable = !force && !changed && existing?.rawRows;
   let rows: Record<string, unknown>[];
   try {
-    rows = reusable || await fetchJson<Record<string, unknown>[]>(apiUrl(`/api/catalog/term/${encodeURIComponent(termId)}`));
+    rows = reusable || await fetchTermRows(termId);
   } catch (error) {
     if (!force && current) return existing;
     if (!force && existing?.rawRows) rows = existing.rawRows;
@@ -1015,7 +1051,8 @@ export const webApi = {
   async syncWatchlistCodes(
     watchlistId: string,
     codes: string[] | null,
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    backgroundSignal?: AbortSignal
   ): Promise<SyncSummary> {
 
     const list = await loadWatchlists();
@@ -1030,7 +1067,8 @@ export const webApi = {
     }
     const jobId = crypto.randomUUID();
     const job = new AbortController();
-    activeSyncs.set(jobId, job);
+    const signal = backgroundSignal ?? job.signal;
+    if (!backgroundSignal) activeSyncs.set(jobId, job);
     const dayMs = 24 * 3600 * 1000;
 
     let processed = 0;
@@ -1039,9 +1077,9 @@ export const webApi = {
     let errorMessage: string | null = null;
 
     for (let i = 0; i < targetCodes.length; i++) {
-      if (job.signal.aborted) break;
+      if (signal.aborted) break;
       const code = targetCodes[i];
-      syncListeners.forEach((cb) =>
+      if (!backgroundSignal) syncListeners.forEach((cb) =>
         cb({
           jobId,
           phase: "codes",
@@ -1061,24 +1099,25 @@ export const webApi = {
       try {
         const searchWithRetry = async (page: number) => {
           try {
-            return await this.searchCourses({ query: code, page, pageSize: 100 }, job.signal);
-          } catch {
-            job.signal.throwIfAborted();
+            return await this.searchCourses({ query: code, page, pageSize: 100 }, signal);
+          } catch (error) {
+            if (backgroundSignal) throw error;
+            signal.throwIfAborted();
             await new Promise((r) => setTimeout(r, 350));
-            return await this.searchCourses({ query: code, page, pageSize: 100 }, job.signal);
+            return await this.searchCourses({ query: code, page, pageSize: 100 }, signal);
           }
         };
         const first = await searchWithRetry(1);
         let matchedAny = first.items.some((item) => item.code === code);
         const totalPages = Math.min(20, Math.ceil(first.total / 100));
         for (let p = 2; p <= totalPages; p++) {
-          if (job.signal.aborted) break;
+          if (signal.aborted) break;
           const next = await searchWithRetry(p);
           if (!matchedAny && next.items.some((item) => item.code === code)) {
             matchedAny = true;
           }
         }
-        if (!job.signal.aborted) {
+        if (!signal.aborted) {
           if (matchedAny) {
             syncedMap[code] = Date.now();
             localStorage.setItem(LS_SYNCED_CODES, JSON.stringify(syncedMap));
@@ -1086,23 +1125,24 @@ export const webApi = {
           }
         }
       } catch (e) {
-        if (job.signal.aborted) break;
+        if (signal.aborted) break;
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
+        if (backgroundSignal) break;
       }
     }
     if (failed > 0 && processed > 0) {
       errorMessage = `已更新 ${processed} 门课评分，另有 ${failed} 门因网络波动失败，可点击「同步评分」重试。`;
     }
 
-    syncListeners.forEach((cb) =>
+    if (!backgroundSignal) syncListeners.forEach((cb) =>
       cb({
         jobId,
         phase: "codes",
         current: targetCodes.length,
         total: targetCodes.length,
         label: "同步完成",
-        status: job.signal.aborted ? "cancelled" : "done",
+        status: signal.aborted ? "cancelled" : "done",
         message: errorMessage,
       })
     );
@@ -1114,7 +1154,7 @@ export const webApi = {
       total: targetCodes.length,
       skippedCached,
       failed,
-      cancelled: job.signal.aborted,
+      cancelled: signal.aborted,
       pausedByRateLimit: false,
       errorMessage,
     };
@@ -1286,6 +1326,7 @@ export const webApi = {
     const rows = raw.items ?? raw.results ?? [];
     const items: CourseItem[] = [];
     for (const r of rows) {
+      signal?.throwIfAborted();
       const item = await storeCourseSummary(r, stars);
       items.push(item);
     }

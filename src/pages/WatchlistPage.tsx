@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime } from "@/lib/tauri";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
+import { ratingRecoveryKey, type useWatchlistSchedule } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage, formatScore } from "@/lib/utils";
 import type { CourseItem, SyncProgressEvent, WatchlistCodeGroup } from "@/types/ipc";
 import {
@@ -37,6 +38,8 @@ import { ExportDialog } from "@/components/ExportDialog";
 import { ScheduleToolsModal, type ScheduleToolTab } from "@/components/ScheduleToolsModal";
 
 export function WatchlistPage({
+  catalogQuery,
+  schedule,
   activeWatchlistId,
   hasJcourseKey,
   syncProgress,
@@ -45,7 +48,7 @@ export function WatchlistPage({
   onCompareCourses,
   onOpenSettings: _onOpenSettings,
   onGoSearch,
-}: {
+}: ReturnType<typeof useWatchlistSchedule> & {
   activeWatchlistId: string | null;
   hasJcourseKey: boolean;
   syncProgress: SyncProgressEvent | null;
@@ -112,18 +115,6 @@ export function WatchlistPage({
 
   const detail = detailQuery.data;
   const term = detail?.termId;
-  const catalogQuery = useQuery({
-    queryKey: ["catalog-sync", term],
-    queryFn: () => api.syncCatalogSemester(term!, false),
-    enabled: !!term && !!detail?.totalCodes,
-    retry: false,
-  });
-  const scheduleQuery = useQuery({
-    queryKey: ["watchlist-schedule", activeWatchlistId, term, catalogQuery.data?.fetchedAt],
-    queryFn: () => api.getWatchlistSchedule(activeWatchlistId!, term || null),
-    enabled: !!activeWatchlistId && !!detail?.totalCodes && (!term || !catalogQuery.isPending),
-  });
-  const schedule = scheduleQuery.data;
 
   const scheduleEntries = React.useMemo(
     () => new Map(schedule?.entries.map((entry) => [entry.code, entry])),
@@ -1051,6 +1042,8 @@ export function WatchlistPage({
             isOnboarding={isOnboardingImport}
             hasJcourseKey={hasJcourseKey}
             onImported={async (addedCodes, autoSync) => {
+              // The import dialog already lets the student choose whether to fetch ratings.
+              queryClient.setQueryData([...ratingRecoveryKey, activeWatchlistId], true);
               await refreshAll();
               if (autoSync && addedCodes.length > 0) {
                 runSyncCodes(addedCodes, false);

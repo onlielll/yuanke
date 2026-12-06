@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
+import { useWatchlistSchedule } from "@/lib/watchlistQueries";
 import type { CourseItem, SyncProgressEvent, UpdateCheckResult } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
 import { SearchPage } from "@/pages/SearchPage";
@@ -152,15 +153,11 @@ export default function App() {
     }
   }, [activeWatchlist, watchlistsQuery.data]);
 
-  const scheduleSummaryQuery = useQuery({
-    queryKey: ["watchlist-schedule", activeWatchlistId, activeWatchlist?.termId],
-    queryFn: () => api.getWatchlistSchedule(activeWatchlistId!, activeWatchlist?.termId || null),
-    enabled: !!activeWatchlistId && (activeWatchlist?.codeCount ?? 0) > 0,
-  });
+  const { catalogQuery, schedule } = useWatchlistSchedule(activeWatchlist);
 
   // Compute live sidebar plan stats (credits, picked courses, conflicts)
   const planStats = React.useMemo(() => {
-    const entries = scheduleSummaryQuery.data?.entries ?? [];
+    const entries = schedule?.entries ?? [];
     let pickedCount = 0;
     let totalCredits = 0;
     let conflictCount = 0;
@@ -178,7 +175,7 @@ export default function App() {
       totalCredits,
       conflictCount,
     };
-  }, [scheduleSummaryQuery.data, activeWatchlist?.codeCount]);
+  }, [schedule, activeWatchlist?.codeCount]);
 
   const handleCreateWatchlist = async () => {
     const name = newListName.trim();
@@ -452,7 +449,7 @@ export default function App() {
             <div className="mx-1 rounded-xl border border-border bg-surface/75 p-3 text-xs space-y-2">
               <div className="flex items-center justify-between text-[11px] font-medium text-muted">
                 <span>当前方案速览</span>
-                {!scheduleSummaryQuery.data?.catalogSynced && activeWatchlist?.termId ? (
+                {!schedule?.catalogSynced && activeWatchlist?.termId ? (
                   <span className="text-muted">等待课程目录</span>
                 ) : planStats.conflictCount > 0 ? (
                   <span className="inline-flex items-center gap-1 text-bad">
@@ -635,6 +632,8 @@ export default function App() {
         <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 md:px-6 md:py-5 md:pb-5">
           {tab === "watchlist" && (
             <WatchlistPage
+              catalogQuery={catalogQuery}
+              schedule={schedule}
               activeWatchlistId={activeWatchlist?.id ?? null}
               hasJcourseKey={hasJcourseKey}
               syncProgress={syncProgress}

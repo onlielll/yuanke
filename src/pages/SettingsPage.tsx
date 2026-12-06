@@ -1,4 +1,5 @@
 import React from "react";
+import { ratingRecoveryKey } from "@/lib/watchlistQueries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
@@ -202,6 +203,7 @@ export function SettingsPage() {
     setCacheBusy(true);
     setCacheMsg(null);
     try {
+      if (scope === "all") await queryClient.cancelQueries({ queryKey: ratingRecoveryKey });
       await api.clearCache(scope);
       setCacheMsg("缓存已清理。");
       queryClient.invalidateQueries({ queryKey: ["cache-stats"] });
@@ -209,6 +211,7 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
       queryClient.invalidateQueries({ queryKey: ["watchlists"] });
       if (scope === "all") {
+        queryClient.removeQueries({ queryKey: ratingRecoveryKey });
         queryClient.invalidateQueries({ queryKey: ["catalog-semesters"] });
         queryClient.invalidateQueries({ queryKey: ["catalog-sync"] });
         queryClient.invalidateQueries({ queryKey: ["catalog-groups"] });

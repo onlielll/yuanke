@@ -293,10 +293,12 @@ export function ScheduleToolsModal({
     if (cached) {
       setCategoryCourses(cached);
       setCategoryFallbackNote(null);
+      setCategoryLoading(false);
       return;
     }
 
     let cancelled = false;
+    setCategoryCourses(null);
     setCategoryLoading(true);
     setCategoryFallbackNote(null);
     (async () => {
@@ -485,10 +487,10 @@ export function ScheduleToolsModal({
         }
         await api.setWatchlistPick(watchlistId, lesson.code, targetTerm, lesson.jxbId);
       }
-      // Best-effort single-course community sync so rating & exact categories appear immediately
-      await api.syncWatchlistCodes(watchlistId, [lesson.code], false).catch(() => {});
       setAddedCodes((prev) => new Set(prev).add(lesson.jxbId));
       await onApplied();
+      void api.syncWatchlistCodes(watchlistId, [lesson.code], false)
+        .then(onApplied).catch(() => {});
     } catch (e) {
       setError(extractErrorMessage(e));
     }
@@ -672,12 +674,13 @@ export function ScheduleToolsModal({
               </div>
             )}
 
-            {catalogLoading || categoryLoading ? (
+            {!catalogLoading && categoryLoading && (
+              <p className="text-xs text-muted">已按开课目录筛选，正在核对社区分类和评分…</p>
+            )}
+            {catalogLoading ? (
               <div className="flex h-48 items-center justify-center gap-2 text-xs text-muted">
                 <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                {categoryLoading
-                  ? `正在按「${genedCategory}」匹配本学期高分课程…`
-                  : "正在加载本学期全校开课目录…"}
+                正在加载本学期全校开课目录…
               </div>
             ) : smartPickResults.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted">
