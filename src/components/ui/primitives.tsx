@@ -3,9 +3,14 @@ import { ChevronDown, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * Crisp vector YuanKe (源课) RGB-1 icon mark matching the macOS Dock icon.
+ * Refined vector YuanKe (源课) timetable-monogram mark harmonized with the warm Apple + Morandi palette.
  */
-export function YuanKeLogo({ size = 28, className }: { size?: number; className?: string }) {
+export function YuanKeLogo({ size = 32, className }: { size?: number; className?: string }) {
+  const uid = React.useId().replace(/:/g, "");
+  const bgId = `yk-bg-${uid}`;
+  const indigoId = `yk-ind-${uid}`;
+  const crimsonId = `yk-red-${uid}`;
+  const pineId = `yk-pine-${uid}`;
   return (
     <svg
       width={size}
@@ -13,29 +18,57 @@ export function YuanKeLogo({ size = 28, className }: { size?: number; className?
       viewBox="0 0 64 64"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={cn("shrink-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.12)]", className)}
+      className={cn(
+        "shrink-0 drop-shadow-[0_2px_4px_rgba(32,30,28,0.10)] dark:drop-shadow-[0_2px_5px_rgba(0,0,0,0.35)]",
+        className
+      )}
       aria-hidden="true"
     >
-      <rect width="64" height="64" rx="15" fill="#FFFFFF" />
+      <defs>
+        <linearGradient id={bgId} x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFEFC" />
+          <stop offset="100%" stopColor="#F2EEE8" />
+        </linearGradient>
+        <linearGradient id={indigoId} x1="9" y1="9" x2="26" y2="55" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#566694" />
+          <stop offset="100%" stopColor="#414E73" />
+        </linearGradient>
+        <linearGradient id={crimsonId} x1="30" y1="9" x2="55" y2="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#D62B43" />
+          <stop offset="100%" stopColor="#B21B31" />
+        </linearGradient>
+        <linearGradient id={pineId} x1="30" y1="39" x2="55" y2="55" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#43766B" />
+          <stop offset="100%" stopColor="#315B52" />
+        </linearGradient>
+      </defs>
+      {/* Warm ivory Apple squircle base */}
+      <rect width="64" height="64" rx="16" fill={`url(#${bgId})`} />
       <rect
-        x="0.5"
-        y="0.5"
-        width="63"
-        height="63"
-        rx="14.5"
-        stroke="rgba(0,0,0,0.08)"
+        x="0.75"
+        y="0.75"
+        width="62.5"
+        height="62.5"
+        rx="15.25"
+        stroke="rgba(32,30,28,0.10)"
+        strokeWidth="1.2"
       />
-      {/* Left tall Apple Blue block */}
-      <rect x="8" y="8" width="17" height="48" rx="4.5" fill="#2E8BFF" />
-      {/* Top-right SJTU Crimson Red hero block */}
-      <rect x="29" y="8" width="27" height="27" rx="5" fill="#C82238" />
-      {/* Lively tapered white checkmark */}
+      {/* Left tall Morandi Indigo timetable block */}
+      <rect x="9" y="9" width="16.5" height="46" rx="5" fill={`url(#${indigoId})`} />
+      <rect x="13" y="15" width="8.5" height="2.4" rx="1.2" fill="rgba(255,255,255,0.45)" />
+      <rect x="13" y="20.5" width="6" height="2.4" rx="1.2" fill="rgba(255,255,255,0.28)" />
+      {/* Top-right SJTU Crimson hero block with sculpted checkmark */}
+      <rect x="29.5" y="9" width="25.5" height="26.5" rx="6" fill={`url(#${crimsonId})`} />
       <path
-        d="M36 22.2C37.2 21.1 38.4 21.6 39.2 22.8L41.1 25.5C43.6 21.5 46.8 17.8 50.2 15.2C50.9 14.7 51.6 15.3 51.1 16C47.9 20.1 45.2 24.3 42.9 28.6C42.1 30 40.3 30.1 39.3 28.9L35.7 24.5C35.1 23.7 35.3 22.8 36 22.2Z"
-        fill="#FFFFFF"
+        d="M36.2 22.4L40.3 26.6L48.8 17.6"
+        stroke="#FFFFFF"
+        strokeWidth="3.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-      {/* Bottom-right Apple Emerald Green block */}
-      <rect x="29" y="39" width="27" height="17" rx="4.5" fill="#2CC761" />
+      {/* Bottom-right Morandi Pine timetable block */}
+      <rect x="29.5" y="39.5" width="25.5" height="15.5" rx="5" fill={`url(#${pineId})`} />
+      <rect x="34" y="46" width="11" height="2.4" rx="1.2" fill="rgba(255,255,255,0.45)" />
     </svg>
   );
 }
