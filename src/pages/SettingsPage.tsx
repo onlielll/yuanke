@@ -22,7 +22,8 @@ import {
   setWebWorkerBaseUrl,
 } from "@/lib/tauri";
 import { cn, extractErrorMessage, formatBytes } from "@/lib/utils";
-import type { AiProviderId, UpdateCheckResult } from "@/types/ipc";
+import type { AiProviderId } from "@/types/ipc";
+import { checkWebVersion } from "@/lib/webVersionCheck";
 import {
   Badge,
   Button,
@@ -49,7 +50,10 @@ const PROVIDER_KEY_URL: Partial<Record<AiProviderId, { label: string; url: strin
   },
 };
 
-export function SettingsPage() {
+export function SettingsPage({ desktopUpdates, onWebUpdate }: {
+  desktopUpdates: React.ReactNode;
+  onWebUpdate: () => void;
+}) {
   const queryClient = useQueryClient();
 
   const statusQuery = useQuery({
@@ -87,8 +91,7 @@ export function SettingsPage() {
   const [cacheMsg, setCacheMsg] = React.useState<string | null>(null);
 
   const [updateBusy, setUpdateBusy] = React.useState(false);
-  const [updateInfo, setUpdateInfo] = React.useState<UpdateCheckResult | null>(null);
-  const [updateErr, setUpdateErr] = React.useState<string | null>(null);
+  const [webCheckMessage, setWebCheckMessage] = React.useState("");
 
   React.useEffect(() => {
     if (!aiConfigQuery.data) return;
@@ -226,16 +229,12 @@ export function SettingsPage() {
 
   const handleCheckUpdate = async () => {
     setUpdateBusy(true);
-    setUpdateErr(null);
-    setUpdateInfo(null);
-    try {
-      const res = await api.checkForUpdates();
-      setUpdateInfo(res);
-    } catch (e) {
-      setUpdateErr(extractErrorMessage(e));
-    } finally {
-      setUpdateBusy(false);
-    }
+    setWebCheckMessage("");
+    const result = await checkWebVersion(__APP_BUILD_ID__);
+    if (result === "available") onWebUpdate();
+    if (result === "current") setWebCheckMessage("当前已是最新版本");
+    if (result === "unavailable") setWebCheckMessage("暂时无法检查更新，请稍后再试。");
+    setUpdateBusy(false);
   };
 
   const status = statusQuery.data;
@@ -718,7 +717,7 @@ export function SettingsPage() {
               <div className="flex items-center gap-2">
                 <h3 className="text-[14px] font-semibold text-foreground">源课 · YuanKe</h3>
                 <Badge tone="neutral" className="font-mono">
-                  v0.3.0
+                  v{__APP_VERSION__}
                 </Badge>
               </div>
               <p className="mt-0.5 text-xs text-muted">
@@ -727,10 +726,12 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" disabled={updateBusy} onClick={handleCheckUpdate}>
-              <RefreshCw className={cn("h-3.5 w-3.5", updateBusy && "animate-spin")} />
-              检查更新
-            </Button>
+            {!isDesktop && (
+              <Button variant="outline" size="sm" disabled={updateBusy} onClick={handleCheckUpdate}>
+                <RefreshCw className={cn("h-3.5 w-3.5", updateBusy && "animate-spin")} />
+                {updateBusy ? "正在检查…" : "检查更新"}
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -742,39 +743,8 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {updateInfo && (
-          <div
-            className={cn(
-              "mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
-              updateInfo.hasUpdate
-                ? "border-accent/30 bg-accent-soft/45 text-foreground"
-                : "border-ok/25 bg-ok-soft/40 text-ok"
-            )}
-          >
-            <div>
-              <span className="font-medium">{updateInfo.message}</span>
-              {updateInfo.hasUpdate && updateInfo.releaseNotes && (
-                <p className="mt-1 line-clamp-2 text-[11.5px] text-secondary">
-                  {updateInfo.releaseNotes}
-                </p>
-              )}
-            </div>
-            {updateInfo.hasUpdate && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => openExternalSafe(updateInfo.releaseUrl)}
-              >
-                前往下载 v{updateInfo.latestVersion}
-              </Button>
-            )}
-          </div>
-        )}
-        {updateErr && (
-          <div className="mt-3 rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
-            检查更新失败：{updateErr}
-          </div>
-        )}
+        {desktopUpdates}
+        {webCheckMessage && <p role="status" className="mt-2 text-xs text-muted">{webCheckMessage}</p>}
       </Card>
     </div>
   );

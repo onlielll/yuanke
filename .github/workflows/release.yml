@@ -13,6 +13,8 @@ jobs:
   publish-tauri:
     strategy:
       fail-fast: false
+      # Each target merges its artifacts into the same release manifest.
+      max-parallel: 1
       matrix:
         include:
           - platform: macos-latest
@@ -55,6 +57,7 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           tagName: v__VERSION__
           releaseName: "源课 YuanKe v__VERSION__"

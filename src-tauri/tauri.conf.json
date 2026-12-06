@@ -30,6 +30,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["app", "dmg", "nsis"],
     "resources": [
       "../THIRD_PARTY_NOTICES.txt"
@@ -50,6 +51,13 @@
         "displayLanguageSelector": false,
         "installMode": "currentUser"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM2RjRCRjMyMjNBRDIwMzQKUldRMElLMGpNci8weG4vYnBzZzJLaVgxRjFneE00UlZUL0N3OFlKNDFST2NteGhjVlBkWGUvSU0K",
+      "endpoints": ["https://github.com/onlielll/yuanke/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
     }
   }
 }

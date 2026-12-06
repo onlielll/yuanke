@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRightLeft,
-  ArrowUpCircle,
   BookMarked,
   Check,
   FolderKanban,
@@ -20,14 +19,17 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
+import { api, isTauriRuntime, onSyncProgress } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { useWatchlistSchedule } from "@/lib/watchlistQueries";
-import type { CourseItem, SyncProgressEvent, UpdateCheckResult } from "@/types/ipc";
+import type { CourseItem, SyncProgressEvent } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
 import type { TeacherLookupTarget } from "@/components/TeacherProfileModal";
-import { Button, Input, Modal, YuanKeLogo } from "@/components/ui/primitives";
+import { Input, YuanKeLogo } from "@/components/ui/primitives";
+import { checkWebVersion, startWebVersionMonitor } from "@/lib/webVersionCheck";
+import type { DesktopUpdater } from "@/lib/updater";
 
+const DesktopUpdates = React.lazy(() => import("@/components/DesktopUpdates"));
 const SearchPage = React.lazy(() =>
   import("@/pages/SearchPage").then(m => ({ default: m.SearchPage }))
 );
@@ -79,9 +81,8 @@ export default function App() {
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [renameText, setRenameText] = React.useState("");
 
-  // Silent startup update check
-  const [updateResult, setUpdateResult] = React.useState<UpdateCheckResult | null>(null);
-  const [updateModalOpen, setUpdateModalOpen] = React.useState(false);
+  const [updater, setUpdater] = React.useState<DesktopUpdater | null>(null);
+  const [webUpdate, setWebUpdate] = React.useState(false);
 
   // Zero-server cross-device sync modal
   const [syncModalOpen, setSyncModalOpen] = React.useState(false);
@@ -123,13 +124,22 @@ export default function App() {
   }, []);
 
   React.useEffect(() => {
-    // Non-blocking silent check for GitHub Releases once on launch
-    api
-      .checkForUpdates()
-      .then((res) => {
-        if (res.hasUpdate) setUpdateResult(res);
-      })
-      .catch(() => {});
+    if (!isTauriRuntime()) {
+      return startWebVersionMonitor(document, () => checkWebVersion(__APP_BUILD_ID__), () => setWebUpdate(true));
+    }
+    let disposed = false;
+    let timer: number | undefined;
+    void import("@/lib/updater").then(({ createDesktopUpdater }) => {
+      if (disposed) return;
+      const desktop = createDesktopUpdater({ checkFallback: api.checkForUpdates });
+      setUpdater(desktop);
+      void desktop.check();
+      timer = window.setInterval(desktop.check, 4 * 60 * 60_000);
+    });
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const statusQuery = useQuery({
@@ -500,20 +510,6 @@ export default function App() {
 
         {/* Clean Sidebar Footer */}
         <div className="mt-auto border-t border-border p-3 space-y-1.5">
-          {updateResult?.hasUpdate && (
-            <button
-              type="button"
-              onClick={() => setUpdateModalOpen(true)}
-              className="flex w-full items-center justify-between rounded-lg bg-accent-soft px-2.5 py-1.5 text-xs font-medium text-accent hover:brightness-95 cursor-pointer transition-all"
-            >
-              <span className="flex items-center gap-1.5">
-                <ArrowUpCircle className="h-3.5 w-3.5" />
-                新版本 v{updateResult.latestVersion}
-              </span>
-              <span>查看</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setTab("settings")}
@@ -588,6 +584,20 @@ export default function App() {
             </h1>
           </div>
           <div data-tauri-drag-region className="flex-1 h-full" />
+          {webUpdate && (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="shrink-0 rounded-lg bg-accent-soft px-2 py-1 text-xs text-accent hover:brightness-95"
+            >
+              发现新版本 · 点击刷新
+            </button>
+          )}
+          {updater && (
+            <React.Suspense fallback={null}>
+              <DesktopUpdates updater={updater} />
+            </React.Suspense>
+          )}
           {/* Mobile quick actions */}
           <div className="flex md:hidden shrink-0 items-center gap-1">
             {tab === "watchlist" && (
@@ -680,7 +690,12 @@ export default function App() {
               />
             )}
 
-            {tab === "settings" && <SettingsPage />}
+            {tab === "settings" && (
+              <SettingsPage
+                desktopUpdates={updater && <DesktopUpdates updater={updater} settings />}
+                onWebUpdate={() => setWebUpdate(true)}
+              />
+            )}
           </React.Suspense>
         </div>
 
@@ -804,33 +819,6 @@ export default function App() {
         </LazyOverlay>
       )}
 
-      {/* Update Release Modal */}
-      {updateResult && (
-        <Modal
-          open={updateModalOpen}
-          onClose={() => setUpdateModalOpen(false)}
-          title={`发现新版本 v${updateResult.latestVersion}`}
-          subtitle={`当前版本 v${updateResult.currentVersion}`}
-          maxWidth="max-w-lg"
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setUpdateModalOpen(false)}>
-                稍后再说
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => openExternalSafe(updateResult.releaseUrl)}
-              >
-                前往 GitHub 下载更新
-              </Button>
-            </>
-          }
-        >
-          <div className="whitespace-pre-wrap text-xs leading-relaxed text-secondary">
-            {updateResult.releaseNotes || "前往 GitHub Releases 查看更新内容并下载最新版安装包。"}
-          </div>
-        </Modal>
-      )}
     </div>
   );
 }
