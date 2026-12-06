@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Helvetica Neue", sans-serif;
@@ -39,6 +40,7 @@
   --warn: #825209;
   --warn-soft: rgba(130, 82, 9, 0.12);
   --bad: #b22a31;
+  --conflict-badge-fg: #ffffff;
   --bad-soft: rgba(178, 42, 49, 0.11);
   --shadow-card: 0 1px 3px rgba(43, 35, 28, 0.065), 0 1px 1px rgba(43, 35, 28, 0.03);
   --shadow-control: 0 1px 2px rgba(43, 35, 28, 0.11);
@@ -72,6 +74,7 @@
   --warn: #ebbb7e;
   --warn-soft: rgba(235, 187, 126, 0.15);
   --bad: #ff8e95;
+  --conflict-badge-fg: #211111;
   --bad-soft: rgba(255, 142, 149, 0.16);
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24);
   --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.22);
@@ -159,6 +162,16 @@ body {
 /* Timetable course palette & visual grammar */
 .period-band-divider {
   border-bottom-color: var(--band) !important;
+}
+
+.course-score-badge {
+  background-color: rgb(0 0 0 / 22%);
+  color: #ffffff;
+}
+
+.course-conflict-badge {
+  background-color: var(--bad);
+  color: var(--conflict-badge-fg);
 }
 
 .course-card-picked {

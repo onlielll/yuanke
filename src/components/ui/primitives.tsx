@@ -259,27 +259,17 @@ export const Select = React.forwardRef<
 ));
 Select.displayName = "Select";
 
-export function Modal({
-  open,
-  onClose,
-  title,
-  subtitle,
-  children,
-  footer,
-  maxWidth = "max-w-2xl",
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  subtitle?: string;
-  children: React.ReactNode;
-  footer?: React.ReactNode;
-  maxWidth?: string;
-}) {
-  const dialogRef = React.useRef<HTMLDivElement | null>(null);
+const overlayStack: HTMLElement[] = [];
 
-  React.useEffect(() => {
-    if (!open) return;
+export function useOverlay(open: boolean, onClose: () => void) {
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+  const closeRef = React.useRef(onClose);
+  React.useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
+
+  React.useLayoutEffect(() => {
+    const container = dialogRef.current;
+    if (!open || !container) return;
+    overlayStack.push(container);
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusables = () =>
       Array.from(
@@ -289,18 +279,16 @@ export function Modal({
       ).filter((el) => el.offsetParent !== null);
 
     // Move initial focus inside the modal if it's currently outside
-    requestAnimationFrame(() => {
-      const container = dialogRef.current;
-      if (!container) return;
-      if (!container.contains(document.activeElement)) {
-        const items = focusables();
-        (items[0] ?? container).focus();
-      }
-    });
+    if (!container.contains(document.activeElement)) {
+      (focusables()[0] ?? container).focus({ preventScroll: true });
+    }
 
     const handler = (e: KeyboardEvent) => {
+      if (overlayStack.at(-1) !== container) return;
       if (e.key === "Escape") {
-        onClose();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) closeRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -326,9 +314,33 @@ export function Modal({
     window.addEventListener("keydown", handler);
     return () => {
       window.removeEventListener("keydown", handler);
-      prevFocus?.focus?.();
+      const wasTop = overlayStack.at(-1) === container;
+      overlayStack.splice(overlayStack.indexOf(container), 1);
+      if (wasTop && prevFocus?.isConnected) prevFocus.focus({ preventScroll: true });
     };
-  }, [open, onClose]);
+  }, [open]);
+
+  return dialogRef;
+}
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  footer,
+  maxWidth = "max-w-2xl",
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  maxWidth?: string;
+}) {
+  const dialogRef = useOverlay(open, onClose);
 
   if (!open) return null;
 

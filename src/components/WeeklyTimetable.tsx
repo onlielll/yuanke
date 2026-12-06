@@ -14,24 +14,19 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, pushMergedBlocks, parityBadge, type GridBlock } from "@/lib/timetable";
+import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, buildScheduleGridBlocks, focusForBlock, matchesGroupName, parityBadge, type GridBlock } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
-import { isUnrecognizedCourse, slotsOverlap } from "@/lib/scheduleEngine";
+import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import type {
   CourseItem,
   OfferedClassView,
   ScheduleCourseEntry,
-  TimeSlot,
   WatchlistSchedulePayload,
 } from "@/types/ipc";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 
 const ROW_HEIGHT = 44;
-
-function slotKey(s: TimeSlot): string {
-  return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
-}
 
 function coursePaletteStyle(idx: number): React.CSSProperties {
   return {
@@ -42,15 +37,6 @@ function coursePaletteStyle(idx: number): React.CSSProperties {
     "--c-text": `var(--course-${idx}-text)`,
     "--c-ring": `var(--course-${idx}-ring)`,
   } as React.CSSProperties;
-}
-
-function matchesGroupName(jxbzc: string, groupName: string): boolean {
-  const target = groupName.trim();
-  if (!target || !jxbzc) return false;
-  return jxbzc
-    .split(/[;；]/)
-    .map((s) => s.trim())
-    .some((name) => name === target);
 }
 
 export function WeeklyTimetable({
@@ -72,7 +58,10 @@ export function WeeklyTimetable({
   onCompareCourses: (courses: CourseItem[]) => void;
   onRemoveCode: (code: string) => Promise<void>;
 }) {
-  const [activeCode, setActiveCode] = React.useState<string | null>(null);
+  const [focus, setFocus] = React.useState<{ activeCode: string | null; candidateJxbId?: string }>({ activeCode: null });
+  const { activeCode } = focus;
+  const setActiveCode = (code: string | null) => setFocus({ activeCode: code });
+  const focusBlock = (block: GridBlock) => setFocus(previous => focusForBlock(previous.activeCode, block));
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
   const [mobileShelfOpen, setMobileShelfOpen] = React.useState(false);
   const [mobileViewMode, setMobileViewMode] = React.useState<"day" | "week">("day");
@@ -89,193 +78,15 @@ export function WeeklyTimetable({
 
   const colors = React.useMemo(() => courseColorMap(schedule.entries), [schedule.entries]);
 
-  const toggleCourseFocus = React.useCallback((code: string) => {
-    setActiveCode((prev) => (prev === code ? null : code));
-  }, []);
-
-  // Build grid blocks:
-  // 1. If a course has a picked teaching class -> place its exact slots on the grid (solid accent).
-  // 2. If not picked yet, and all offered classes share a single fixed schedule pattern -> place on the grid as "固定时段·待选老师".
-  // 3. If a course has multiple schedule patterns -> also place a smart conflict-free highest-rated preview class onto the grid
-  //    as a distinct amber dashed card ("多时段可选"), AND keep it in the top quick-switch shelf!
   const { gridBlocks, flexibleEntries, visibleDays } = React.useMemo(() => {
-    const blocks: GridBlock[] = [];
-    const flexible: ScheduleCourseEntry[] = [];
-    const occupiedSlots: TimeSlot[] = [];
-    const multiPending: Array<{
-      entry: ScheduleCourseEntry;
-      candidates: OfferedClassView[];
-      patternCount: number;
-    }> = [];
-
-    for (const entry of schedule.entries) {
-      const picked = entry.offeredClasses.find((c) => c.picked);
-      if (picked) {
-        if (!picked.lesson.timeSlots.length) {
-          flexible.push(entry);
-          continue;
-        }
-        occupiedSlots.push(...picked.lesson.timeSlots);
-        pushMergedBlocks(blocks,
-          {
-            code: entry.code,
-            courseName: entry.courseName || entry.code,
-            pickedTeacher: picked.lesson.mainTeacher || picked.lesson.teachers,
-            teacherCount: entry.offeredClasses.length,
-            bestScore: picked.matchedCourse?.rating.score ?? null,
-            totalReviews: picked.matchedCourse?.rating.count ?? 0,
-            isPicked: true,
-            slotMode: "picked",
-            hasConflict: picked.conflictsWith.length > 0,
-            entry,
-          },
-          picked.lesson.timeSlots,
-          `${entry.code}-${picked.lesson.jxbId}`
-        );
-        continue;
-      }
-
-      // Check if classes (preferring this major's recommended group when bound) share a single fixed schedule pattern
-      const classesWithSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-      const groupClasses = schedule.groupName
-        ? classesWithSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, schedule.groupName))
-        : [];
-      const candidateClasses = groupClasses.length > 0 ? groupClasses : classesWithSlots;
-      if (candidateClasses.length > 0) {
-        const patterns = new Set(
-          candidateClasses.map((c) =>
-            c.lesson.timeSlots
-              .map(slotKey)
-              .sort()
-              .join("|")
-          )
-        );
-        if (patterns.size === 1) {
-          const rep = candidateClasses[0];
-          const singleTeacher =
-            candidateClasses.length === 1
-              ? rep.lesson.mainTeacher || rep.lesson.teachers || null
-              : null;
-          const hasConflict = rep.conflictsWith.length > 0 ||
-            rep.lesson.timeSlots.some(s => occupiedSlots.some(o => slotsOverlap(s, o)));
-          occupiedSlots.push(...rep.lesson.timeSlots);
-          pushMergedBlocks(blocks,
-            {
-              code: entry.code,
-              courseName: entry.courseName || entry.code,
-              pickedTeacher: singleTeacher ? `${singleTeacher}（推荐）` : null,
-              teacherCount: candidateClasses.length,
-              bestScore: singleTeacher ? rep.matchedCourse?.rating.score ?? null : entry.bestOfferedScore,
-              totalReviews: singleTeacher ? rep.matchedCourse?.rating.count ?? 0 : entry.totalReviews,
-              isPicked: false,
-              slotMode: "fixed",
-              hasConflict,
-              entry,
-            },
-            rep.lesson.timeSlots,
-            `${entry.code}-fixed`
-          );
-          continue;
-        }
-
-        // Multi-slot course: queue for smart preview placement after fixed/picked slots are recorded
-        flexible.push(entry);
-        multiPending.push({ entry, candidates: candidateClasses, patternCount: patterns.size });
-        continue;
-      }
-
-      flexible.push(entry);
-    }
-
-    // Place a conflict-free highest-rated preview slot onto the grid for each multi-slot course
-    for (const item of multiPending) {
-      const hasOccupiedConflict = (cls: OfferedClassView) =>
-        cls.conflictsWith.length > 0 ||
-        cls.lesson.timeSlots.some((s) => occupiedSlots.some((o) => slotsOverlap(s, o)));
-
-      const sorted = [...item.candidates].sort((a, b) => {
-        const aConf = hasOccupiedConflict(a) ? 1 : 0;
-        const bConf = hasOccupiedConflict(b) ? 1 : 0;
-        if (aConf !== bConf) return aConf - bConf;
-        const aScore = a.matchedCourse?.rating.score ?? 0;
-        const bScore = b.matchedCourse?.rating.score ?? 0;
-        if (bScore !== aScore) return bScore - aScore;
-        const aCount = a.matchedCourse?.rating.count ?? 0;
-        const bCount = b.matchedCourse?.rating.count ?? 0;
-        return bCount - aCount;
-      });
-      const preview = sorted[0];
-      if (!preview) continue;
-      const baseOccupied = [...occupiedSlots];
-      const hasBaseConflict = (cls: OfferedClassView) =>
-        cls.conflictsWith.length > 0 ||
-        cls.lesson.timeSlots.some((s) => baseOccupied.some((o) => slotsOverlap(s, o)));
-      const hasConflict = hasBaseConflict(preview);
-      occupiedSlots.push(...preview.lesson.timeSlots);
-      const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
-      pushMergedBlocks(blocks,
-        {
-          code: item.entry.code,
-          courseName: item.entry.courseName || item.entry.code,
-          pickedTeacher: previewTeacher
-            ? `${previewTeacher} · ${item.candidates.length}班可换`
-            : `${item.candidates.length} 个班次可选`,
-          teacherCount: item.candidates.length,
-          bestScore: preview.matchedCourse?.rating.score ?? null,
-          totalReviews: preview.matchedCourse?.rating.count ?? 0,
-          isPicked: false,
-          slotMode: "multi_preview",
-          patternCount: item.patternCount,
-          hasConflict,
-          entry: item.entry,
-        },
-        preview.lesson.timeSlots,
-        `${item.entry.code}-preview-${preview.lesson.jxbId}`
-      );
-
-      // When the user focuses this multi-slot course, also reveal its other distinct candidate time patterns
-      // on the timetable (up to 6 extra patterns) so they can visually compare all options at once.
-      if (activeCode === item.entry.code) {
-        const seenPatterns = new Set<string>([
-          preview.lesson.timeSlots.map(slotKey).sort().join("|"),
-        ]);
-        let added = 0;
-        for (const alt of sorted.slice(1)) {
-          if (added >= 6) break;
-          if (alt.lesson.timeSlots.length === 0) continue;
-          const pKey = alt.lesson.timeSlots.map(slotKey).sort().join("|");
-          if (seenPatterns.has(pKey)) continue;
-          seenPatterns.add(pKey);
-          added += 1;
-          const altTeacher = alt.lesson.mainTeacher || alt.lesson.teachers || "";
-          pushMergedBlocks(blocks,
-            {
-              code: item.entry.code,
-              courseName: item.entry.courseName || item.entry.code,
-              pickedTeacher: altTeacher ? `${altTeacher} · 备选时段` : "备选时段",
-              teacherCount: item.candidates.length,
-              bestScore: alt.matchedCourse?.rating.score ?? null,
-              totalReviews: alt.matchedCourse?.rating.count ?? 0,
-              isPicked: false,
-              slotMode: "multi_preview",
-              patternCount: item.patternCount,
-              hasConflict: hasBaseConflict(alt),
-              entry: item.entry,
-            },
-            alt.lesson.timeSlots,
-            `${item.entry.code}-alt-${alt.lesson.jxbId}`
-          );
-        }
-      }
-    }
-
-    const maxDay = blocks.reduce((m, b) => Math.max(m, b.day), 5);
+    const gridBlocks = buildScheduleGridBlocks(schedule, activeCode);
+    const fixedCodes = new Set(gridBlocks.filter(block => block.slotMode !== "multi_preview").map(block => block.code));
     return {
-      gridBlocks: blocks,
-      flexibleEntries: flexible,
-      visibleDays: Math.min(7, Math.max(5, maxDay)),
+      gridBlocks,
+      flexibleEntries: schedule.entries.filter(entry => !fixedCodes.has(entry.code)),
+      visibleDays: Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5)),
     };
-  }, [schedule.entries, schedule.groupName, activeCode]);
+  }, [schedule, activeCode]);
 
   React.useEffect(() => {
     if (selectedDay > visibleDays) {
@@ -510,7 +321,7 @@ export function WeeklyTimetable({
                         <button
                           key={block.key}
                           type="button"
-                          onClick={() => toggleCourseFocus(block.code)}
+                          onClick={() => focusBlock(block)}
                           style={coursePaletteStyle(colorIdx)}
                           className={cn(
                             "flex w-full items-stretch gap-3 rounded-xl p-3 text-left transition-all cursor-pointer",
@@ -572,7 +383,7 @@ export function WeeklyTimetable({
                               </div>
                               {block.bestScore !== null && block.totalReviews > 0 && (
                                 isSolid ? (
-                                  <span className="shrink-0 rounded-md bg-white/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                                  <span className="course-score-badge shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold">
                                     {block.bestScore.toFixed(1)}
                                   </span>
                                 ) : (
@@ -607,7 +418,7 @@ export function WeeklyTimetable({
                             </div>
                             <div className="flex items-center gap-1.5 pt-0.5">
                               {block.hasConflict ? (
-                                <Badge tone="bad">! 撞课冲突</Badge>
+                                <span className="course-conflict-badge rounded-md px-2 py-0.5 text-[11px] font-semibold">! 撞课冲突</span>
                               ) : block.slotMode === "picked" ? (
                                 <span className="inline-flex items-center rounded-md bg-white/18 px-2 py-0.5 text-[11px] font-medium text-white">
                                   已选定
@@ -734,11 +545,11 @@ export function WeeklyTimetable({
                             tabIndex={0}
                             aria-pressed={isSelected}
                             title={`${block.courseName} · ${block.pickedTeacher || `${block.teacherCount}位老师可选`}${block.weeksText ? ` · ${block.weeksText}` : ""}${block.location ? ` · ${block.location}` : ""}`}
-                            onClick={() => toggleCourseFocus(block.code)}
+                            onClick={() => focusBlock(block)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
+                              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                                 e.preventDefault();
-                                toggleCourseFocus(block.code);
+                                focusBlock(block);
                               }
                             }}
                             style={{
@@ -779,7 +590,7 @@ export function WeeklyTimetable({
                             <div className="min-w-0 pr-2">
                               <div className="flex items-start gap-1 min-w-0">
                                 {block.hasConflict && (
-                                  <span className="mt-0.5 shrink-0 rounded bg-bad px-1 text-[9.5px] font-semibold leading-tight text-white">
+                                  <span className="mt-0.5 shrink-0 rounded course-conflict-badge px-1 text-[9.5px] font-semibold leading-tight">
                                     ! 撞课
                                   </span>
                                 )}
@@ -833,7 +644,7 @@ export function WeeklyTimetable({
                                     className={cn(
                                       "shrink-0 rounded px-1 py-0.2 font-mono font-semibold",
                                       isSolid
-                                        ? "bg-white/20 text-white"
+                                        ? "course-score-badge"
                                         : block.hasConflict
                                           ? "bg-surface/90 text-bad"
                                           : "bg-ok-soft text-ok"
@@ -860,6 +671,7 @@ export function WeeklyTimetable({
           <div className="hidden xl:block">
             <CourseSlotInspector
               entry={activeEntry}
+              focus={focus}
               canIdentifyCodes={canIdentifyCodes}
               groupName={schedule.groupName}
               busyJxb={busyJxb}
@@ -893,6 +705,7 @@ export function WeeklyTimetable({
             <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               <CourseSlotInspector
                 entry={activeEntry}
+                focus={focus}
                 canIdentifyCodes={canIdentifyCodes}
                 groupName={schedule.groupName}
                 busyJxb={busyJxb}
@@ -919,6 +732,7 @@ export function WeeklyTimetable({
 
 function CourseSlotInspector({
   entry,
+  focus,
   canIdentifyCodes,
   groupName,
   busyJxb,
@@ -932,6 +746,7 @@ function CourseSlotInspector({
   onRemoveCode,
 }: {
   entry: ScheduleCourseEntry;
+  focus: { candidateJxbId?: string };
   canIdentifyCodes: boolean;
   groupName: string;
   busyJxb: string | null;
@@ -951,6 +766,20 @@ function CourseSlotInspector({
   React.useEffect(() => {
     setShowOtherGroups(false);
   }, [entry.code]);
+
+  React.useLayoutEffect(() => {
+    const target = entry.offeredClasses.find(c => c.lesson.jxbId === focus.candidateJxbId);
+    if (!target) return;
+    if (target.conflictsWith.length) setOnlyNonConflicting(false);
+    if (groupName && !matchesGroupName(target.lesson.jxbzc, groupName)) setShowOtherGroups(true);
+  }, [entry, focus, groupName]);
+
+  const highlighted = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (highlighted.current?.getClientRects().length) {
+      highlighted.current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [focus, showOtherGroups, onlyNonConflicting]);
 
   const { majorOffered, otherOffered, hasGroupSplit } = React.useMemo(() => {
     const filtered = [...entry.offeredClasses].filter(
@@ -1120,6 +949,7 @@ function CourseSlotInspector({
                 <OfferedClassCard
                   key={oc.lesson.jxbId}
                   oc={oc}
+                  highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
                   courseSynced={entry.allCachedCourses.length > 0}
                   isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
                   busy={busyJxb !== null}
@@ -1156,6 +986,7 @@ function CourseSlotInspector({
                       <OfferedClassCard
                         key={oc.lesson.jxbId}
                         oc={oc}
+                        highlightRef={focus.candidateJxbId === oc.lesson.jxbId ? highlighted : undefined}
                         courseSynced={entry.allCachedCourses.length > 0}
                         isMajorGroup={false}
                         busy={busyJxb !== null}
@@ -1178,6 +1009,7 @@ function CourseSlotInspector({
 
 function OfferedClassCard({
   oc,
+  highlightRef,
   courseSynced,
   isMajorGroup,
   busy,
@@ -1187,6 +1019,7 @@ function OfferedClassCard({
   onOpenTeacher,
 }: {
   oc: OfferedClassView;
+  highlightRef?: React.RefObject<HTMLDivElement | null>;
   courseSynced: boolean;
   isMajorGroup: boolean;
   busy: boolean;
@@ -1201,8 +1034,10 @@ function OfferedClassCard({
 
   return (
     <div
+      ref={highlightRef}
       className={cn(
         "p-3.5 transition-colors",
+        highlightRef && "bg-accent-soft ring-2 ring-inset ring-accent",
         oc.picked && "bg-accent-soft/45"
       )}
     >

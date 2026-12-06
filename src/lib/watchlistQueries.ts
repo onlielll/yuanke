@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api, isTauriRuntime } from "@/lib/tauri";
 import { webApi } from "@/lib/webApi";
 import type { WatchlistSchedulePayload, WatchlistSummary } from "@/types/ipc";
@@ -69,5 +69,11 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null) {
     return () => window.removeEventListener("online", recover);
   }, [client, schedule, scheduleQuery.dataUpdatedAt]);
 
-  return { catalogQuery, schedule };
+  const recoveringRatings = useIsFetching({ queryKey: [...ratingRecoveryKey, plan?.id] }) > 0;
+  const recoveringCatalog = !!plan?.codeCount && (
+    (!schedule && (catalogQuery.isFetching || scheduleQuery.isPending) && !catalogQuery.isError) ||
+    (!!term && !schedule?.catalogSynced && (catalogQuery.isFetching || scheduleQuery.isFetching))
+  );
+  const recovering = recoveringCatalog || recoveringRatings;
+  return { catalogQuery, schedule, recovering };
 }

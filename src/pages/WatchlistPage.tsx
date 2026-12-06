@@ -49,6 +49,7 @@ const ExportDialog = React.lazy(() =>
 
 export function WatchlistPage({
   catalogQuery,
+  recovering,
   schedule,
   activeWatchlistId,
   hasJcourseKey,
@@ -82,7 +83,6 @@ export function WatchlistPage({
   const [importOpen, setImportOpen] = React.useState(false);
   const [importInitialTab, setImportInitialTab] = React.useState<ImportTab>("catalog");
   const [isOnboardingImport, setIsOnboardingImport] = React.useState(false);
-  const onboardingCheckedRef = React.useRef(false);
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportInitialTab, setExportInitialTab] = React.useState<"ai_pack" | "excel">("ai_pack");
   const [toolsOpen, setToolsOpen] = React.useState(false);
@@ -130,22 +130,6 @@ export function WatchlistPage({
     () => new Map(schedule?.entries.map((entry) => [entry.code, entry])),
     [schedule]
   );
-
-  // First-launch onboarding: when the default watchlist is empty, automatically guide the user to pick their major
-  React.useEffect(() => {
-    if (onboardingCheckedRef.current || !detail) return;
-    onboardingCheckedRef.current = true;
-    if (detail.totalCodes > 0) return;
-    try {
-      if (localStorage.getItem("yuanke_onboarding_seen_v1")) return;
-      localStorage.setItem("yuanke_onboarding_seen_v1", "1");
-    } catch {
-      // ignore storage errors
-    }
-    setImportInitialTab("catalog");
-    setIsOnboardingImport(true);
-    setImportOpen(true);
-  }, [detail]);
 
   const openImportDialog = (tab: ImportTab, onboarding = false) => {
     setImportInitialTab(tab);
@@ -424,11 +408,11 @@ export function WatchlistPage({
           <Button
             variant="outline"
             className="shrink-0"
-            disabled={isSyncRunning || !detail || detail.totalCodes === 0}
+            disabled={recovering || isSyncRunning || !detail || detail.totalCodes === 0}
             onClick={() => runSyncCodes(null, false)}
           >
-            <RefreshCw className={cn("h-3.5 w-3.5", isSyncRunning && "animate-spin")} />
-            同步评分
+            <RefreshCw className={cn("h-3.5 w-3.5", (isSyncRunning || recovering) && "animate-spin")} />
+            {recovering ? "恢复中…" : "同步评分"}
           </Button>
           <Button
             variant="outline"

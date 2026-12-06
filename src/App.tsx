@@ -175,7 +175,7 @@ export default function App() {
     }
   }, [activeWatchlist, watchlistsQuery.data]);
 
-  const { catalogQuery, schedule } = useWatchlistSchedule(activeWatchlist);
+  const { catalogQuery, schedule, recovering } = useWatchlistSchedule(activeWatchlist);
 
   // Compute live sidebar plan stats (credits, picked courses, conflicts)
   const planStats = React.useMemo(() => {
@@ -198,6 +198,8 @@ export default function App() {
       conflictCount,
     };
   }, [schedule, activeWatchlist?.codeCount]);
+
+  const statsUnavailable = recovering || !schedule || (!!activeWatchlist?.termId && !schedule.catalogSynced);
 
   const handleCreateWatchlist = async () => {
     const name = newListName.trim();
@@ -266,7 +268,7 @@ export default function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
       {/* Native-Style Rich macOS Sidebar (collapsible on desktop, bottom tab bar on mobile) */}
       {!sidebarCollapsed && (
-      <aside className="hidden md:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
+      <aside data-plan-sidebar className="hidden md:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
         {/* Top macOS traffic-light drag bar */}
         <div data-tauri-drag-region className="h-10 shrink-0" />
 
@@ -473,7 +475,9 @@ export default function App() {
             <div className="mx-1 rounded-xl border border-border bg-surface/75 p-3 text-xs space-y-2">
               <div className="flex items-center justify-between text-[11px] font-medium text-muted">
                 <span>当前方案速览</span>
-                {!schedule?.catalogSynced && activeWatchlist?.termId ? (
+                {recovering ? (
+                  <span role="status">恢复中…</span>
+                ) : !schedule?.catalogSynced && activeWatchlist?.termId ? (
                   <span className="text-muted">等待课程目录</span>
                 ) : planStats.conflictCount > 0 ? (
                   <span className="inline-flex items-center gap-1 text-bad">
@@ -487,13 +491,13 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="font-mono text-sm font-semibold text-foreground">
-                    {planStats.totalCredits.toFixed(1)}
+                    {statsUnavailable ? "—" : planStats.totalCredits.toFixed(1)}
                   </div>
                   <div className="text-[10.5px] text-muted">已排学分</div>
                 </div>
                 <div>
                   <div className="font-mono text-sm font-semibold text-foreground">
-                    {planStats.pickedCount}
+                    {statsUnavailable ? "—" : planStats.pickedCount}
                     <span className="text-[11px] font-normal text-muted">
                       /{planStats.totalCodes}
                     </span>
@@ -601,7 +605,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="shrink-0 rounded-lg bg-accent-soft px-2 py-1 text-xs text-accent hover:brightness-95"
+              className="hidden md:block shrink-0 rounded-lg bg-accent-soft px-2 py-1 text-xs text-accent hover:brightness-95"
             >
               发现新版本 · 点击刷新
             </button>
@@ -667,12 +671,19 @@ export default function App() {
             </button>
           </div>
         </header>
+        {webUpdate && (
+          <button type="button" onClick={() => window.location.reload()}
+            className="shrink-0 bg-accent-soft px-3 py-1 text-center text-xs text-accent md:hidden">
+            有更新 · 点此刷新
+          </button>
+        )}
 
         {/* Scroll container with scrollbar-gutter: stable so content NEVER shifts horizontally */}
         <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 md:px-6 md:py-5 md:pb-5">
           {tab === "watchlist" && (
             <WatchlistPage
               catalogQuery={catalogQuery}
+              recovering={recovering}
               schedule={schedule}
               activeWatchlistId={activeWatchlist?.id ?? null}
               hasJcourseKey={hasJcourseKey}
@@ -763,10 +774,7 @@ export default function App() {
             onClose={() => setDetailCourseId(null)}
             onSelectCourse={setDetailCourseId}
             onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
-            onCompareCourses={(list) => {
-              setDetailCourseId(null);
-              setCompareCourses(list);
-            }}
+            onCompareCourses={setCompareCourses}
             hasAiKey={activeAiConfigured}
             hasJcourseKey={hasJcourseKey}
             onOpenSettings={() => {
@@ -808,6 +816,7 @@ export default function App() {
             }}
             onOpenSettings={() => {
               setCompareCourses([]);
+              setDetailCourseId(null);
               setTab("settings");
             }}
           />

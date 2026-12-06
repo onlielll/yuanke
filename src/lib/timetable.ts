@@ -36,6 +36,8 @@ export interface GridBlock {
   isPicked: boolean;
   slotMode: "picked" | "fixed" | "multi_preview";
   patternCount?: number;
+  isAlternative?: boolean;
+  candidateJxbId?: string;
   hasConflict: boolean;
   entry: ScheduleCourseEntry;
 }
@@ -117,7 +119,7 @@ function slotKey(s: TimeSlot): string {
   return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
 }
 
-function matchesGroupName(jxbzc: string, groupName: string): boolean {
+export function matchesGroupName(jxbzc: string, groupName: string): boolean {
   const target = groupName.trim();
   if (!target || !jxbzc) return false;
   return jxbzc
@@ -138,7 +140,7 @@ function weekRanges(mask: number) {
   return ranges.length ? ranges.join("、") + "周" : "";
 }
 
-export function pushMergedBlocks(
+function pushMergedBlocks(
   blocks: GridBlock[],
   base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
   slots: TimeSlot[], keyPrefix: string,
@@ -161,7 +163,7 @@ export function pushMergedBlocks(
  * Compute standard weekly timetable blocks from a WatchlistSchedulePayload
  * (used by PNG image export from any tab without duplicating component state).
  */
-export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): GridBlock[] {
+export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, activeCode?: string | null): GridBlock[] {
   const blocks: GridBlock[] = [];
   const occupiedSlots: TimeSlot[] = [];
   const multiPending: Array<{
@@ -185,7 +187,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
           totalReviews: picked.matchedCourse?.rating.count ?? 0,
           isPicked: true,
           slotMode: "picked",
-          hasConflict: picked.conflictsWith.length > 0,
+          hasConflict: false,
           entry,
         },
         picked.lesson.timeSlots,
@@ -209,9 +211,6 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
           candidateClasses.length === 1
             ? rep.lesson.mainTeacher || rep.lesson.teachers || null
             : null;
-        const hasConflict =
-          rep.conflictsWith.length > 0 ||
-          rep.lesson.timeSlots.some((s) => occupiedSlots.some((o) => slotsOverlap(s, o)));
         occupiedSlots.push(...rep.lesson.timeSlots);
         pushMergedBlocks(blocks,
           {
@@ -223,7 +222,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
             totalReviews: singleTeacher ? rep.matchedCourse?.rating.count ?? 0 : entry.totalReviews,
             isPicked: false,
             slotMode: "fixed",
-            hasConflict,
+            hasConflict: false,
             entry,
           },
           rep.lesson.timeSlots,
@@ -250,29 +249,50 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
     });
     const preview = sorted[0];
     if (!preview) continue;
-    const hasConflict = hasOccupiedConflict(preview);
     occupiedSlots.push(...preview.lesson.timeSlots);
-    const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
-    pushMergedBlocks(blocks,
-      {
+    const addCandidate = (candidate: OfferedClassView, isAlternative: boolean) => {
+      const teacher = candidate.lesson.mainTeacher || candidate.lesson.teachers;
+      const label = isAlternative ? "备选时段" : `${item.candidates.length} 个班次可选`;
+      pushMergedBlocks(blocks, {
         code: item.entry.code,
         courseName: item.entry.courseName || item.entry.code,
-        pickedTeacher: previewTeacher
-          ? `${previewTeacher} · ${item.candidates.length}班可换`
-          : `${item.candidates.length} 个班次可选`,
+        pickedTeacher: teacher ? `${teacher} · ${label}` : label,
         teacherCount: item.candidates.length,
-        bestScore: preview.matchedCourse?.rating.score ?? null,
-        totalReviews: preview.matchedCourse?.rating.count ?? 0,
+        bestScore: candidate.matchedCourse?.rating.score ?? null,
+        totalReviews: candidate.matchedCourse?.rating.count ?? 0,
         isPicked: false,
         slotMode: "multi_preview",
         patternCount: item.patternCount,
-        hasConflict,
+        isAlternative,
+        candidateJxbId: candidate.lesson.jxbId,
+        hasConflict: false,
         entry: item.entry,
-      },
-      preview.lesson.timeSlots,
-      `${item.entry.code}-preview-${preview.lesson.jxbId}`
-    );
+      }, candidate.lesson.timeSlots, `${item.entry.code}-preview-${candidate.lesson.jxbId}`);
+    };
+    addCandidate(preview, false);
+    if (activeCode === item.entry.code) {
+      const seen = new Set([preview.lesson.timeSlots.map(slotKey).sort().join("|")]);
+      for (const candidate of sorted.slice(1)) {
+        const pattern = candidate.lesson.timeSlots.map(slotKey).sort().join("|");
+        if (seen.has(pattern)) continue;
+        addCandidate(candidate, true);
+        seen.add(pattern);
+        if (seen.size === 7) break;
+      }
+    }
   }
 
+  // Exploring an alternative does not change which classes occupy the timetable.
+  const scheduled = blocks.filter(block => !block.isAlternative);
+  for (const block of blocks) {
+    block.hasConflict = scheduled.some(other => other.code !== block.code && slotsOverlap(block, other));
+  }
   return blocks;
+}
+
+export function focusForBlock(activeCode: string | null, block: GridBlock) {
+  return {
+    activeCode: block.isAlternative || activeCode !== block.code ? block.code : null,
+    candidateJxbId: block.isAlternative ? block.candidateJxbId : undefined,
+  };
 }

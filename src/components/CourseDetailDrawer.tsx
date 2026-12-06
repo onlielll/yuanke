@@ -28,7 +28,7 @@ import { getWebReviewApiBaseUrl } from "@/lib/webApi";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
-import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
+import { Badge, Button, Card, Input, Select, useOverlay } from "@/components/ui/primitives";
 import { RatingBadge, RatingDistributionBars } from "@/components/RatingBadge";
 import { MarkdownView } from "@/components/MarkdownView";
 
@@ -159,14 +159,7 @@ export function CourseDetailDrawer({
     };
   }, [courseId]);
 
-  React.useEffect(() => {
-    if (courseId === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [courseId, onClose]);
+  const drawerRef = useOverlay(courseId !== null, onClose);
 
   const handleForceRefresh = async () => {
     if (!courseId || refreshing) return;
@@ -299,7 +292,7 @@ export function CourseDetailDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
+      <div ref={drawerRef} role="dialog" aria-modal="true" aria-label="课程详情" tabIndex={-1} className="flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
           <div className="min-w-0">
@@ -559,7 +552,10 @@ export function CourseDetailDrawer({
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => onCompareCourses(allTeachers.slice(0, 8))}
+                        onClick={event => {
+                          event.currentTarget.focus({ preventScroll: true });
+                          onCompareCourses(allTeachers.slice(0, 8));
+                        }}
                       >
                         <GitCompare className="h-3.5 w-3.5 text-accent" />
                         横向对比

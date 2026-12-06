@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { exportMenuPosition } from "@/lib/exportMenuPosition";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CalendarPlus,
@@ -32,26 +34,54 @@ export function TimetableExportButtons({
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [askDate, setAskDate] = useState(false);
   const [date, setDate] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const dateId = useId();
+
+  function closeMenu() {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }
 
   const hasScheduleCourses = (schedule?.entries.length ?? 0) > 0;
   const disabledAll = !hasScheduleCourses && !canExportExcel;
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!open || !menu || !trigger) return;
+    const sidebar = document.querySelector("[data-plan-sidebar]");
+    const position = () => {
+      const { left, top, width } = exportMenuPosition(
+        trigger.getBoundingClientRect(), document.documentElement.clientWidth, window.innerHeight,
+        menu.offsetHeight, sidebar?.getBoundingClientRect().right,
+      );
+      Object.assign(menu.style, { left: `${left}px`, top: `${top}px`, width: `${width}px` });
+    };
+    position();
+    menu.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    const observer = new ResizeObserver(position);
+    observer.observe(menu);
+    if (sidebar) observer.observe(sidebar);
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menu.contains(event.target) && !trigger.contains(event.target)) closeMenu();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeMenu();
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", keydown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", keydown);
     };
   }, [open]);
 
@@ -126,11 +156,12 @@ export function TimetableExportButtons({
   }
 
   return (
-    <div ref={containerRef} className="relative shrink-0">
+    <div className="shrink-0">
       <button
         type="button"
+        ref={triggerRef}
         disabled={disabledAll}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => open ? closeMenu() : setOpen(true)}
         aria-expanded={open}
         aria-haspopup="menu"
         className={cn(
@@ -151,10 +182,11 @@ export function TimetableExportButtons({
         />
       </button>
 
-      {open && (
+      {open && createPortal(
         <div
+          ref={menuRef}
           role="menu"
-          className="absolute right-0 top-full z-40 mt-1.5 w-68 rounded-xl border border-border bg-surface p-1.5 shadow-[0_8px_28px_rgba(32,30,28,0.12)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
+          className="fixed z-40 w-68 max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl border border-border bg-surface p-1.5 shadow-[0_8px_28px_rgba(32,30,28,0.12)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.45)]"
         >
           <button
             type="button"
@@ -203,7 +235,7 @@ export function TimetableExportButtons({
             role="menuitem"
             disabled={!!busy || !canExportExcel}
             onClick={() => {
-              setOpen(false);
+              closeMenu();
               onOpenExcel();
             }}
             className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
@@ -221,10 +253,11 @@ export function TimetableExportButtons({
 
           {askDate && (
             <div className="mt-1.5 border-t border-border px-2 pt-2 pb-1 space-y-1.5">
-              <label className="block text-[11px] font-medium text-secondary">
+              <label htmlFor={dateId} className="block text-[11px] font-medium text-secondary">
                 选择开学第一周的周一
               </label>
               <Input
+                id={dateId}
                 type="date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
@@ -245,7 +278,8 @@ export function TimetableExportButtons({
               <span>{message.text}</span>
             </div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
