@@ -74,13 +74,119 @@ impl CatalogClient {
     pub async fn lessons(&self, term_id: &str) -> Result<Vec<CatalogLesson>> {
         validate_term_id(term_id)?;
         let entries: Vec<LessonApi> = self.get(&format!("lessonData_{term_id}.json")).await?;
-        let mut lessons = BTreeMap::new();
-        for entry in entries {
-            let lesson = entry.into_lesson(term_id)?;
-            lessons.entry(lesson.jxb_id.clone()).or_insert(lesson);
-        }
-        Ok(lessons.into_values().collect())
+        aggregate_lessons(entries, term_id)
     }
+}
+
+fn aggregate_lessons(entries: Vec<LessonApi>, term_id: &str) -> Result<Vec<CatalogLesson>> {
+    let mut groups: BTreeMap<String, (CatalogLesson, Vec<LessonApi>)> = BTreeMap::new();
+    for row in entries {
+        let key = row.jxb_id.as_deref().unwrap_or("").trim();
+        if let Some((_, rows)) = groups.get_mut(key) {
+            rows.push(row);
+        } else {
+            let lesson = row.clone().into_lesson(term_id)?;
+            groups
+                .entry(lesson.jxb_id.clone())
+                .or_insert_with(|| (lesson, Vec::new()))
+                .1
+                .push(row);
+        }
+    }
+    Ok(groups
+        .into_values()
+        .map(|(mut lesson, rows)| {
+            lesson.time_slots = class_slots(&rows);
+            lesson
+        })
+        .collect())
+}
+
+fn class_slots(rows: &[LessonApi]) -> Vec<TimeSlot> {
+    let mut exact: Vec<TimeSlot> = Vec::new();
+    let mut descriptions = Vec::new();
+    for row in rows {
+        let room = row.cdmc.as_deref().unwrap_or("").trim();
+        let has_masks = matches!(row.xqj, Some(1..=7))
+            && row.jc.unwrap_or_default() & 0x3fff != 0
+            && row.zcd.unwrap_or_default() != 0;
+        if has_masks {
+            for mut slot in parse_schedule_slots("", "", "", row.xqj, row.jc, row.zcd) {
+                slot.location = room.to_owned();
+                if let Some(same) = exact.iter_mut().find(|s| {
+                    s.day == slot.day
+                        && s.start_period == slot.start_period
+                        && s.end_period == slot.end_period
+                        && s.location == room
+                }) {
+                    same.week_mask |= slot.week_mask;
+                } else {
+                    exact.push(slot);
+                }
+            }
+        }
+        let slots = parse_schedule_slots(
+            row.sksj.as_deref().unwrap_or(""),
+            if has_masks {
+                ""
+            } else {
+                row.jxdd.as_deref().unwrap_or("")
+            },
+            if has_masks { "" } else { room },
+            if has_masks { None } else { row.xqj },
+            row.jc,
+            row.zcd,
+        );
+        for slot in slots {
+            if !descriptions.contains(&slot) {
+                descriptions.push(slot);
+            }
+        }
+    }
+    // Some historical records only describe a meeting in the readable schedule.
+    let mut extra = Vec::new();
+    for slot in descriptions {
+        let mut runs: Vec<TimeSlot> = Vec::new();
+        for p in slot.start_period..=slot.end_period {
+            let mut missing = slot.week_mask;
+            for known in &mut exact {
+                if known.day == slot.day && (known.start_period..=known.end_period).contains(&p) {
+                    if known.week_mask == slot.week_mask {
+                        known.weeks_text.clone_from(&slot.weeks_text);
+                    }
+                    missing = if slot.weeks_text.is_empty() {
+                        0
+                    } else {
+                        missing & !known.week_mask
+                    };
+                }
+            }
+            if missing == 0 {
+                continue;
+            }
+            if let Some(last) = runs
+                .last_mut()
+                .filter(|s| s.end_period + 1 == p && s.week_mask == missing)
+            {
+                last.end_period = p;
+            } else {
+                runs.push(TimeSlot {
+                    start_period: p,
+                    end_period: p,
+                    week_mask: missing,
+                    weeks_text: if missing == slot.week_mask {
+                        slot.weeks_text.clone()
+                    } else {
+                        String::new()
+                    },
+                    ..slot.clone()
+                });
+            }
+        }
+        extra.extend(runs);
+    }
+    exact.extend(extra);
+    exact
 }
 
 #[derive(Deserialize)]
@@ -108,7 +214,7 @@ impl TryFrom<SemesterApi> for CatalogSemester {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct LessonApi {
     kch: String,
     kcmc: String,
@@ -192,8 +298,6 @@ impl LessonApi {
                     ])
                 )
             });
-        let time_slots =
-            parse_schedule_slots(&schedule_text, &jxdd, &cdmc, self.xqj, self.jc, self.zcd);
         let credit = self
             .xf
             .filter(|value| value.is_finite())
@@ -211,7 +315,7 @@ impl LessonApi {
             main_teacher_code: self.zjsgh.unwrap_or_default(),
             teachers: repair_teacher_name(teachers),
             schedule_text,
-            time_slots,
+            time_slots: Vec::new(),
             location: location.into(),
             campus: self.xqmc.unwrap_or_default(),
             jxbzc: self.jxbzc.unwrap_or_default(),
@@ -287,11 +391,13 @@ pub fn parse_schedule_slots(
     let fallback_weeks = zcd.unwrap_or(DEFAULT_WEEK_MASK);
     let locations: Vec<_> = jxdd.split([';', '；', '\n']).map(str::trim).collect();
     let rooms: Vec<_> = cdmc.split([';', '；', '\n']).map(str::trim).collect();
+    let segments = sksj.split([';', '；', '\n']).count();
+    let aligned = locations.len() == segments;
     let location = |index: usize| {
         locations
             .get(index)
-            .filter(|room| !room.is_empty())
-            .or_else(|| rooms.get(index))
+            .filter(|room| aligned && !room.is_empty())
+            .or_else(|| rooms.get(index).filter(|_| rooms.len() == segments))
             .or_else(|| (rooms.len() == 1).then(|| &rooms[0]))
             .copied()
             .unwrap_or("")
@@ -398,6 +504,57 @@ pub fn slots_conflict(a: &[TimeSlot], b: &[TimeSlot]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn real_classrooms_follow_each_rows_day_period_and_weeks() {
+        let file = std::fs::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../public/catalog/2026-2027_1.json"
+        ))
+        .unwrap();
+        let rows: Vec<LessonApi> = serde_json::from_reader(file).unwrap();
+        let lessons = aggregate_lessons(
+            rows.into_iter()
+                .filter(|r| r.kch == "ECE2700J" || r.kch == "MATH1560J")
+                .collect(),
+            "2026-2027_1",
+        )
+        .unwrap();
+        let meetings = |id: &str| {
+            let lesson = lessons.iter().find(|l| l.jxb_id == id).unwrap();
+            lesson
+                .time_slots
+                .iter()
+                .map(|s| {
+                    (
+                        s.day,
+                        s.start_period,
+                        s.end_period,
+                        s.week_mask,
+                        s.location.as_str(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            meetings("52B303BA8022B0F0E065F8163EE1DCCC"),
+            [
+                (1, 9, 10, 16383, "东上院212"),
+                (3, 9, 10, 1092, ""),
+                (3, 9, 10, 2184, "下院114"),
+                (3, 9, 10, 13107, "东上院315"),
+            ]
+        );
+        assert_eq!(
+            meetings("526015C2500E2491E065F8163EE1DCCC"),
+            [
+                (1, 1, 2, 8191, "东下院405"),
+                (3, 1, 2, 255, "东上院100"),
+                (3, 1, 2, 7936, "东中院1-107"),
+                (4, 11, 12, 2730, "下院115"),
+            ]
+        );
+    }
 
     #[test]
     fn validates_term_ids_before_request_paths_are_built() {
@@ -528,10 +685,9 @@ mod tests {
     #[test]
     fn converts_course_plus_rows_with_nullable_fields_and_stable_id_fallbacks() {
         let convert = |value| {
-            serde_json::from_value::<LessonApi>(value)
+            aggregate_lessons(vec![serde_json::from_value(value).unwrap()], "2026-2027_1")
                 .unwrap()
-                .into_lesson("2026-2027_1")
-                .unwrap()
+                .remove(0)
         };
         let lesson = convert(json!({
             "kch": " math 1205h ", "kcmc": "数学分析", "xf": " 3.5 ",

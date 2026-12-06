@@ -199,10 +199,10 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?;
-        if version.as_deref() != Some("2") {
+        if version.as_deref() != Some("3") {
             tx.execute_batch("DELETE FROM catalog_lessons;
                 UPDATE catalog_semesters SET installed_updated_at='', fetched_at='', lesson_count=0;")?;
-            set_setting(&tx, "catalog_parser_version", "2")?;
+            set_setting(&tx, "catalog_parser_version", "3")?;
         }
         ensure_watchlist(&tx)?;
         tx.commit()?;
@@ -968,14 +968,18 @@ impl Db {
 
     pub fn list_starred_courses(&self) -> Result<Vec<CourseItem>> {
         let mut stmt = self.connection.prepare_cached(&format!(
-            "SELECT {COURSE_COLUMNS}
-             FROM courses c INNER JOIN starred_courses s ON s.course_id = c.id
-             ORDER BY c.rating_score DESC, c.rating_count DESC, c.id"
+            "SELECT {COURSE_COLUMNS}, s.course_id AS saved_id
+             FROM starred_courses s LEFT JOIN courses c ON c.id = s.course_id
+             ORDER BY c.rating_score DESC, c.rating_count DESC, s.course_id"
         ))?;
-        let rows = stmt
-            .query_map([], course_from_row)?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+        let courses = stmt.query_map([], |row| {
+            if row.get::<_, Option<i64>>(0)?.is_some() {
+                course_from_row(row)
+            } else {
+                Ok(CourseItem { id: row.get("saved_id")?, starred: true, ..CourseItem::default() })
+            }
+        })?.collect::<rusqlite::Result<_>>()?;
+        Ok(courses)
     }
 
     pub fn courses_for_export(
@@ -1601,7 +1605,7 @@ mod tests {
         let courses = db.list_starred_courses().unwrap();
         assert_eq!(
             courses.iter().map(|course| course.id).collect::<Vec<_>>(),
-            [3, 2, 1]
+            [3, 2, 1, 99]
         );
         assert!(courses.iter().all(|course| course.starred));
         assert_eq!(
@@ -1613,7 +1617,9 @@ mod tests {
             (0, false)
         );
         assert!(!db.toggle_star_course(3).unwrap());
-        assert_eq!(db.list_starred_courses().unwrap().len(), 2);
+        assert_eq!(db.list_starred_courses().unwrap().len(), 3);
+        db.clear_cache("all").unwrap();
+        assert_eq!(db.list_starred_courses().unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2, 99]);
     }
 
     const TERM: &str = "2026-2027_1";
@@ -1913,7 +1919,10 @@ mod tests {
         assert!(db.add_star(42).unwrap());
         assert!(!db.add_star(42).unwrap());
         db.clear_cache("all").unwrap();
-        assert!(db.list_starred_courses().unwrap().is_empty());
+        let stars = db.list_starred_courses().unwrap();
+        assert_eq!(stars.len(), 1);
+        assert_eq!(stars[0].id, 42);
+        assert!(stars[0].starred && stars[0].summary_fetched_at.is_none());
         assert_eq!(db.read_star_ids().unwrap(), [42]);
         let exported = db
             .read_sync_plans()

@@ -14,25 +14,26 @@ function refreshSchedules(client: QueryClient) {
 }
 
 export async function recoverMissingRatings(client: QueryClient, schedule: WatchlistSchedulePayload) {
-  if (!schedule.catalogSynced || !schedule.entries.length || schedule.entries.some(entry =>
-    entry.allCachedCourses.some(course => course.rating.count > 0 && course.rating.score > 0))) return;
+  const codes = schedule.entries.filter(entry => !entry.allCachedCourses.some(course =>
+    course.rating.count > 0 && course.rating.score > 0)).map(entry => entry.code).sort();
+  if (!schedule.catalogSynced || !codes.length) return;
 
-  // Cache even an unsuccessful attempt until the next explicit cache clear.
   await client.fetchQuery({
-    queryKey: [...ratingRecoveryKey, schedule.watchlistId],
+    queryKey: [...ratingRecoveryKey, schedule.watchlistId, codes],
     staleTime: Infinity,
     gcTime: Infinity,
     retry: false,
     queryFn: async ({ signal }) => {
-      const codes = schedule.entries.map(entry => entry.code);
-      await webApi.syncWatchlistCodes(schedule.watchlistId, codes, true, signal).catch(() => {});
-      if (!signal.aborted) {
-        await Promise.all([
-          refreshSchedules(client),
-          client.invalidateQueries({ queryKey: ["watchlist-detail"] }),
-          client.invalidateQueries({ queryKey: ["cache-stats"] }),
-        ]);
+      const result = await webApi.syncWatchlistCodes(schedule.watchlistId, codes, true, signal);
+      if (result.failed || result.cancelled || signal.aborted) {
+        throw new Error("评分暂未更新，请稍后再试。");
       }
+      await Promise.all([
+        refreshSchedules(client),
+        client.invalidateQueries({ queryKey: ["watchlist-detail"] }),
+        client.invalidateQueries({ queryKey: ["cache-stats"] }),
+        client.invalidateQueries({ queryKey: ["starred-courses"] }),
+      ]);
       return true;
     },
   });
@@ -61,7 +62,11 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null) {
   });
   const schedule = scheduleQuery.data;
   useEffect(() => {
-    if (schedule && !isTauriRuntime()) void recoverMissingRatings(client, schedule).catch(() => {});
+    if (!schedule || isTauriRuntime()) return;
+    const recover = () => { void recoverMissingRatings(client, schedule).catch(() => {}); };
+    recover();
+    window.addEventListener("online", recover);
+    return () => window.removeEventListener("online", recover);
   }, [client, schedule, scheduleQuery.dataUpdatedAt]);
 
   return { catalogQuery, schedule };

@@ -43,7 +43,8 @@ export function StarredPage({
     });
   };
 
-  const selectedCourses = courses.filter((c) => selectedIds.has(c.id));
+  const availableCourses = courses.filter(c => c.code);
+  const selectedCourses = availableCourses.filter((c) => selectedIds.has(c.id));
 
   if (isLoading) {
     return (
@@ -85,11 +86,11 @@ export function StarredPage({
               对比已选（{selectedCourses.length}）
             </Button>
           )}
-          {courses.length >= 2 && selectedCourses.length < 2 && (
+          {availableCourses.length >= 2 && selectedCourses.length < 2 && (
             <Button
               variant="outline"
               size="sm"
-              onClick={() => onCompareCourses(courses.slice(0, 8))}
+              onClick={() => onCompareCourses(availableCourses.slice(0, 8))}
             >
               <GitCompare className="h-3.5 w-3.5 text-accent" />
               横向对比全部
@@ -114,6 +115,17 @@ export function StarredPage({
             </thead>
             <tbody>
               {courses.map((course) => {
+                if (!course.code) return (
+                  <tr key={course.id} className="border-b border-border/60">
+                    <td colSpan={6} className="px-4 py-3 text-secondary">
+                      星标已保留 · 课程 {course.id} 的信息待恢复
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Button variant="ghost" size="sm" onClick={() => onOpenCourse(course.id)}>查看课程</Button>
+                      <Button variant="ghost" size="sm" onClick={() => handleUnstar(course.id)}>取消星标</Button>
+                    </td>
+                  </tr>
+                );
                 const checked = selectedIds.has(course.id);
                 return (
                   <tr

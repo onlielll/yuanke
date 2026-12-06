@@ -71,6 +71,7 @@ test("空设备导入口令后再导出，方案身份、原始选班与星标�
   const exported = readSyncToken((await exportSyncToken()).token);
   assert.deepEqual(exported.plans, [snapshot]);
   assert.deepEqual(exported.stars, [321]);
+  assert.deepEqual((await api.listStarredCourses()).map(c => [c.id, c.starred, c.summaryFetchedAt]), [[321, true, null]]);
 });
 
 test("两处同时编辑不同方案均可保存，替换专业提交失败会保留原课号和选班", async () => {
@@ -171,6 +172,8 @@ test("网页密钥仅供保存时的服务地址使用，清空地址或更换�
 });
 
 test("评价正文、学期和评分一同更新，过期刷新失败或提交中止不会改动原缓存", async t => {
+  ls.set("yuanke_web_v1:review_base", "https://review.example");
+  t.after(() => ls.delete("yuanke_web_v1:review_base"));
   const course = { id: 7001, code: "CS7001", name: "课程", rating: { count: 1, distribution: [0,0,0,0,1] },
     offered_courses: [{ semester: { name: "秋季" } }], same_code_courses: [{ id: 7002, code: "CS7001", name: "同课" }] };
   let rejectReviews = false;

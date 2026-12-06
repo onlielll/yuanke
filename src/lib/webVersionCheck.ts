@@ -34,10 +34,23 @@ export function startWebVersionMonitor(
   };
   const onVisible = () => { if (page.visibilityState === "visible") void poll(); };
   page.addEventListener("visibilitychange", onVisible);
-  const timer = setInterval(poll, 30 * 60_000);
+  onVisible();
+  const timer = setInterval(onVisible, 30 * 60_000);
   return () => {
     stopped = true;
     page.removeEventListener("visibilitychange", onVisible);
     clearInterval(timer);
   };
+}
+
+export function handlePreloadError(event: Event, buildId: string, page: Window) {
+  const key = `yuanke:preload-reload:${buildId}`;
+  try {
+    if (page.sessionStorage.getItem(key)) return;
+    page.sessionStorage.setItem(key, "1");
+  } catch {
+    return;
+  }
+  page.location.reload();
+  event.preventDefault();
 }

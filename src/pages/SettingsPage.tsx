@@ -215,6 +215,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
       queryClient.invalidateQueries({ queryKey: ["watchlists"] });
       if (scope === "all") {
         queryClient.removeQueries({ queryKey: ratingRecoveryKey });
+        queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
         queryClient.invalidateQueries({ queryKey: ["catalog-semesters"] });
         queryClient.invalidateQueries({ queryKey: ["catalog-sync"] });
         queryClient.invalidateQueries({ queryKey: ["catalog-groups"] });

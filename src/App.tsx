@@ -1,5 +1,5 @@
 import React from "react";
-import { LazyOverlay } from "@/components/LazyOverlay";
+import { LazyOverlay, LazyRegion } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -94,11 +94,6 @@ export default function App() {
     if (match) {
       setInitialSyncToken(match[1]);
       setSyncModalOpen(true);
-      try {
-        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-      } catch {
-        // ignore history error
-      }
     }
   }, []);
 
@@ -612,9 +607,9 @@ export default function App() {
             </button>
           )}
           {updater && (
-            <React.Suspense fallback={null}>
+            <LazyRegion fallback={null}>
               <DesktopUpdates updater={updater} />
-            </React.Suspense>
+            </LazyRegion>
           )}
           {/* Mobile quick actions */}
           <div className="flex md:hidden shrink-0 items-center gap-1">
@@ -690,7 +685,7 @@ export default function App() {
             />
           )}
 
-          <React.Suspense fallback={<div role="status" className="min-h-full text-sm text-muted">正在打开页面…</div>}>
+          <LazyRegion key={tab} fallback={<div role="status" className="min-h-full text-sm text-muted">正在打开页面…</div>}>
             {tab === "search" && (
               <SearchPage
                 activeWatchlistId={activeWatchlist?.id ?? null}
@@ -714,7 +709,7 @@ export default function App() {
                 onWebUpdate={() => setWebUpdate(true)}
               />
             )}
-          </React.Suspense>
+          </LazyRegion>
         </div>
 
         {/* Mobile Bottom Tab Bar */}

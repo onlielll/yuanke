@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   publish-tauri:
+    outputs:
+      release-id: ${{ steps.release.outputs.releaseId }}
     strategy:
       fail-fast: false
       # Each target merges its artifacts into the same release manifest.
@@ -54,14 +56,38 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build and release Tauri bundles
+        id: release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
+          assetNamePattern: YuanKe_[version]_[platform]_[arch][setup][ext]
           tagName: v__VERSION__
           releaseName: "源课 YuanKe v__VERSION__"
           releaseBody: "查看下方附件下载对应系统安装包（macOS Apple Silicon 选 `aarch64.dmg`，Intel 选 `x64.dmg`，Windows 选 `x64-setup.exe`）。"
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  verify-updater-manifest:
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Verify updater assets in the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.publish-tauri.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          assets=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" | jq 'add')
+          manifest=$(jq -er '.[] | select(.name == "latest.json") | .url' <<< "$assets")
+          gh api -H 'Accept: application/octet-stream' "$manifest" > latest.json
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64; do
+            url=$(jq -er --arg p "$platform" '.platforms[$p].url | strings | select(test("\\S"))' latest.json)
+            jq -e --arg p "$platform" '.platforms[$p].signature | strings | select(test("\\S"))' latest.json > /dev/null
+            name=${url##*/}
+            jq -e --arg name "$name" 'any(.[]; .name == $name) and any(.[]; .name == ($name + ".sig"))' <<< "$assets" > /dev/null
+          done

@@ -70,7 +70,7 @@ export function buildCalendar(schedule: WatchlistSchedulePayload, firstDay: stri
         if (!(slot.weekMask & (1 << (week - 1)))) continue;
         const key = [week, slot.day, slot.startPeriod, slot.endPeriod].join("-");
         const meeting = meetings.get(key) ?? { slot, week, rooms: new Set<string>() };
-        const room = slot.location || lesson.location;
+        const room = slot.location;
         if (room) meeting.rooms.add(room);
         meetings.set(key, meeting);
       }

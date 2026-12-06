@@ -185,7 +185,7 @@ export async function applySyncBundle(bundle: SyncBundleV1) {
     // This cache lookup is an optimization only. A failed lookup falls back
     // to loading each course and cannot prevent the IDs from being restored.
     const cached = await api.listStarredCourses().catch(() => []);
-    const visible = new Set(cached.map(course => course.id));
+    const visible = new Set(cached.filter(course => course.code).map(course => course.id));
     for (const id of savedIds.filter(id => !visible.has(id))) {
       try {
         await api.getCourseDetail(id, false);

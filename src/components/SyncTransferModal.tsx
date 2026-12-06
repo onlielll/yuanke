@@ -56,6 +56,16 @@ export function SyncTransferModal({
     return () => { current = false; };
   }, [open, exportVersion]);
 
+  React.useEffect(() => {
+    if (!open || !initialToken || importInput !== initialToken ||
+        window.location.hash !== "#sync=" + initialToken) return;
+    try {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    } catch {
+      // The token remains usable even if the browser refuses a history update.
+    }
+  }, [open, initialToken, importInput]);
+
   const previewBundle = React.useMemo(() => {
     if (!importInput.trim()) return null;
     return decodeSyncToken(importInput);

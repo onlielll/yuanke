@@ -24,6 +24,7 @@ import {
   onAiChunk,
   openExternalSafe,
 } from "@/lib/tauri";
+import { getWebReviewApiBaseUrl } from "@/lib/webApi";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
@@ -99,7 +100,11 @@ export function CourseDetailDrawer({
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["course-detail", courseId],
-    queryFn: () => api.getCourseDetail(courseId!, false),
+    queryFn: async () => {
+      const detail = await api.getCourseDetail(courseId!, false);
+      if (detail.course.starred) void queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
+      return detail;
+    },
     enabled: courseId !== null,
   });
 
@@ -245,8 +250,9 @@ export function CourseDetailDrawer({
   }, [data]);
 
   const desktop = isTauriRuntime();
+  const webSummaryOnly = !desktop && !getWebReviewApiBaseUrl();
   const reviewsUnavailable = !!data && data.reviews.length === 0 &&
-    data.course.rating.count > 0 && (!desktop || !hasJcourseKey);
+    (webSummaryOnly || (desktop && data.course.rating.count > 0 && !hasJcourseKey));
 
   const semesters = React.useMemo(() => {
     if (!data) return [];
@@ -743,6 +749,21 @@ export function CourseDetailDrawer({
                   )}
                 </div>
 
+                {webSummaryOnly && (
+                  <Card className="p-4 text-xs leading-relaxed text-secondary">
+                    网页版当前提供公开评分摘要，完整评价正文请使用桌面端或等待评论服务上线。
+                    {APP_DOWNLOAD_URL && (
+                      <button type="button" className="ml-2 text-accent" onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}>
+                        下载桌面端
+                      </button>
+                    )}
+                    <button type="button" className="ml-2 text-accent"
+                      onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}>
+                      前往原站
+                    </button>
+                  </Card>
+                )}
+
                 {/* Keyword search + quick chips */}
                 {data.reviews.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -779,7 +800,7 @@ export function CourseDetailDrawer({
                 )}
 
                 {filteredReviews.length === 0 ? (
-                  reviewsUnavailable ? (
+                  webSummaryOnly && !data.reviews.length ? null : reviewsUnavailable ? (
                     <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
                       {/* Blurred unified review template preview */}
                       <div
@@ -806,23 +827,12 @@ export function CourseDetailDrawer({
                       </div>
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-surface/45 px-5 text-center backdrop-blur-[1px]">
                         <p className="text-xs font-medium text-foreground">
-                          {desktop ? "连接选课社区后可查看学生评价" : "网页端暂无法查看完整学生评价"}
+                          连接选课社区后可查看学生评价
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2">
-                          {desktop ? (
-                            <Button variant="primary" size="sm" onClick={onOpenSettings}>
-                              前往配置
-                            </Button>
-                          ) : APP_DOWNLOAD_URL && (
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                              下载应用
-                            </Button>
-                          )}
+                          <Button variant="primary" size="sm" onClick={onOpenSettings}>
+                            前往设置
+                          </Button>
                           <Button
                             variant="outline"
                             size="sm"

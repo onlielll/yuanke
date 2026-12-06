@@ -48,11 +48,13 @@ function parseScheduleText(text: string, jxdd: string, cdmc: string, day: number
   periods: number | null, weeks: number | null): TimeSlot[] {
   const slots: TimeSlot[] = [];
   const locations = jxdd.split(segments);
+  const parts = text.split(segments);
+  const aligned = locations.length === parts.length;
   const rooms = cdmc.split(segments);
   const location = (i: number) =>
-    locations[i]?.trim() || (rooms[i] ?? (rooms.length === 1 ? rooms[0] : "")).trim();
+    (aligned ? locations[i]?.trim() : "") || (rooms.length === 1 ? rooms[0] : rooms.length === parts.length ? rooms[i] : "").trim();
   let incomplete = false;
-  for (const [i, segment] of text.split(segments).entries()) {
+  for (const [i, segment] of parts.entries()) {
     const normalized = segment.normalize("NFKC").replace(/\s/g, "").replace(/[–—−]/g, "-").replace(/〜/g, "~");
     if (!normalized) continue;
     const match = normalized.match(schedule);
@@ -102,7 +104,83 @@ export function repairTeacherName(name: string): string {
   return name.replace(/Miko[？?]aj[？?]Bojańczyk/g, "Mikołaj Bojańczyk");
 }
 
-export function normalizeCatalogLesson(row: Record<string, unknown>, termId: string): CatalogLesson | null {
+type CatalogRow = Record<string, unknown>;
+
+// sksj describes the class as a whole. Only the numeric fields identify which
+// meeting cdmc belongs to. jxdd can omit empty rooms and lose alignment.
+function classSlots(rows: CatalogRow[]): TimeSlot[] {
+  const exact: TimeSlot[] = [];
+  const descriptions = new Map<string, TimeSlot[]>();
+  for (const row of rows) {
+    const day = unsigned(row.xqj, 7);
+    const periods = unsigned(row.jc);
+    const weeks = unsigned(row.zcd);
+    const room = String(row.cdmc ?? "").trim();
+    const hasMasks = !!(day && periods && (periods & 0x3fff) && weeks);
+    if (hasMasks) {
+      for (const slot of parseScheduleText("", "", "", day, periods, weeks)) {
+        slot.location = room;
+        const same = exact.find(s => s.day === day && s.startPeriod === slot.startPeriod &&
+          s.endPeriod === slot.endPeriod && s.location === room);
+        if (same) same.weekMask = (same.weekMask | slot.weekMask) >>> 0;
+        else exact.push(slot);
+      }
+    }
+    const description = String(row.sksj ?? "");
+    const slots = parseScheduleText(description, hasMasks ? "" : String(row.jxdd ?? ""),
+      hasMasks ? "" : room, hasMasks ? null : day, periods, weeks);
+    descriptions.set(JSON.stringify(slots), slots);
+  }
+  // Retain any readable times that have no corresponding numeric record.
+  const result = [...exact];
+  for (const slots of descriptions.values()) {
+    for (const slot of slots) {
+      let previous: TimeSlot | undefined;
+      for (let p = slot.startPeriod; p <= slot.endPeriod; p++) {
+        let missing = slot.weekMask;
+        for (const known of exact) {
+          if (known.day !== slot.day || p < known.startPeriod || p > known.endPeriod) continue;
+          if (known.weekMask === slot.weekMask) known.weeksText = slot.weeksText;
+          missing = slot.weeksText ? missing & ~known.weekMask : 0;
+        }
+        missing >>>= 0;
+        if (!missing) continue;
+        if (previous?.endPeriod === p - 1 && previous.weekMask === missing) previous.endPeriod = p;
+        else {
+          previous = { ...slot, startPeriod: p, endPeriod: p, weekMask: missing,
+            weeksText: missing === slot.weekMask ? slot.weeksText : "" };
+          result.push(previous);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+export function parseCatalogRows(rows: CatalogRow[], termId: string): Map<string, CatalogLesson> {
+  const groups = new Map<string, { lesson: CatalogLesson; rows: CatalogRow[] }>();
+  for (const row of rows) {
+    const lesson = lessonMetadata(row, termId);
+    if (!lesson) continue;
+    const group = groups.get(lesson.jxbId);
+    if (group) group.rows.push(row);
+    else groups.set(lesson.jxbId, { lesson, rows: [row] });
+  }
+  const lessons = new Map<string, CatalogLesson>();
+  for (const [id, { lesson, rows }] of groups) {
+    lesson.timeSlots = classSlots(rows);
+    lessons.set(id, lesson);
+  }
+  return lessons;
+}
+
+export function normalizeCatalogLesson(row: CatalogRow, termId: string): CatalogLesson | null {
+  const lesson = lessonMetadata(row, termId);
+  if (lesson) lesson.timeSlots = classSlots([row]);
+  return lesson;
+}
+
+function lessonMetadata(row: Record<string, unknown>, termId: string): CatalogLesson | null {
   const code = String(row.kch ?? "").replace(/\s/g, "").replace(/[a-z]/g, c => c.toUpperCase());
   if (!code) return null;
   const jxdd = String(row.jxdd ?? "").trim();
@@ -114,7 +192,6 @@ export function normalizeCatalogLesson(row: Record<string, unknown>, termId: str
   const day = unsigned(row.xqj, 255);
   const periods = unsigned(row.jc);
   const weeks = unsigned(row.zcd);
-  const timeSlots = parseScheduleText(scheduleText, jxdd, cdmc, day, periods, weeks);
   const jxbId = String(row.jxb_id ?? "").trim() || "class:" + JSON.stringify([
     termId, code, jxbmc, rawMainTeacher, String(row.jszc ?? "").trim(), scheduleText,
     day, periods, weeks, location,
@@ -133,7 +210,7 @@ export function normalizeCatalogLesson(row: Record<string, unknown>, termId: str
     mainTeacherCode: String(row.zjsgh ?? "").trim(),
     teachers: repairTeacherName(String(row.jszc || rawMainTeacher).trim()),
     scheduleText,
-    timeSlots,
+    timeSlots: [],
     location,
     campus: String(row.xqmc || "").trim(),
     jxbzc: String(row.jxbzc || "").trim(),

@@ -3,6 +3,9 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import "./index.css";
+import { handlePreloadError } from "./lib/webVersionCheck";
+
+window.addEventListener("vite:preloadError", event => handlePreloadError(event, __APP_BUILD_ID__, window));
 
 const queryClient = new QueryClient({
   defaultOptions: {

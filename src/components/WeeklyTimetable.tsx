@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, parityBadge, type GridBlock } from "@/lib/timetable";
+import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, pushMergedBlocks, parityBadge, type GridBlock } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import { isUnrecognizedCourse, slotsOverlap } from "@/lib/scheduleEngine";
 import type {
@@ -108,49 +108,6 @@ export function WeeklyTimetable({
       patternCount: number;
     }> = [];
 
-    // Helper: merge multiple week-segments of the SAME course at the SAME day+period into 1 card
-    const pushMergedBlocks = (
-      base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
-      slots: TimeSlot[],
-      fallbackLocation: string,
-      keyPrefix: string
-    ) => {
-      const merged = new Map<
-        string,
-        { day: number; startPeriod: number; endPeriod: number; weeks: string[]; weekMask: number; location: string }
-      >();
-      for (const s of slots) {
-        const k = `${s.day}-${s.startPeriod}-${s.endPeriod}`;
-        const cur = merged.get(k);
-        if (cur) {
-          cur.weekMask |= s.weekMask;
-          if (s.weeksText && !cur.weeks.includes(s.weeksText)) cur.weeks.push(s.weeksText);
-          if (!cur.location && s.location) cur.location = s.location;
-        } else {
-          merged.set(k, {
-            day: s.day,
-            startPeriod: s.startPeriod,
-            endPeriod: s.endPeriod,
-            weekMask: s.weekMask,
-            weeks: s.weeksText ? [s.weeksText] : [],
-            location: s.location || fallbackLocation,
-          });
-        }
-      }
-      for (const [k, m] of merged.entries()) {
-        blocks.push({
-          ...base,
-          key: `${keyPrefix}-${k}`,
-          day: m.day,
-          startPeriod: m.startPeriod,
-          endPeriod: m.endPeriod,
-          weekMask: m.weekMask,
-          weeksText: m.weeks.join(", "),
-          location: m.location,
-        });
-      }
-    };
-
     for (const entry of schedule.entries) {
       const picked = entry.offeredClasses.find((c) => c.picked);
       if (picked) {
@@ -159,7 +116,7 @@ export function WeeklyTimetable({
           continue;
         }
         occupiedSlots.push(...picked.lesson.timeSlots);
-        pushMergedBlocks(
+        pushMergedBlocks(blocks,
           {
             code: entry.code,
             courseName: entry.courseName || entry.code,
@@ -173,7 +130,6 @@ export function WeeklyTimetable({
             entry,
           },
           picked.lesson.timeSlots,
-          picked.lesson.location,
           `${entry.code}-${picked.lesson.jxbId}`
         );
         continue;
@@ -203,7 +159,7 @@ export function WeeklyTimetable({
           const hasConflict = rep.conflictsWith.length > 0 ||
             rep.lesson.timeSlots.some(s => occupiedSlots.some(o => slotsOverlap(s, o)));
           occupiedSlots.push(...rep.lesson.timeSlots);
-          pushMergedBlocks(
+          pushMergedBlocks(blocks,
             {
               code: entry.code,
               courseName: entry.courseName || entry.code,
@@ -217,7 +173,6 @@ export function WeeklyTimetable({
               entry,
             },
             rep.lesson.timeSlots,
-            singleTeacher ? rep.lesson.location : "",
             `${entry.code}-fixed`
           );
           continue;
@@ -258,7 +213,7 @@ export function WeeklyTimetable({
       const hasConflict = hasBaseConflict(preview);
       occupiedSlots.push(...preview.lesson.timeSlots);
       const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
-      pushMergedBlocks(
+      pushMergedBlocks(blocks,
         {
           code: item.entry.code,
           courseName: item.entry.courseName || item.entry.code,
@@ -275,7 +230,6 @@ export function WeeklyTimetable({
           entry: item.entry,
         },
         preview.lesson.timeSlots,
-        preview.lesson.location,
         `${item.entry.code}-preview-${preview.lesson.jxbId}`
       );
 
@@ -294,7 +248,7 @@ export function WeeklyTimetable({
           seenPatterns.add(pKey);
           added += 1;
           const altTeacher = alt.lesson.mainTeacher || alt.lesson.teachers || "";
-          pushMergedBlocks(
+          pushMergedBlocks(blocks,
             {
               code: item.entry.code,
               courseName: item.entry.courseName || item.entry.code,
@@ -309,7 +263,6 @@ export function WeeklyTimetable({
               entry: item.entry,
             },
             alt.lesson.timeSlots,
-            alt.lesson.location,
             `${item.entry.code}-alt-${alt.lesson.jxbId}`
           );
         }

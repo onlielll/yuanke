@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { ls } from "./web-test-env.mjs";
+import { ls, db } from "./web-test-env.mjs";
 
 const { getWebWorkerBaseUrl, setWebWorkerBaseUrl, webApi } = await import("../src/lib/webApi.ts");
-const { recoverMissingRatings, loadWatchlistCatalog, ratingRecoveryKey } = await import("../src/lib/watchlistQueries.ts");
+const { recoverMissingRatings, loadWatchlistCatalog } = await import("../src/lib/watchlistQueries.ts");
 const { collectOccupiedSlots, lessonConflictsWithSlots } = await import("../src/lib/scheduleEngine.ts");
 const term = "2026-2027_1";
 const workerKey = "yuanke_web_v1:worker_base";
@@ -79,32 +79,130 @@ test("评分超时中止等待响应及读取正文，主动取消保留原始�
   assert.equal(fetch.mock.callCount(), 3);
 });
 
-test("静态学期缺失按需回退，其他错误不误用接口，自定义服务直接加载目录", async t => {
-  const historical = "2025-2026_2";
-  let status = 404;
+test("静态目录秒开，过期与手动刷新发现新学期，正文成功保存后才更新版本", async t => {
+  await webApi.clearCache("all");
+  const key = "yuanke_web_v1:catalog_index";
+  const next = "2026-2027_2";
+  const old = [{ year: "2026-2027", semester: "1", updated_at: "2026-09-06" }];
+  const live = [{ ...old[0], updated_at: "2026-12-01" }, { ...old[0], semester: "2" }];
+  const requests = [];
+  let index = live;
+  let body = [{ kch: "NEW" }];
+  t.mock.method(globalThis, "fetch", async url => {
+    requests.push(url);
+    if (url === "/catalog/index.json") return Response.json(old);
+    if (url === "/api/catalog/index") return Response.json(index);
+    if (url === "/catalog/" + term + ".json") return Response.json([{ kch: "OLD" }]);
+    if (url.startsWith("/api/catalog/term/")) return Response.json(body);
+    throw Error(url);
+  });
+  assert.equal((await webApi.syncCatalogSemester(term)).updatedAt, old[0].updated_at);
+  assert.deepEqual(requests.splice(0), ["/catalog/index.json", "/catalog/" + term + ".json"]);
+  ls.set(key, JSON.stringify({ ...JSON.parse(ls.get(key)), checkedAt: Date.now() - 16 * 60000 }));
+  assert.equal((await webApi.listCatalogSemesters())[0].termId, next);
+  await webApi.syncCatalogSemester(next);
+  assert.deepEqual(requests.splice(0), ["/api/catalog/index", "/api/catalog/term/" + next]);
+  const stored = () => db.stores.get("catalog_terms").get(term);
+  for (const fail of ["empty", "abort"]) {
+    if (fail === "empty") body = [];
+    else {
+      body = [{ kch: "NEW" }];
+      db.abortNextWrite("catalog_terms");
+    }
+    if (fail === "empty") await webApi.syncCatalogSemester(term);
+    else await assert.rejects(webApi.syncCatalogSemester(term));
+    assert.deepEqual([stored().installedUpdatedAt, stored().lessons[0].code], ["2026-09-06", "OLD"]);
+  }
+  await webApi.syncCatalogSemester(term, true);
+  assert.deepEqual([stored().installedUpdatedAt, stored().lessons[0].code], ["2026-12-01", "NEW"]);
+  assert.deepEqual(requests.splice(0), ["/api/catalog/term/" + term, "/api/catalog/term/" + term,
+    "/api/catalog/index", "/api/catalog/term/" + term]);
+  index = [];
+  assert.equal((await webApi.listCatalogSemesters(true))[0].termId, next);
+  assert.deepEqual(JSON.parse(ls.get(key)).rows, live);
+  index = live;
+  ls.set(key, "{damaged");
+  assert.equal((await webApi.listCatalogSemesters())[0].termId, next);
+  assert.equal(requests.at(-1), "/api/catalog/index");
+});
+
+test("修复旧版空目录，较慢的下载不能覆盖另一个标签页刚保存的新版", async t => {
+  await webApi.clearCache("all");
+  const catalog = () => db.stores.get("catalog_terms");
+  catalog().set(term, { termId: term, scheduleParsingVersion: 3, installedUpdatedAt: "2026-12-01",
+    rawRows: [], lessons: [] });
+  let updateDuringDownload = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/catalog/index") return Response.json([
+      { year: "2026-2027", semester: "1", updated_at: "2026-12-01" },
+    ]);
+    assert.equal(url, "/api/catalog/term/" + term);
+    if (updateDuringDownload) {
+      const fresh = catalog().get(term);
+      catalog().set(term, { ...fresh, installedUpdatedAt: "2026-12-02", rawRows: [{ kch: "NEW" }],
+        lessons: fresh.lessons.map(l => ({ ...l, code: "NEW" })) });
+    }
+    return Response.json([{ kch: "OLD" }]);
+  });
+  await webApi.listCatalogSemesters(true);
+  assert.equal((await webApi.syncCatalogSemester(term)).lessonCount, 1);
+  updateDuringDownload = true;
+  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-12-02");
+  assert.equal(catalog().get(term).lessons[0].code, "NEW");
+});
+
+test("远端正文不可用时，静态回退只记录随包版本，自定义服务直接读取远端", async t => {
+  await webApi.clearCache("all");
   const requests = [];
   t.mock.method(globalThis, "fetch", async url => {
     requests.push(url);
-    if (url === "/catalog/index.json") return staticFile(url);
-    if (url.startsWith("/catalog/")) return new Response("", { status, headers: { "content-type": "text/html" } });
-    return Response.json([]);
+    if (url.endsWith("/api/catalog/index")) return Response.json([
+      { year: "2026-2027", semester: "1", updated_at: "2026-12-01" },
+    ]);
+    if (url.startsWith("/catalog/")) return staticFile(url);
+    if (url.startsWith("https://custom.example/")) return Response.json([{ kch: "NEW" }]);
+    return new Response("", { status: 503 });
   });
-  await webApi.syncCatalogSemester(historical, true);
-  assert.deepEqual(requests.splice(0), ["/catalog/index.json", "/catalog/" + historical + ".json",
-    "/api/catalog/term/" + historical]);
-  status = 200;
-  await webApi.syncCatalogSemester(historical, true);
-  assert.deepEqual(requests.splice(0), ["/catalog/index.json", "/catalog/" + historical + ".json",
-    "/api/catalog/term/" + historical]);
-  status = 503;
-  await assert.rejects(webApi.syncCatalogSemester(historical, true), /503/);
-  assert.deepEqual(requests.splice(0), ["/catalog/index.json", "/catalog/" + historical + ".json"]);
+  assert.equal((await webApi.syncCatalogSemester(term, true)).updatedAt, "2026-09-06");
+  assert.deepEqual(requests.splice(0), ["/api/catalog/index", "/api/catalog/term/" + term,
+    "/catalog/index.json", "/catalog/" + term + ".json"]);
   setWebWorkerBaseUrl("https://custom.example/api/");
   t.after(() => ls.delete(workerKey));
   await webApi.listCatalogSemesters();
-  await webApi.syncCatalogSemester("2025-2026_3");
-  assert.deepEqual(requests, ["https://custom.example/api/catalog/index",
-    "https://custom.example/api/catalog/term/2025-2026_3"]);
+  assert.equal((await webApi.syncCatalogSemester(term)).updatedAt, "2026-12-01");
+  assert.deepEqual(requests, ["https://custom.example/api/catalog/index", "https://custom.example/api/catalog/term/" + term]);
+});
+
+test("MUSI1005 网页详情仅加载公开摘要，手动刷新也不请求评价正文", async t => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    requests.push(url);
+    return Response.json({ id: 1005, code: "MUSI1005", rating: { score: 4.8, count: 1, distribution: [0,0,0,0,1] } });
+  });
+  for (const force of [false, false, true]) {
+    const detail = await webApi.getCourseDetail(1005, force);
+    assert.equal(detail.course.rating.score, 4.8);
+    assert.equal(detail.course.reviewsFetchedAt, null);
+  }
+  assert.deepEqual(requests, Array(2).fill("/api/jcourse/course/1005"));
+});
+
+test("评分只补拉缺失课号，取消或失败后仍能重试", async t => {
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const schedule = { catalogSynced: true, watchlistId: "partial", entries: [
+    { code: "RATED", allCachedCourses: [{ rating: { count: 1, score: 4.5 } }] },
+    { code: "MISSING", allCachedCourses: [] },
+  ] };
+  const outcomes = [{ cancelled: true }, { failed: 1 }, { failed: 0 }];
+  const sync = t.mock.method(webApi, "syncWatchlistCodes", async (_id, codes) => {
+    assert.deepEqual(codes, ["MISSING"]);
+    return outcomes.shift();
+  });
+  for (let i = 0; i < 2; i++) await assert.rejects(recoverMissingRatings(client, schedule));
+  await recoverMissingRatings(client, schedule);
+  await recoverMissingRatings(client, schedule);
+  assert.equal(sync.mock.callCount(), 3);
 });
 
 test("评分接口断开时按专业导入、空格查通识、加课查冲突，刷新及清缓存后恢复目录、选班与评分", async t => {
@@ -178,16 +276,11 @@ test("评分接口断开时按专业导入、空格查通识、加课查冲突�
   assert.equal(restored.catalogSynced, true);
   assert.deepEqual(selection(restored), selected);
   const recover = () => recoverMissingRatings(client, restored);
-  await Promise.all([recover(), recover()]);
-  await recover();
+  await assert.rejects(Promise.all([recover(), recover()]));
   assert.equal(scoreRequests, 1);
   assert.equal((await webApi.getWatchlistDetail(id)).syncedCodes, 0);
 
-  // Another explicit clear permits a new attempt, including after an outage.
-  await webApi.clearCache("all");
-  client.removeQueries({ queryKey: ratingRecoveryKey });
   online = true;
-  await loadWatchlistCatalog(client, term);
   await Promise.all([recover(), recover()]);
   assert.equal(scoreRequests, 1 + restored.entries.length);
   const rated = sidebar.getCurrentResult().data.entries.find(e => e.code === language.code);

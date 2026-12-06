@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeCatalogLesson } from "../src/lib/catalogParser.ts";
+import { readFileSync } from "node:fs";
+import { buildScheduleGridBlocks } from "../src/lib/timetable.ts";
+import { normalizeCatalogLesson, parseCatalogRows } from "../src/lib/catalogParser.ts";
 import { generateAutoSchedules, lessonConflictsWithSlots, matchLessonTeacher } from "../src/lib/scheduleEngine.ts";
 
 const term = "2026-2027_1";
@@ -87,4 +89,26 @@ test("教师编号优先，姓名按全名匹配，同名不同人时不猜评�
   assert.equal(match({ zjs: "张" }), undefined);
   candidates.push({ code: "CS1501", mainTeacher: { id: 4, name: "张三", code: "T3" } });
   assert.equal(match({ zjs: "张三" }), undefined);
+});
+
+test("真实 ECE2700J 和 MATH1560J 每次上课的周次、节次和教室在课表中一致", () => {
+  const rows = JSON.parse(readFileSync(new URL("../public/catalog/" + term + ".json", import.meta.url)));
+  const classes = parseCatalogRows(rows.filter(r => ["ECE2700J", "MATH1560J"].includes(r.kch)), term);
+  for (const [id, expected] of [
+    ["52B303BA8022B0F0E065F8163EE1DCCC", [
+      [1, 9, 10, 16383, "东上院212"], [3, 9, 10, 1092, ""],
+      [3, 9, 10, 2184, "下院114"], [3, 9, 10, 13107, "东上院315"],
+    ]],
+    ["526015C2500E2491E065F8163EE1DCCC", [
+      [1, 1, 2, 8191, "东下院405"], [3, 1, 2, 255, "东上院100"],
+      [3, 1, 2, 7936, "东中院1-107"], [4, 11, 12, 2730, "下院115"],
+    ]],
+  ]) {
+    const lesson = classes.get(id);
+    const fields = s => [s.day, s.startPeriod, s.endPeriod, s.weekMask, s.location];
+    assert.deepEqual(lesson.timeSlots.map(fields), expected);
+    const grid = buildScheduleGridBlocks({ entries: [{ code: lesson.code,
+      offeredClasses: [{ lesson, picked: true, conflictsWith: [] }] }] });
+    assert.deepEqual(grid.map(fields), expected);
+  }
 });

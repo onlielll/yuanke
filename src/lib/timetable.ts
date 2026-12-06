@@ -126,6 +126,37 @@ function matchesGroupName(jxbzc: string, groupName: string): boolean {
     .some((name) => name === target);
 }
 
+function weekRanges(mask: number) {
+  const ranges = [];
+  for (let start = 1; start <= 32; start++) {
+    if (!(mask & (1 << (start - 1)))) continue;
+    let end = start;
+    while (end < 32 && (mask & (1 << end))) end++;
+    ranges.push(start === end ? String(start) : `${start}-${end}`);
+    start = end;
+  }
+  return ranges.length ? ranges.join("、") + "周" : "";
+}
+
+export function pushMergedBlocks(
+  blocks: GridBlock[],
+  base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
+  slots: TimeSlot[], keyPrefix: string,
+) {
+  const grouped = new Map<string, GridBlock>();
+  for (const slot of slots) {
+    const key = JSON.stringify([keyPrefix, slot.day, slot.startPeriod, slot.endPeriod, slot.location]);
+    const block = grouped.get(key);
+    if (block) {
+      block.weekMask = (block.weekMask | slot.weekMask) >>> 0;
+      block.weeksText = weekRanges(block.weekMask);
+    } else {
+      grouped.set(key, { ...base, ...slot, key, weeksText: slot.weeksText || weekRanges(slot.weekMask) });
+    }
+  }
+  blocks.push(...grouped.values());
+}
+
 /**
  * Compute standard weekly timetable blocks from a WatchlistSchedulePayload
  * (used by PNG image export from any tab without duplicating component state).
@@ -139,57 +170,12 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
     patternCount: number;
   }> = [];
 
-  const pushMergedBlocks = (
-    base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
-    slots: TimeSlot[],
-    fallbackLocation: string,
-    keyPrefix: string
-  ) => {
-    const grouped = new Map<
-      string,
-      { day: number; startPeriod: number; endPeriod: number; weeks: string[]; mask: number; locations: string[] }
-    >();
-    for (const s of slots) {
-      const gKey = `${s.day}-${s.startPeriod}-${s.endPeriod}`;
-      const prev = grouped.get(gKey);
-      const wt = (s.weeksText || "").trim();
-      const loc = (s.location || fallbackLocation || "").trim();
-      if (prev) {
-        if (wt && !prev.weeks.includes(wt)) prev.weeks.push(wt);
-        prev.mask |= s.weekMask;
-        if (loc && !prev.locations.includes(loc)) prev.locations.push(loc);
-      } else {
-        grouped.set(gKey, {
-          day: s.day,
-          startPeriod: s.startPeriod,
-          endPeriod: s.endPeriod,
-          weeks: wt ? [wt] : [],
-          mask: s.weekMask,
-          locations: loc ? [loc] : [],
-        });
-      }
-    }
-    let idx = 0;
-    for (const g of grouped.values()) {
-      blocks.push({
-        ...base,
-        key: `${keyPrefix}-${idx++}`,
-        day: g.day,
-        startPeriod: g.startPeriod,
-        endPeriod: g.endPeriod,
-        weeksText: g.weeks.join("，"),
-        weekMask: g.mask >>> 0,
-        location: g.locations.join(" / "),
-      });
-    }
-  };
-
   for (const entry of schedule.entries) {
     const picked = entry.offeredClasses.find((c) => c.picked);
     if (picked) {
       if (!picked.lesson.timeSlots.length) continue;
       occupiedSlots.push(...picked.lesson.timeSlots);
-      pushMergedBlocks(
+      pushMergedBlocks(blocks,
         {
           code: entry.code,
           courseName: entry.courseName || entry.code,
@@ -203,7 +189,6 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
           entry,
         },
         picked.lesson.timeSlots,
-        picked.lesson.location,
         `${entry.code}-picked`
       );
       continue;
@@ -228,7 +213,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
           rep.conflictsWith.length > 0 ||
           rep.lesson.timeSlots.some((s) => occupiedSlots.some((o) => slotsOverlap(s, o)));
         occupiedSlots.push(...rep.lesson.timeSlots);
-        pushMergedBlocks(
+        pushMergedBlocks(blocks,
           {
             code: entry.code,
             courseName: entry.courseName || entry.code,
@@ -242,7 +227,6 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
             entry,
           },
           rep.lesson.timeSlots,
-          singleTeacher ? rep.lesson.location : "",
           `${entry.code}-fixed`
         );
         continue;
@@ -269,7 +253,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
     const hasConflict = hasOccupiedConflict(preview);
     occupiedSlots.push(...preview.lesson.timeSlots);
     const previewTeacher = preview.lesson.mainTeacher || preview.lesson.teachers || "";
-    pushMergedBlocks(
+    pushMergedBlocks(blocks,
       {
         code: item.entry.code,
         courseName: item.entry.courseName || item.entry.code,
@@ -286,7 +270,6 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload): Gri
         entry: item.entry,
       },
       preview.lesson.timeSlots,
-      preview.lesson.location,
       `${item.entry.code}-preview-${preview.lesson.jxbId}`
     );
   }

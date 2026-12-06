@@ -43,7 +43,7 @@ import type {
   WatchlistSchedulePayload,
   WatchlistSummary,
 } from "@/types/ipc";
-import { normalizeCatalogLesson, repairTeacherName } from "@/lib/catalogParser";
+import { parseCatalogRows, repairTeacherName } from "@/lib/catalogParser";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
 import { lessonConflictsWithSlots, matchLessonTeacher } from "@/lib/scheduleEngine";
 
@@ -89,12 +89,9 @@ interface StoredCatalog {
   scheduleParsingVersion?: number;
 }
 
-const SCHEDULE_PARSING_VERSION = 3;
+const SCHEDULE_PARSING_VERSION = 4;
 function currentCatalog(data?: StoredCatalog | null) {
-  // Version 2 already has accurate time slots. Keep it usable offline when
-  // there are no source rows from which to recover optional teacher IDs.
-  return data?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION ||
-    (data?.scheduleParsingVersion === 2 && !data.rawRows);
+  return data?.scheduleParsingVersion === SCHEDULE_PARSING_VERSION && data.lessons.length > 0;
 }
 
 interface StoredAiProvider {
@@ -576,14 +573,14 @@ class JsonResponseError extends Error {
   }
 }
 
-async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function fetchJson<T>(url: string, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
   const timeout = setTimeout(() => controller.abort(new Error("等待时间过长，请稍后再试。")), 8000);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, cache });
     const json = res.headers.get("content-type")?.includes("application/json");
     if (!res.ok) {
       const body = json ? await res.json().catch(() => null) : null;
@@ -645,8 +642,8 @@ function storeCourseSummary(raw: any, stars: Set<number>): Promise<CourseItem> {
   });
 }
 
-async function getAllCachedCourses(): Promise<CourseItem[]> {
-  const stars = await loadStars();
+async function getAllCachedCourses(savedStars?: Set<number>): Promise<CourseItem[]> {
+  const stars = savedStars ?? await loadStars();
   const list = await idbGetAll<CourseItem>(STORE_COURSES);
   return list.map((c) => ({
     ...c,
@@ -726,71 +723,125 @@ interface IndexTerm {
 }
 
 const INDEX_KEY = LS_PREFIX + "catalog_index";
-let retryIndexAfter = 0;
-let indexRequest: Promise<IndexTerm[]> | null = null;
-function catalogIndex(force: boolean): Promise<IndexTerm[]> {
+const STATIC_INDEX = "/catalog/index.json";
+const INDEX_TTL = 15 * 60_000;
+interface CatalogIndex {
+  url: string;
+  rows: IndexTerm[];
+  checkedAt: number;
+  offline?: boolean;
+}
+
+function validIndex(rows: unknown): rows is IndexTerm[] {
+  return Array.isArray(rows) && rows.length > 0 && rows.every(r =>
+    r && /^\d{4}-\d{4}$/.test(r.year) && /^[123]$/.test(r.semester));
+}
+
+function cachedIndex(stored: string | null, remote: string): CatalogIndex | undefined {
+  try {
+    const cached = JSON.parse(stored ?? "null");
+    if (cached && validIndex(cached.rows) &&
+      (cached.url === remote || (remote === "/api/catalog/index" && cached.url === STATIC_INDEX))) return cached;
+  } catch {
+    localStorage.removeItem(INDEX_KEY);
+  }
+}
+
+async function fetchIndex(url: string): Promise<CatalogIndex> {
+  const rows = await fetchJson<IndexTerm[]>(url, undefined, "no-cache");
+  if (!validIndex(rows)) throw new Error("暂时无法读取学期目录，请稍后再试。");
+  return { url, rows, checkedAt: Date.now() };
+}
+
+let indexRequest: Promise<CatalogIndex> | null = null;
+function catalogIndex(force: boolean): Promise<CatalogIndex> {
   if (indexRequest) {
-    return force ? indexRequest.catch(() => []).then(() => catalogIndex(true)) : indexRequest;
+    return force ? indexRequest.catch(() => null).then(() => catalogIndex(true)) : indexRequest;
   }
   indexRequest = (async () => {
+    const remote = apiUrl("/api/catalog/index");
+    const isDefault = remote === "/api/catalog/index";
     const stored = localStorage.getItem(INDEX_KEY);
-    const base = getWebWorkerBaseUrl();
-    const url = base ? joinApiPath(base, "/api/catalog/index") : "/catalog/index.json";
-    const cached = stored ? JSON.parse(stored) as { url?: string; checkedAt: number; rows: IndexTerm[] } : null;
-    if (!force && cached?.url === url &&
-      (Date.now() < retryIndexAfter || Date.now() - cached.checkedAt < 15 * 60_000)) return cached.rows;
+    const cached = cachedIndex(stored, remote);
+    if (!force && cached && Date.now() - cached.checkedAt < INDEX_TTL) return cached;
+    const firstStatic = isDefault && !force && stored === null;
+    let index;
     try {
-      const rows = await fetchJson<IndexTerm[]>(url);
-      localStorage.setItem(INDEX_KEY, JSON.stringify({ url, rows, checkedAt: Date.now() }));
-      return rows;
+      index = await fetchIndex(firstStatic ? STATIC_INDEX : remote);
     } catch (error) {
-      retryIndexAfter = Date.now() + 60_000;
-      if (!force && cached && (!cached.url || cached.url === url)) return cached.rows;
-      throw error;
+      if (cached) return { ...cached, offline: true };
+      if (!isDefault) throw error;
+      index = await fetchIndex(firstStatic ? remote : STATIC_INDEX);
     }
+    localStorage.setItem(INDEX_KEY, JSON.stringify(index));
+    return index;
   })().finally(() => { indexRequest = null; });
   return indexRequest;
 }
 
 const pendingCatalogs = new Map<string, Promise<StoredCatalog>>();
-async function fetchTermRows(termId: string): Promise<Record<string, unknown>[]> {
-  const term = encodeURIComponent(termId);
-  if (!getWebWorkerBaseUrl()) {
-    try {
-      return await fetchJson(`/catalog/${term}.json`);
-    } catch (error) {
-      // Pages can serve the SPA's HTML with status 200 for a missing static file.
-      if (!(error instanceof JsonResponseError)) throw error;
-      const spaFallback = error.status === 200 && error.contentType.includes("text/html");
-      if (error.status !== 404 && !spaFallback) throw error;
-    }
+function termVersion(index: CatalogIndex | undefined, termId: string) {
+  return index?.rows.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
+}
+
+async function fetchCatalogBody(url: string, version?: string) {
+  const rows = await fetchJson<Record<string, unknown>[]>(url, undefined, "no-cache");
+  if (!Array.isArray(rows) || !rows.length || !rows.every(row => row && typeof row === "object") ||
+      !rows.some(row => String(row.kch ?? "").trim())) {
+    throw new Error("暂时无法读取本学期的课程，请稍后再试。");
   }
-  return fetchJson(apiUrl(`/api/catalog/term/${term}`));
+  return { rows, version };
+}
+
+async function fetchTermBody(termId: string, index: CatalogIndex | undefined, force: boolean) {
+  const term = encodeURIComponent(termId);
+  const staticUrl = `/catalog/${term}.json`;
+  const remote = apiUrl(`/api/catalog/term/${term}`);
+  let published = termVersion(index, termId);
+  if (!force && index?.url === STATIC_INDEX) {
+    if (published) {
+      try {
+        return await fetchCatalogBody(staticUrl, published);
+      } catch {
+        // Historical terms may be listed without a bundled body.
+      }
+    }
+    index = await catalogIndex(true);
+    published = termVersion(index, termId);
+  }
+  const remoteVersion = index && index.url !== STATIC_INDEX && !index.offline ? published : undefined;
+  return fetchCatalogBody(remote, remoteVersion);
 }
 
 async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> {
   const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  const current = existing && currentCatalog(existing);
-  const index = await catalogIndex(force).catch(() => []);
-  const published = index.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
-  const changed = !!published && existing?.installedUpdatedAt !== published;
-  if (!force && current && !changed) return existing;
-  // Old normalized records omitted source IDs and masks, so only original rows can be reparsed.
-  const reusable = !force && !changed && existing?.rawRows;
-  let rows: Record<string, unknown>[];
-  try {
-    rows = reusable || await fetchTermRows(termId);
-  } catch (error) {
-    if (!force && current) return existing;
-    if (!force && existing?.rawRows) rows = existing.rawRows;
-    else throw error;
+  const current = currentCatalog(existing);
+  const index = await catalogIndex(force).catch(() => undefined);
+  const published = termVersion(index, termId);
+  const installed = existing?.lessons.length ? existing.installedUpdatedAt ?? "" : "";
+  const newer = !!published && published > installed;
+  const older = !!published && published < installed;
+  const refresh = !older && (newer || (force && index && !index.offline));
+  if (existing && current && !refresh) return existing;
+
+  let body = existing?.rawRows?.length ? { rows: existing.rawRows, version: existing.installedUpdatedAt } : undefined;
+  if (!body || refresh) {
+    try {
+      body = await fetchTermBody(termId, index, force);
+    } catch (error) {
+      if (existing?.lessons.length && (current || !body)) return existing;
+      if (!body) {
+        if (getWebWorkerBaseUrl()) throw error;
+        const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX);
+        const version = termVersion(bundled, termId);
+        if (!version) throw error;
+        body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version);
+      }
+    }
   }
+  const { rows, version } = body;
   const reparsed = rows === existing?.rawRows;
-  const lessons = new Map<string, CatalogLesson>();
-  for (const row of rows) {
-    const lesson = normalizeCatalogLesson(row, termId);
-    if (lesson && !lessons.has(lesson.jxbId)) lessons.set(lesson.jxbId, lesson);
-  }
+  const lessons = parseCatalogRows(rows, termId);
   const legacyPickIds = existing?.legacyPickIds ?? {};
   if (existing && !current) {
     // Older browsers sometimes used a random ID. Identify the saved class by its
@@ -813,10 +864,23 @@ async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> 
     termId, lessons: Array.from(lessons.values()), rawRows: rows, legacyPickIds,
     scheduleParsingVersion: SCHEDULE_PARSING_VERSION,
     fetchedAt: reparsed ? existing?.fetchedAt ?? existing?.updatedAt : nowIso(),
-    installedUpdatedAt: reparsed ? existing?.installedUpdatedAt : published,
+    installedUpdatedAt: version,
   };
-  await idbPut(STORE_CATALOG, termId, catalog);
-  return catalog;
+  return transact(STORE_CATALOG, "readwrite", tx => {
+    const store = tx.objectStore(STORE_CATALOG);
+    const read = store.get(termId);
+    let saved: StoredCatalog = catalog;
+    read.onsuccess = () => {
+      // A different tab can finish installing a newer term during the download.
+      const latest = read.result as StoredCatalog | undefined;
+      if (latest?.lessons.length && (latest.installedUpdatedAt ?? "") > (version ?? "")) {
+        saved = latest;
+      } else {
+        store.put(catalog, termId);
+      }
+    };
+    return () => saved;
+  });
 }
 
 function syncCatalog(termId: string, force: boolean): Promise<StoredCatalog> {
@@ -831,7 +895,7 @@ function syncCatalog(termId: string, force: boolean): Promise<StoredCatalog> {
 
 async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
   const cached = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  if (!cached || currentCatalog(cached)) return cached;
+  if (!cached?.rawRows || currentCatalog(cached)) return cached;
   return syncCatalog(termId, false);
 }
 
@@ -1174,6 +1238,7 @@ export const webApi = {
         }
         const detail = await this.getCourseDetail(id, forceRefresh, job.signal);
         if (detail.reviewError) throw new Error(detail.reviewError);
+        if (!getWebReviewApiBaseUrl() && !detail.reviews.length) throw new Error("请在桌面端查看完整评价。");
         processed += 1;
       } catch (e) {
         if (job.signal.aborted) break;
@@ -1210,7 +1275,9 @@ export const webApi = {
     let sample = cached.sample;
     let related: CourseItem[] = [];
     let reviewError: string | undefined;
-    if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) || !reviewsFresh(course?.reviewsFetchedAt) || !sample) {
+    const reviewBase = getWebReviewApiBaseUrl();
+    if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) ||
+        (reviewBase && (!reviewsFresh(course?.reviewsFetchedAt) || !sample))) {
       const path = `/api/jcourse/course/${courseId}`;
       let raw;
       try {
@@ -1236,15 +1303,17 @@ export const webApi = {
           .filter((term: unknown) => typeof term === "string" && term.trim())
         : sample?.offeredSemesters ?? [];
       let reviews: ReviewItem[] | undefined;
-      try {
-        const page = await fetchJson<any>(reviewApiUrl(path + "/reviews?order_by=like_count&page=1&page_size=50"), signal);
-        const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
-        if (!Array.isArray(rows)) throw new Error("暂时无法读取课程评价，请稍后再试。");
-        reviews = rows.map(row => normalizeReviewItem(row, courseId));
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (forceRefresh) throw error;
-        reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
+      if (reviewBase) {
+        try {
+          const page = await fetchJson<any>(joinApiPath(reviewBase, path + "/reviews?order_by=like_count&page=1&page_size=50"), signal);
+          const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
+          if (!Array.isArray(rows)) throw new Error("暂时无法读取课程评价，请稍后再试。");
+          reviews = rows.map(row => normalizeReviewItem(row, courseId));
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (forceRefresh) throw error;
+          reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
+        }
       }
       if (reviews) {
         let trends = computeTrends(reviews);
@@ -1255,6 +1324,10 @@ export const webApi = {
         signal?.throwIfAborted();
         sample = { reviews, trends, offeredSemesters };
         course = { ...course, reviewsFetchedAt: nowIso(), cachedReviewCount: reviews.length };
+      } else {
+        sample = { reviews: sample?.reviews ?? [], trends: sample?.trends ?? [], offeredSemesters };
+      }
+      if (reviews || (!reviewBase && raw)) {
         const updated = course;
         await transact([STORE_COURSES, STORE_REVIEWS], "readwrite", tx => {
           const courses = tx.objectStore(STORE_COURSES);
@@ -1266,8 +1339,6 @@ export const webApi = {
           tx.objectStore(STORE_REVIEWS).put(sample, courseId);
           return () => {};
         });
-      } else {
-        sample = { reviews: sample?.reviews ?? [], trends: sample?.trends ?? [], offeredSemesters };
       }
     }
     if (!course) throw new Error("未找到该课程数据");
@@ -1545,7 +1616,7 @@ export const webApi = {
   async listCatalogSemesters(forceRefresh = false): Promise<CatalogSemester[]> {
     const local = await idbGetAll<StoredCatalog>(STORE_CATALOG);
     const byTerm = new Map(local.map(term => [term.termId, term]));
-    const rows = await catalogIndex(forceRefresh).catch(error => {
+    const rows = await catalogIndex(forceRefresh).then(index => index.rows).catch(error => {
       if (!local.length || forceRefresh) throw error;
       return [] as IndexTerm[];
     });
@@ -1883,8 +1954,15 @@ export const webApi = {
   },
 
   async listStarredCourses(): Promise<CourseItem[]> {
-    const all = await getAllCachedCourses();
-    return all.filter((c) => c.starred);
+    const stars = await loadStars();
+    const courses = await getAllCachedCourses(stars);
+    const byId = new Map(courses.map(course => [course.id, course]));
+    return [...stars].map(id => {
+      const course = byId.get(id);
+      return course ? { ...course, starred: true } : {
+        ...normalizeCourseItem({ id }, null, stars), summaryFetchedAt: null,
+      };
+    });
   },
 
   async testAiConnection(input: TestAiConnectionInput): Promise<TestAiConnectionResult> {
