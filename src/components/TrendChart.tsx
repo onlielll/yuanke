@@ -10,14 +10,6 @@ import {
 import type { TrendPoint } from "@/types/ipc";
 
 export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampleOnly?: boolean }) {
-  if (!trends || trends.length === 0) {
-    return (
-      <div className="flex h-36 items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted">
-        暂无学期评分趋势数据
-      </div>
-    );
-  }
-
   return (
     <>
       {sampleOnly && <p className="mb-2 text-[11px] text-muted">按已获取的 {trends.reduce((n, t) => n + t.count, 0)} 条有评分的评价统计</p>}

@@ -29,8 +29,11 @@ import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
 import { Badge, Button, Card, Input, Select } from "@/components/ui/primitives";
 import { RatingBadge, RatingDistributionBars } from "@/components/RatingBadge";
-import { TrendChart } from "@/components/TrendChart";
 import { MarkdownView } from "@/components/MarkdownView";
+
+const TrendChart = React.lazy(() =>
+  import("@/components/TrendChart").then(m => ({ default: m.TrendChart }))
+);
 
 const REVIEW_KEYWORDS = ["给分", "作业", "点名", "考勤", "考试", "开卷", "水"];
 
@@ -490,8 +493,14 @@ export function CourseDetailDrawer({
                         )}
                       </div>
                     </div>
+                  ) : data.trends.length === 0 ? (
+                    <div className="grid h-36 place-items-center rounded-xl border border-dashed border-border text-xs text-muted">
+                      暂无学期评分趋势数据
+                    </div>
                   ) : (
-                    <TrendChart trends={data.trends} sampleOnly={!desktop} />
+                    <React.Suspense fallback={<div role="status" className={cn(!desktop && "pt-6", "box-content grid h-44 place-items-center text-xs text-muted")}>正在绘制评分趋势…</div>}>
+                      <TrendChart trends={data.trends} sampleOnly={!desktop} />
+                    </React.Suspense>
                   )}
                 </Card>
               </div>

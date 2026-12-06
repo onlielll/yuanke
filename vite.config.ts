@@ -12,6 +12,16 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (id.includes("/node_modules/recharts/")) return "recharts";
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="源课 YuanKe 是为上海交通大学同学编写的个人开源学习与选课排课工具。">
+  <title>源课 YuanKe · 个人选课与排课工具</title>
+  <style>
+    :root { color-scheme: light dark; --paper: #f6f4f1; --ink: #292521; --muted: #665f58; --rule: #d7d1ca; --accent: #ab253a; }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #201e1c; --ink: #f7f2ec; --muted: #c1b8af; --rule: #4d4640; --accent: #faabb5; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    .page { max-width: 52rem; min-height: 100vh; min-height: 100svh; margin: auto; padding: 0 clamp(1.5rem,6vw,4rem); display: flex; flex-direction: column; }
+    main { margin: auto 0; padding: 4rem 0; }
+    h1 { margin: 0 0 1.5rem; font-size: clamp(2.8rem,9vw,5rem); line-height: 1.15; letter-spacing: -.05em; }
+    h1 span { color: var(--accent); font-weight: 450; font-size: .58em; }
+    p { margin: .75rem 0; line-height: 1.85; max-width: 33em; }
+    .about { color: var(--muted); font-size: .94rem; }
+    nav, footer { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.35rem; }
+    nav { margin-top: 2rem; }
+    a { color: inherit; text-underline-offset: .25em; }
+    nav a:first-child { background: var(--ink); color: var(--paper); border-radius: .65rem; padding: .7rem 1.2rem; text-decoration: none; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    footer { border-top: 1px solid var(--rule); padding: 1.2rem 0 2rem; font-size: .79rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <main>
+      <h1>源课 <span lang="en">YuanKe</span></h1>
+      <p>给上海交大同学的学习与选课工具。查一门课、比较不同老师的上课时间，把想选的课排进一张周课表。</p>
+      <p class="about">这是个人维护的非商业项目，与上海交通大学无官方隶属关系。项目按 MIT 许可证开源。</p>
+      <nav aria-label="项目入口">
+        <a href="https://yuanke-4qi.pages.dev/">打开网页版</a>
+        <a href="https://github.com/onlielll/yuanke">在 GitHub 查看源代码</a>
+      </nav>
+    </main>
+    <footer aria-label="备案信息">
+      <!-- ICP 备案通过后，将下方占位文字替换为核准的完整备案号。 -->
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">渝ICP备XXXXXXXX号-1</a>
+      <!-- 公安备案通过后，替换为核准的公安备案号及查询链接。 -->
+      <a href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer">渝公网安备 XXXXXXXXXXXXXX 号</a>
+    </footer>
+  </div>
+</body>
+</html>

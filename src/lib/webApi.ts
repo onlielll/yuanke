@@ -1,3 +1,4 @@
+import { downloadBlob } from "@/lib/browserDownload";
 import type {
   AiChatPackResult,
   AiChunkEvent,
@@ -704,18 +705,6 @@ async function buildWatchlistDetail(w: StoredWatchlist): Promise<WatchlistDetail
     totalCourses,
     syncedCodes,
   };
-}
-
-function downloadBlob(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
 }
 
 function csvText(text: string): string {
@@ -1541,13 +1530,13 @@ export const webApi = {
     );
     const csv = `\uFEFF${[header, ...rows].join("\n")}`;
     const filename = params.filePath.endsWith(".csv") ? params.filePath : `${params.filePath}.csv`;
-    downloadBlob(filename, csv, "text/csv;charset=utf-8");
+    downloadBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
     return { filePath: filename, rowCount: courses.length, format: "csv" };
   },
 
   async exportMarkdownFile(filePath: string, content: string): Promise<ExportResult> {
     const filename = filePath.endsWith(".md") ? filePath : `${filePath}.md`;
-    downloadBlob(filename, content, "text/markdown;charset=utf-8");
+    downloadBlob(filename, new Blob([content], { type: "text/markdown;charset=utf-8" }));
     return { filePath: filename, rowCount: 1, format: "md" };
   },
 

@@ -62,6 +62,7 @@ pub fn run() {
             commands::generate_ai_chat_pack,
             commands::export_excel,
             commands::export_csv,
+            export::save_timetable,
             commands::export_markdown_file,
             commands::list_catalog_semesters,
             commands::sync_catalog_semester,

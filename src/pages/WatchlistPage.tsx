@@ -1,11 +1,11 @@
 import React from "react";
+import { LazyOverlay } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   Calendar,
   ChevronDown,
   ChevronRight,
-  Download,
   GitCompare,
   GraduationCap,
   List,
@@ -32,10 +32,20 @@ import {
   Select,
 } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
+import { TimetableExportButtons } from "@/components/TimetableExportButtons";
 import { WeeklyTimetable } from "@/components/WeeklyTimetable";
-import { ImportWatchlistDialog, type ImportTab } from "@/components/ImportWatchlistDialog";
-import { ExportDialog } from "@/components/ExportDialog";
-import { ScheduleToolsModal, type ScheduleToolTab } from "@/components/ScheduleToolsModal";
+import type { ImportTab } from "@/components/ImportWatchlistDialog";
+import type { ScheduleToolTab } from "@/components/ScheduleToolsModal";
+
+const ImportWatchlistDialog = React.lazy(() =>
+  import("@/components/ImportWatchlistDialog").then(m => ({ default: m.ImportWatchlistDialog }))
+);
+const ScheduleToolsModal = React.lazy(() =>
+  import("@/components/ScheduleToolsModal").then(m => ({ default: m.ScheduleToolsModal }))
+);
+const ExportDialog = React.lazy(() =>
+  import("@/components/ExportDialog").then(m => ({ default: m.ExportDialog }))
+);
 
 export function WatchlistPage({
   catalogQuery,
@@ -432,18 +442,16 @@ export function WatchlistPage({
             <Bot className="h-3.5 w-3.5 text-accent" />
             AI 选课包
           </Button>
-          <Button
-            variant="secondary"
-            className="shrink-0"
-            disabled={allCourseIds.length === 0}
-            onClick={() => {
+          <TimetableExportButtons
+            key={`${activeWatchlistId}-${schedule?.termId ?? ""}`}
+            plan={detail?.name || "选课方案"}
+            schedule={schedule ?? null}
+            canExportExcel={allCourseIds.length > 0}
+            onOpenExcel={() => {
               setExportInitialTab("excel");
               setExportOpen(true);
             }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            导出
-          </Button>
+          />
         </div>
       </div>
 
@@ -585,6 +593,7 @@ export function WatchlistPage({
         <div key="view-grid" className="view-enter">
           {schedule ? (
             <WeeklyTimetable
+              key={detail.id}
               schedule={schedule}
               onPickClass={handlePickClass}
               onToggleStar={handleToggleStar}
@@ -1029,51 +1038,63 @@ export function WatchlistPage({
       {/* Dialogs */}
       {activeWatchlistId && detail && (
         <>
-          <ImportWatchlistDialog
-            open={importOpen}
-            onClose={() => {
-              setImportOpen(false);
-              setIsOnboardingImport(false);
-            }}
-            watchlistId={activeWatchlistId}
-            watchlistName={detail.name}
-            initialTermId={detail.termId ?? undefined}
-            initialTab={importInitialTab}
-            isOnboarding={isOnboardingImport}
-            hasJcourseKey={hasJcourseKey}
-            onImported={async (addedCodes, autoSync) => {
-              // The import dialog already lets the student choose whether to fetch ratings.
-              queryClient.setQueryData([...ratingRecoveryKey, activeWatchlistId], true);
-              await refreshAll();
-              if (autoSync && addedCodes.length > 0) {
-                runSyncCodes(addedCodes, false);
-              }
-            }}
-          />
-          <ExportDialog
-            open={exportOpen}
-            onClose={() => setExportOpen(false)}
-            watchlistId={activeWatchlistId}
-            watchlistName={detail.name}
-            selectedCourseIds={selectedCourses.map((c) => c.id)}
-            allCourseIds={allCourseIds}
-            selectedCourseCodeCount={selectedCourseCodeCount}
-            allCourseCodeCount={allCourseCodeCount}
-            initialTab={exportInitialTab}
-          />
-          <ScheduleToolsModal
-            open={toolsOpen}
-            initialTab={toolsTab}
-            initialCategory={toolsCategory}
-            initialSlotFilter={toolsSlotFilter}
-            initialBuddyToken={initialBuddyToken}
-            onClose={() => setToolsOpen(false)}
-            watchlistId={activeWatchlistId}
-            watchlistName={detail.name}
-            schedule={schedule}
-            onApplied={refreshAll}
-            onOpenTeacher={onOpenTeacher}
-          />
+          {importOpen && (
+            <LazyOverlay>
+              <ImportWatchlistDialog
+                open
+                onClose={() => {
+                  setImportOpen(false);
+                  setIsOnboardingImport(false);
+                }}
+                watchlistId={activeWatchlistId}
+                watchlistName={detail.name}
+                initialTermId={detail.termId ?? undefined}
+                initialTab={importInitialTab}
+                isOnboarding={isOnboardingImport}
+                hasJcourseKey={hasJcourseKey}
+                onImported={async (addedCodes, autoSync) => {
+                  // The import dialog already lets the student choose whether to fetch ratings.
+                  queryClient.setQueryData([...ratingRecoveryKey, activeWatchlistId], true);
+                  await refreshAll();
+                  if (autoSync && addedCodes.length > 0) {
+                    runSyncCodes(addedCodes, false);
+                  }
+                }}
+              />
+            </LazyOverlay>
+          )}
+          {exportOpen && (
+            <LazyOverlay>
+              <ExportDialog
+                open
+                onClose={() => setExportOpen(false)}
+                watchlistId={activeWatchlistId}
+                watchlistName={detail.name}
+                selectedCourseIds={selectedCourses.map((c) => c.id)}
+                allCourseIds={allCourseIds}
+                selectedCourseCodeCount={selectedCourseCodeCount}
+                allCourseCodeCount={allCourseCodeCount}
+                initialTab={exportInitialTab}
+              />
+            </LazyOverlay>
+          )}
+          {toolsOpen && (
+            <LazyOverlay>
+              <ScheduleToolsModal
+                open
+                initialTab={toolsTab}
+                initialCategory={toolsCategory}
+                initialSlotFilter={toolsSlotFilter}
+                initialBuddyToken={initialBuddyToken}
+                onClose={() => setToolsOpen(false)}
+                watchlistId={activeWatchlistId}
+                watchlistName={detail.name}
+                schedule={schedule}
+                onApplied={refreshAll}
+                onOpenTeacher={onOpenTeacher}
+              />
+            </LazyOverlay>
+          )}
         </>
       )}
     </div>

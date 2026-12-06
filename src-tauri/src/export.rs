@@ -110,6 +110,37 @@ fn save_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result
     Ok(())
 }
 
+#[tauri::command]
+pub async fn save_timetable(
+    app: tauri::AppHandle,
+    name: String,
+    bytes: Vec<u8>,
+) -> std::result::Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let filename = Path::new(&name);
+    let extension = filename.extension().and_then(|ext| ext.to_str());
+    let (label, ext) = match extension {
+        Some("png") => ("课表图片", "png"),
+        Some("ics") => ("手机日历", "ics"),
+        _ => return Err("请选择图片或日历格式".into()),
+    };
+    let dialog = app.dialog().file().add_filter(label, &[ext]).set_file_name(
+        filename
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("课表"),
+    );
+    let Some(selected) = dialog.blocking_save_file() else {
+        return Ok(false);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| AppError::Input("请选择保存位置"))?;
+    save_file(&path, |file| Ok(file.write_all(&bytes)?))?;
+    Ok(true)
+}
+
 fn result(path: &Path, row_count: usize, format: ExportFormat) -> ExportResult {
     ExportResult {
         file_path: path.to_string_lossy().into_owned(),

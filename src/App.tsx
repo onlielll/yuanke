@@ -1,4 +1,5 @@
 import React from "react";
+import { LazyOverlay } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -24,14 +25,30 @@ import { cn } from "@/lib/utils";
 import { useWatchlistSchedule } from "@/lib/watchlistQueries";
 import type { CourseItem, SyncProgressEvent, UpdateCheckResult } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
-import { SearchPage } from "@/pages/SearchPage";
-import { StarredPage } from "@/pages/StarredPage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { CourseDetailDrawer } from "@/components/CourseDetailDrawer";
-import { CompareModal } from "@/components/CompareModal";
-import { TeacherProfileModal, type TeacherLookupTarget } from "@/components/TeacherProfileModal";
-import { SyncTransferModal } from "@/components/SyncTransferModal";
+import type { TeacherLookupTarget } from "@/components/TeacherProfileModal";
 import { Button, Input, Modal, YuanKeLogo } from "@/components/ui/primitives";
+
+const SearchPage = React.lazy(() =>
+  import("@/pages/SearchPage").then(m => ({ default: m.SearchPage }))
+);
+const StarredPage = React.lazy(() =>
+  import("@/pages/StarredPage").then(m => ({ default: m.StarredPage }))
+);
+const SettingsPage = React.lazy(() =>
+  import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage }))
+);
+const CourseDetailDrawer = React.lazy(() =>
+  import("@/components/CourseDetailDrawer").then(m => ({ default: m.CourseDetailDrawer }))
+);
+const CompareModal = React.lazy(() =>
+  import("@/components/CompareModal").then(m => ({ default: m.CompareModal }))
+);
+const TeacherProfileModal = React.lazy(() =>
+  import("@/components/TeacherProfileModal").then(m => ({ default: m.TeacherProfileModal }))
+);
+const SyncTransferModal = React.lazy(() =>
+  import("@/components/SyncTransferModal").then(m => ({ default: m.SyncTransferModal }))
+);
 
 type NavTab = "watchlist" | "search" | "starred" | "settings";
 const ACTIVE_WATCHLIST_KEY = "yuanke_active_watchlist_v1";
@@ -645,24 +662,26 @@ export default function App() {
             />
           )}
 
-          {tab === "search" && (
-            <SearchPage
-              activeWatchlistId={activeWatchlist?.id ?? null}
-              hasJcourseKey={hasJcourseKey}
-              onOpenCourse={setDetailCourseId}
-              onCompareCourses={setCompareCourses}
-              onOpenSettings={() => setTab("settings")}
-            />
-          )}
+          <React.Suspense fallback={<div role="status" className="min-h-full text-sm text-muted">正在打开页面…</div>}>
+            {tab === "search" && (
+              <SearchPage
+                activeWatchlistId={activeWatchlist?.id ?? null}
+                hasJcourseKey={hasJcourseKey}
+                onOpenCourse={setDetailCourseId}
+                onCompareCourses={setCompareCourses}
+                onOpenSettings={() => setTab("settings")}
+              />
+            )}
 
-          {tab === "starred" && (
-            <StarredPage
-              onOpenCourse={setDetailCourseId}
-              onCompareCourses={setCompareCourses}
-            />
-          )}
+            {tab === "starred" && (
+              <StarredPage
+                onOpenCourse={setDetailCourseId}
+                onCompareCourses={setCompareCourses}
+              />
+            )}
 
-          {tab === "settings" && <SettingsPage />}
+            {tab === "settings" && <SettingsPage />}
+          </React.Suspense>
         </div>
 
         {/* Mobile Bottom Tab Bar */}
@@ -709,65 +728,81 @@ export default function App() {
       </main>
 
       {/* Global Overlays */}
-      <CourseDetailDrawer
-        courseId={detailCourseId}
-        onClose={() => setDetailCourseId(null)}
-        onSelectCourse={setDetailCourseId}
-        onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
-        onCompareCourses={(list) => {
-          setDetailCourseId(null);
-          setCompareCourses(list);
-        }}
-        hasAiKey={activeAiConfigured}
-        hasJcourseKey={hasJcourseKey}
-        onOpenSettings={() => {
-          setDetailCourseId(null);
-          setTab("settings");
-        }}
-      />
+      {detailCourseId !== null && (
+        <LazyOverlay>
+          <CourseDetailDrawer
+            courseId={detailCourseId}
+            onClose={() => setDetailCourseId(null)}
+            onSelectCourse={setDetailCourseId}
+            onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
+            onCompareCourses={(list) => {
+              setDetailCourseId(null);
+              setCompareCourses(list);
+            }}
+            hasAiKey={activeAiConfigured}
+            hasJcourseKey={hasJcourseKey}
+            onOpenSettings={() => {
+              setDetailCourseId(null);
+              setTab("settings");
+            }}
+          />
+        </LazyOverlay>
+      )}
 
-      <TeacherProfileModal
-        target={teacherTarget}
-        hasJcourseKey={hasJcourseKey}
-        onClose={() => setTeacherTarget(null)}
-        onOpenCourse={(id) => {
-          setTeacherTarget(null);
-          setDetailCourseId(id);
-        }}
-        onOpenSettings={() => {
-          setTeacherTarget(null);
-          setTab("settings");
-        }}
-      />
+      {teacherTarget && (
+        <LazyOverlay>
+          <TeacherProfileModal
+            target={teacherTarget}
+            hasJcourseKey={hasJcourseKey}
+            onClose={() => setTeacherTarget(null)}
+            onOpenCourse={(id) => {
+              setTeacherTarget(null);
+              setDetailCourseId(id);
+            }}
+            onOpenSettings={() => {
+              setTeacherTarget(null);
+              setTab("settings");
+            }}
+          />
+        </LazyOverlay>
+      )}
 
-      <CompareModal
-        open={compareCourses.length > 0}
-        onClose={() => setCompareCourses([])}
-        courses={compareCourses}
-        hasAiKey={activeAiConfigured}
-        onOpenCourse={(id) => {
-          setCompareCourses([]);
-          setDetailCourseId(id);
-        }}
-        onOpenSettings={() => {
-          setCompareCourses([]);
-          setTab("settings");
-        }}
-      />
+      {compareCourses.length > 0 && (
+        <LazyOverlay>
+          <CompareModal
+            open
+            onClose={() => setCompareCourses([])}
+            courses={compareCourses}
+            hasAiKey={activeAiConfigured}
+            onOpenCourse={(id) => {
+              setCompareCourses([]);
+              setDetailCourseId(id);
+            }}
+            onOpenSettings={() => {
+              setCompareCourses([]);
+              setTab("settings");
+            }}
+          />
+        </LazyOverlay>
+      )}
 
-      <SyncTransferModal
-        open={syncModalOpen}
-        initialToken={initialSyncToken}
-        onClose={() => setSyncModalOpen(false)}
-        onSynced={async () => {
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ["watchlists"] }),
-            queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] }),
-            queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }),
-            queryClient.invalidateQueries({ queryKey: ["starred-courses"] }),
-          ]);
-        }}
-      />
+      {syncModalOpen && (
+        <LazyOverlay>
+          <SyncTransferModal
+            open
+            initialToken={initialSyncToken}
+            onClose={() => setSyncModalOpen(false)}
+            onSynced={async () => {
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["watchlists"] }),
+                queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] }),
+                queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }),
+                queryClient.invalidateQueries({ queryKey: ["starred-courses"] }),
+              ]);
+            }}
+          />
+        </LazyOverlay>
+      )}
 
       {/* Update Release Modal */}
       {updateResult && (

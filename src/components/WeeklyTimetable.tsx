@@ -14,6 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, parityBadge, type GridBlock } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import { isUnrecognizedCourse, slotsOverlap } from "@/lib/scheduleEngine";
 import type {
@@ -26,125 +27,13 @@ import type {
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 
-const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-const PERIOD_TIMES = [
-  "08:00",
-  "08:55",
-  "10:00",
-  "10:55",
-  "12:00",
-  "12:55",
-  "14:00",
-  "14:55",
-  "16:00",
-  "16:55",
-  "18:00",
-  "18:55",
-  "19:50",
-  "20:45",
-];
 const ROW_HEIGHT = 44;
-
-interface GridBlock {
-  key: string;
-  code: string;
-  courseName: string;
-  day: number;
-  startPeriod: number;
-  endPeriod: number;
-  weeksText: string;
-  location: string;
-  pickedTeacher: string | null;
-  teacherCount: number;
-  bestScore: number | null;
-  totalReviews: number;
-  isPicked: boolean;
-  slotMode: "picked" | "fixed" | "multi_preview";
-  patternCount?: number;
-  hasConflict: boolean;
-  entry: ScheduleCourseEntry;
-}
-
-interface PositionedBlock extends GridBlock {
-  colIndex: number;
-  colCount: number;
-}
-
-/**
- * Assign side-by-side columns to overlapping blocks on the same day
- * (e.g. odd-week / even-week classes sharing the same period) so cards never overlap.
- */
-function layoutDayBlocks(blocks: GridBlock[]): PositionedBlock[] {
-  if (blocks.length === 0) return [];
-  const sorted = [...blocks].sort((a, b) => {
-    if (a.startPeriod !== b.startPeriod) return a.startPeriod - b.startPeriod;
-    if (b.endPeriod !== a.endPeriod) return b.endPeriod - a.endPeriod;
-    return a.code.localeCompare(b.code);
-  });
-
-  // Group into connected overlap clusters
-  const result: PositionedBlock[] = [];
-  let cluster: GridBlock[] = [];
-  let clusterEnd = -1;
-
-  const flushCluster = () => {
-    if (cluster.length === 0) return;
-    const colEnds: number[] = [];
-    const assigned: Array<{ block: GridBlock; colIndex: number }> = [];
-    for (const blk of cluster) {
-      let col = colEnds.findIndex((end) => end < blk.startPeriod);
-      if (col === -1) {
-        col = colEnds.length;
-        colEnds.push(blk.endPeriod);
-      } else {
-        colEnds[col] = blk.endPeriod;
-      }
-      assigned.push({ block: blk, colIndex: col });
-    }
-    const colCount = Math.max(1, colEnds.length);
-    for (const item of assigned) {
-      result.push({ ...item.block, colIndex: item.colIndex, colCount });
-    }
-    cluster = [];
-    clusterEnd = -1;
-  };
-
-  for (const blk of sorted) {
-    if (cluster.length === 0 || blk.startPeriod <= clusterEnd) {
-      cluster.push(blk);
-      clusterEnd = Math.max(clusterEnd, blk.endPeriod);
-    } else {
-      flushCluster();
-      cluster.push(blk);
-      clusterEnd = blk.endPeriod;
-    }
-  }
-  flushCluster();
-  return result;
-}
-
-function parityBadge(weeksText: string): string | null {
-  if (!weeksText) return null;
-  const segments = weeksText
-    .split(/[,，;；]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (segments.length === 0) return null;
-  const allOdd = segments.every((s) => s.includes("单") && !s.includes("双"));
-  const allEven = segments.every((s) => s.includes("双") && !s.includes("单"));
-  if (allOdd) return "单";
-  if (allEven) return "双";
-  return null;
-}
 
 function slotKey(s: TimeSlot): string {
   return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
 }
 
-const COURSE_PALETTE_COUNT = 8;
-
-function coursePaletteStyle(colorIndex: number): React.CSSProperties {
-  const idx = ((colorIndex % COURSE_PALETTE_COUNT) + COURSE_PALETTE_COUNT) % COURSE_PALETTE_COUNT;
+function coursePaletteStyle(idx: number): React.CSSProperties {
   return {
     "--c-fill": `var(--course-${idx}-fill)`,
     "--c-tint": `var(--course-${idx}-tint)`,
@@ -198,18 +87,7 @@ export function WeeklyTimetable({
     [schedule.entries, activeCode]
   );
 
-  // Assign stable distinct hues (0..7) per unique course code in this watchlist
-  const courseColorMap = React.useMemo(() => {
-    const map = new Map<string, number>();
-    let next = 0;
-    for (const entry of schedule.entries) {
-      if (!map.has(entry.code)) {
-        map.set(entry.code, next % COURSE_PALETTE_COUNT);
-        next += 1;
-      }
-    }
-    return map;
-  }, [schedule.entries]);
+  const colors = React.useMemo(() => courseColorMap(schedule.entries), [schedule.entries]);
 
   const toggleCourseFocus = React.useCallback((code: string) => {
     setActiveCode((prev) => (prev === code ? null : code));
@@ -232,19 +110,20 @@ export function WeeklyTimetable({
 
     // Helper: merge multiple week-segments of the SAME course at the SAME day+period into 1 card
     const pushMergedBlocks = (
-      base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "location">,
+      base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
       slots: TimeSlot[],
       fallbackLocation: string,
       keyPrefix: string
     ) => {
       const merged = new Map<
         string,
-        { day: number; startPeriod: number; endPeriod: number; weeks: string[]; location: string }
+        { day: number; startPeriod: number; endPeriod: number; weeks: string[]; weekMask: number; location: string }
       >();
       for (const s of slots) {
         const k = `${s.day}-${s.startPeriod}-${s.endPeriod}`;
         const cur = merged.get(k);
         if (cur) {
+          cur.weekMask |= s.weekMask;
           if (s.weeksText && !cur.weeks.includes(s.weeksText)) cur.weeks.push(s.weeksText);
           if (!cur.location && s.location) cur.location = s.location;
         } else {
@@ -252,6 +131,7 @@ export function WeeklyTimetable({
             day: s.day,
             startPeriod: s.startPeriod,
             endPeriod: s.endPeriod,
+            weekMask: s.weekMask,
             weeks: s.weeksText ? [s.weeksText] : [],
             location: s.location || fallbackLocation,
           });
@@ -264,6 +144,7 @@ export function WeeklyTimetable({
           day: m.day,
           startPeriod: m.startPeriod,
           endPeriod: m.endPeriod,
+          weekMask: m.weekMask,
           weeksText: m.weeks.join(", "),
           location: m.location,
         });
@@ -666,9 +547,9 @@ export function WeeklyTimetable({
                 return (
                   <div className="space-y-2">
                     {dayList.map((block) => {
-                      const parity = parityBadge(block.weeksText);
+                      const parity = parityBadge(block.weekMask);
                       const startTime = PERIOD_TIMES[Math.max(0, block.startPeriod - 1)] || "";
-                      const colorIdx = courseColorMap.get(block.code) ?? 0;
+                      const colorIdx = colors.get(block.code) ?? 0;
                       const isSelected = activeCode === block.code;
                       const isDimmed = activeCode !== null && !isSelected && !block.hasConflict;
                       const isSolid = block.slotMode === "picked" && !block.hasConflict;
@@ -887,10 +768,10 @@ export function WeeklyTimetable({
                         const height = (end - start + 1) * ROW_HEIGHT - 4;
                         const isSelected = activeCode === block.code;
                         const isDimmed = activeCode !== null && !isSelected && !block.hasConflict;
-                        const colorIdx = courseColorMap.get(block.code) ?? 0;
+                        const colorIdx = colors.get(block.code) ?? 0;
                         const widthPct = 100 / block.colCount;
                         const leftPct = block.colIndex * widthPct;
-                        const parity = parityBadge(block.weeksText);
+                        const parity = parityBadge(block.weekMask);
                         const isSolid = block.slotMode === "picked" && !block.hasConflict;
 
                         return (
