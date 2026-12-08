@@ -175,7 +175,8 @@ export default function App() {
     }
   }, [activeWatchlist, watchlistsQuery.data]);
 
-  const { catalogQuery, schedule, recovering } = useWatchlistSchedule(activeWatchlist);
+  const hasJcourseKey = !!statusQuery.data?.jcourseKey.configured;
+  const { catalogQuery, schedule, recovering } = useWatchlistSchedule(activeWatchlist, hasJcourseKey);
 
   // Compute live sidebar plan stats (credits, picked courses, conflicts)
   const planStats = React.useMemo(() => {
@@ -246,10 +247,7 @@ export default function App() {
     }
   };
 
-  const hasJcourseKey = !!statusQuery.data?.jcourseKey.configured;
-  const ratingStatus = isTauriRuntime()
-    ? (hasJcourseKey ? statusQuery.data?.username || "已连接社区" : "评分已就绪")
-    : hasJcourseKey ? "评分已就绪" : statusQuery.isPending ? "正在连接评分服务" : "评分服务暂不可用";
+  const ratingStatus = hasJcourseKey ? "评分已就绪" : "填写 Key 开启评分";
   const activeAiConfigured = !!aiConfigQuery.data?.providers.find(
     (p) => p.provider === aiConfigQuery.data?.activeProvider
   )?.keyStatus.configured;

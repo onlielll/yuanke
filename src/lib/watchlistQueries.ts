@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useIsFetching, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api, isTauriRuntime } from "@/lib/tauri";
-import { webApi } from "@/lib/webApi";
+import { hasWebJcourseKey, webApi } from "@/lib/webApi";
 import type { WatchlistSchedulePayload, WatchlistSummary } from "@/types/ipc";
 
 export const ratingRecoveryKey = ["watchlist-rating-recovery"] as const;
@@ -14,6 +14,7 @@ function refreshSchedules(client: QueryClient) {
 }
 
 export async function recoverMissingRatings(client: QueryClient, schedule: WatchlistSchedulePayload) {
+  if (!hasWebJcourseKey()) return;
   const codes = schedule.entries.filter(entry => !entry.allCachedCourses.some(course =>
     course.rating.count > 0 && course.rating.score > 0)).map(entry => entry.code).sort();
   if (!schedule.catalogSynced || !codes.length) return;
@@ -46,7 +47,7 @@ export async function loadWatchlistCatalog(client: QueryClient, term: string) {
 }
 
 // Keep the active plan's catalog and schedule observed while Settings is open.
-export function useWatchlistSchedule(plan: WatchlistSummary | null) {
+export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKey: boolean) {
   const client = useQueryClient();
   const term = plan?.termId;
   const catalogQuery = useQuery({
@@ -62,12 +63,12 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null) {
   });
   const schedule = scheduleQuery.data;
   useEffect(() => {
-    if (!schedule || isTauriRuntime()) return;
+    if (!schedule || !hasJcourseKey || isTauriRuntime()) return;
     const recover = () => { void recoverMissingRatings(client, schedule).catch(() => {}); };
     recover();
     window.addEventListener("online", recover);
     return () => window.removeEventListener("online", recover);
-  }, [client, schedule, scheduleQuery.dataUpdatedAt]);
+  }, [client, schedule, scheduleQuery.dataUpdatedAt, hasJcourseKey]);
 
   const recoveringRatings = useIsFetching({ queryKey: [...ratingRecoveryKey, plan?.id] }) > 0;
   const recoveringCatalog = !!plan?.codeCount && (

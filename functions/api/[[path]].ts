@@ -17,7 +17,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       JSON.stringify({ error: "Service binding API is not configured" }),
       {
         status: 500,
-        headers: { "content-type": "application/json; charset=utf-8" },
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
       }
     );
   }

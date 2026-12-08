@@ -1,32 +1,41 @@
 # Cloudflare Workers 只读 API
 
+用户在偏好设置中填写个人选课社区 API Key。Web 客户端把 Key 放在 `X-Jcourse-Key` 请求头中，Worker 通过 HTTPS 以 Bearer 凭据访问选课社区，返回本次请求的 JSON。社区请求和响应都使用 `Cache-Control: no-store`。只有 Course+ 公开开课目录使用 KV 和边缘缓存。
+
 ## 部署 Worker
 
-在 Cloudflare 免费计划下，可以先使用 Cloudflare 提供的 `workers.dev` 和 `pages.dev` 地址。
+将 `worker/wrangler.example.jsonc` 复制为 `worker/wrangler.jsonc`。`YUANKE_SNAPSHOT` 是公开开课目录的可选 KV 绑定。使用 KV 时填入自己的命名空间 ID，直接从 Course+ 读取目录时可删除 `kv_namespaces` 配置。示例含静态资源绑定，部署前在项目根目录构建前端。
 
-在项目根目录执行：
-
-```bash
+```sh
+pnpm build
 cd worker
 npx wrangler login
 npx wrangler deploy
-npx wrangler secret put JCOURSE_KEY
 ```
 
-也可以在 Cloudflare 控制台的 **Workers & Pages** 中创建名为 `yuanke-api` 的 Worker。在 `worker` 目录运行 `npx wrangler deploy --dry-run --outdir /tmp/yuanke-api`，将生成的 JavaScript 模块粘贴到控制台编辑器。兼容日期设为 `2025-01-01`，在 **Settings → Variables and Secrets** 中以 Secret 类型添加 `JCOURSE_KEY`。
+访问 `https://yuanke-api.<你的子域>.workers.dev/api/health` 可检查运行模式。
 
-打开 `https://yuanke-api.<你的子域>.workers.dev/api/health`，确认返回 `ok: true` 和 `hasKey: true`。开课目录接口无需配置 Key。
+```json
+{"ok":true,"mode":"cloudflare-worker-byok","byokOnly":true}
+```
+
+## API
+
+`GET /api/catalog/index` 和 `GET /api/catalog/term/<学年>_<学期>` 可直接读取 Course+ 目录，例如 `/api/catalog/term/2025-2026_2`。Worker 优先读取目录快照，回源成功后在边缘缓存 6 小时。`X-Cache` 标识目录的数据来源。
+
+以下路径均以 `/api/jcourse` 开头，使用 GET；浏览器可用 OPTIONS 发起 CORS 预检。
+
+| 路径 | 用途 |
+| --- | --- |
+| `/me` | 验证当前 Key 并读取账号信息 |
+| `/courses`、`/course/{id}` | 搜索课程、读取课程详情 |
+| `/course/{id}/reviews`、`/course/{id}/trend` | 读取点评和评分趋势 |
+| `/teachers`、`/teacher/{id}`、`/teacher/{id}/courses` | 搜索教师、读取教师资料和开课列表 |
+
+缺少 Key 时，社区接口返回 HTTP 401，并提示「请先在偏好设置中填写你的选课社区 API Key」。分页参数 `page_size` 默认为 20，最大为 100。
 
 ## 连接 Cloudflare Pages
 
-在 **Workers & Pages → Create → Pages** 中连接 Web 前端仓库，按前端的构建配置填写输出目录。Web 前端用 `fetch` 请求 Worker 的 HTTPS 地址，例如 `https://yuanke-api.<你的子域>.workers.dev/api/catalog/index`。本仓库现有桌面前端依赖 Tauri IPC，发布静态构建后仍需为 Web 前端接入这些 HTTP 接口。
+在 Pages 项目中将服务绑定 `API` 指向已部署的 Worker。本仓库的 `functions/api/[[path]].ts` 会将同源的 `/api/*` 请求转交给该服务，包括社区请求携带的个人 Key。
 
-如果需要限制浏览器来源，在 Worker 中添加文本变量 `ALLOWED_ORIGINS`，例如 `https://<站点>.pages.dev,https://app.example.com`。每项填写完整来源，省略末尾斜杠。默认允许任意来源。CORS 约束浏览器跨域请求，Worker 的公开地址仍可被其他 HTTP 客户端访问。
-
-## 绑定自定义域名
-
-1. 将域名添加到同一 Cloudflare 账号并完成 DNS 接入。
-2. 在 Worker 的 **Settings → Domains & Routes → Add → Custom Domain** 中添加 API 子域名，例如 `api.example.com`。
-3. 在 Pages 项目的 **Custom domains** 中绑定前端子域名，例如 `app.example.com`。将前端 API 地址更新为 `https://api.example.com`。如果配置了 `ALLOWED_ORIGINS`，记得加入前端的自定义来源。
-
-目录缓存 6 小时，课程搜索缓存 12 小时，课程详情、点评和教师数据缓存 24 小时。代理响应通过 `X-Cache` 报告边缘命中情况。分页的 `page_size` 默认 20，最大 100。
+跨域访问 Worker 时，可将 `ALLOWED_ORIGINS` 设为允许的完整来源，例如 `https://<站点>.pages.dev,https://app.example.com`，末尾省略斜杠。默认允许任意来源。要使用自定义 API 域名，可在 Worker 的 **Settings → Domains & Routes → Add → Custom Domain** 中绑定域名。

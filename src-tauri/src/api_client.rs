@@ -7,12 +7,11 @@ use crate::{
     rate_limiter::{retry_delay, RateLimiter, MAX_RETRIES},
 };
 use reqwest::{header, redirect, Client, Response, StatusCode};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use std::{future::Future, time::Duration};
 use tokio::time::Instant;
 
 const BASE_URL: &str = "https://course.sjtu.plus/api";
-const PUBLIC_BASE: &str = "https://yuanke-api.leolinjenny.workers.dev";
 pub const USER_AGENT: &str = concat!("sjtu-course-studio/", env!("CARGO_PKG_VERSION"));
 pub const PAGE_SIZE: i64 = 100;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
@@ -20,7 +19,6 @@ const FOLLOWED_MAX_PAGES: i64 = 5;
 
 pub struct ApiClient {
     client: Client,
-    public_base: String,
 }
 
 #[derive(Clone, Copy)]
@@ -45,31 +43,20 @@ enum Endpoint {
 }
 
 impl Endpoint {
-    fn path(self, public: bool) -> Result<String> {
-        Ok(match self {
-            Self::Courses if public => "/courses".into(),
+    fn path(self) -> String {
+        match self {
             Self::Courses => "/course/".into(),
             Self::Course(id) => format!("/course/{id}"),
-            Self::Teachers if public => "/teachers".into(),
             Self::Teachers => "/teacher/".into(),
             Self::Teacher(id) => format!("/teacher/{id}"),
-            Self::TeacherCourses(id) if public => format!("/teacher/{id}/courses"),
             Self::TeacherCourses(id) => format!("/teacher/{id}/course"),
-            _ if public => return Err(AppError::MissingKey),
             Self::Auth => "/auth/me".into(),
             Self::Reviews(id) => format!("/course/{id}/review"),
             Self::Trend(id) => format!("/course/{id}/review/trend"),
             Self::Enrolled => "/course/enrolled".into(),
             Self::Followed => "/course/followed".into(),
-        })
+        }
     }
-}
-
-#[derive(Deserialize)]
-struct SnapshotTeacher {
-    #[serde(flatten)]
-    teacher: TeacherApiItem,
-    courses: Option<Vec<CourseApiItem>>,
 }
 
 pub struct CourseQuery<'a> {
@@ -111,7 +98,6 @@ impl ApiClient {
     pub fn new() -> Result<Self> {
         Ok(Self {
             client: http_client(Duration::from_secs(20))?,
-            public_base: std::env::var("YUANKE_PUBLIC_API_BASE").unwrap_or_else(|_| PUBLIC_BASE.into()),
         })
     }
 
@@ -121,16 +107,11 @@ impl ApiClient {
         endpoint: Endpoint,
         query: &impl Serialize,
     ) -> Result<reqwest::Request> {
-        let path = endpoint.path(key.is_none())?;
-        let builder = match key {
-            Some(key) => self.client.get(format!("{BASE_URL}{path}")).bearer_auth(key),
-            None => self.client.get(format!("{}/api/jcourse{path}", self.public_base.trim_end_matches('/'))),
-        };
-        let request = builder.query(query).build().map_err(|_| AppError::Input("课评请求参数无效"))?;
-        if key.is_none() && request.headers().contains_key(header::AUTHORIZATION) {
-            return Err(AppError::Input("公共课评服务地址不能包含账号或密码"));
-        }
-        if key.is_some_and(|key| request.url().query_pairs().any(|(_, value)| value.contains(key))) {
+        let key = key.filter(|key| !key.trim().is_empty()).ok_or(AppError::MissingKey)?;
+        let request = self.client.get(format!("{BASE_URL}{}", endpoint.path()))
+            .bearer_auth(key)
+            .query(query).build().map_err(|_| AppError::Input("课评请求参数无效"))?;
+        if request.url().query_pairs().any(|(_, value)| value.contains(key)) {
             return Err(AppError::Input("请求参数不能包含 API Key"));
         }
         Ok(request)
@@ -172,12 +153,7 @@ impl ApiClient {
             return match status {
                 StatusCode::UNAUTHORIZED => Err(AppError::Unauthorized),
                 StatusCode::FORBIDDEN => Err(AppError::Forbidden),
-                status if status.is_success() => {
-                    if session.key.is_none() && !is_json_response(&response) {
-                        return Err(AppError::Response);
-                    }
-                    response_json(response).await
-                }
+                status if status.is_success() => response_json(response).await,
                 status => Err(AppError::Http(status.as_u16())),
             };
         }
@@ -268,17 +244,9 @@ impl ApiClient {
         session: ApiSession<'_>,
         id: i64,
     ) -> Result<(TeacherApiItem, Vec<CourseApiItem>)> {
-        let (teacher, courses) = if session.key.is_none() {
-            let detail: SnapshotTeacher = self.get(session, Endpoint::Teacher(id), &()).await?;
-            (detail.teacher, detail.courses)
-        } else {
-            (self.get(session, Endpoint::Teacher(id), &()).await?, None)
-        };
+        let teacher: TeacherApiItem = self.get(session, Endpoint::Teacher(id), &()).await?;
         if teacher.id != id {
             return Err(AppError::Response);
-        }
-        if let Some(courses) = courses {
-            return Ok((teacher, courses));
         }
         let result: Items<CourseApiItem> = self
             .get(
@@ -332,13 +300,6 @@ where
         }
     }
     Ok(items)
-}
-
-fn is_json_response(response: &Response) -> bool {
-    response.headers().get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
 }
 
 pub async fn response_json<T: DeserializeOwned>(mut response: Response) -> Result<T> {
@@ -460,31 +421,15 @@ mod tests {
     }
 
     #[test]
-    fn public_snapshot_routes_omit_auth_and_block_private_endpoints() {
-        let client = ApiClient {
-            client: Client::new(),
-            public_base: "https://snapshot.example.com/".into(),
-        };
-        let req = client
-            .request(None, Endpoint::Courses, &[("q", "CS1501")])
-            .unwrap();
-        assert_eq!(
-            req.url().as_str(),
-            "https://snapshot.example.com/api/jcourse/courses?q=CS1501"
-        );
-        assert!(!req.headers().contains_key(header::AUTHORIZATION));
-
-        let detail_req = client.request(None, Endpoint::Course(42), &()).unwrap();
-        assert_eq!(
-            detail_req.url().as_str(),
-            "https://snapshot.example.com/api/jcourse/course/42"
-        );
-
-        let err = client.request(None, Endpoint::Reviews(42), &()).unwrap_err();
-        assert!(matches!(err, AppError::MissingKey));
-        let auth_err = client.request(None, Endpoint::Auth, &()).unwrap_err();
-        assert!(matches!(auth_err, AppError::MissingKey));
-
+    fn all_community_endpoints_require_a_personal_key() {
+        let client = ApiClient::new().unwrap();
+        for endpoint in [
+            Endpoint::Courses, Endpoint::Course(42), Endpoint::Reviews(42), Endpoint::Trend(42),
+            Endpoint::Teachers, Endpoint::Teacher(1), Endpoint::TeacherCourses(1), Endpoint::Auth,
+            Endpoint::Enrolled, Endpoint::Followed,
+        ] {
+            assert!(matches!(client.request(None, endpoint, &()), Err(AppError::MissingKey)));
+        }
         let authed = client
             .request(Some("secret-token"), Endpoint::Courses, &[("q", "MATH")])
             .unwrap();

@@ -126,6 +126,7 @@ const DAYS = ["", "周一", "周二", "周三", "周四", "周五", "周六", "�
 
 export function ScheduleToolsModal({
   open,
+  hasJcourseKey,
   initialTab = "smart_pick",
   initialCategory = "通识核心课程",
   initialSlotFilter = null,
@@ -138,6 +139,7 @@ export function ScheduleToolsModal({
   onOpenTeacher,
 }: {
   open: boolean;
+  hasJcourseKey: boolean;
   initialTab?: ScheduleToolTab;
   initialCategory?: string;
   initialSlotFilter?: { day: number; period: number } | null;
@@ -283,7 +285,7 @@ export function ScheduleToolsModal({
   // Fetch official community category list when user picks a precise gen-ed module
   React.useEffect(() => {
     if (!open || tab !== "smart_pick") return;
-    if (!OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)) {
+    if (!hasJcourseKey || !OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)) {
       setCategoryCourses(null);
       setCategoryFallbackNote(null);
       setCategoryLoading(false);
@@ -337,7 +339,7 @@ export function ScheduleToolsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, tab, genedCategory]);
+  }, [open, tab, genedCategory, hasJcourseKey]);
 
   // Tab 1 filtered lessons (with official category intersection + live ratings)
   const smartPickResults = React.useMemo(() => {
@@ -489,8 +491,10 @@ export function ScheduleToolsModal({
       }
       setAddedCodes((prev) => new Set(prev).add(lesson.jxbId));
       await onApplied();
-      void api.syncWatchlistCodes(watchlistId, [lesson.code], false)
-        .then(onApplied).catch(() => {});
+      if (hasJcourseKey) {
+        void api.syncWatchlistCodes(watchlistId, [lesson.code], false)
+          .then(onApplied).catch(() => {});
+      }
     } catch (e) {
       setError(extractErrorMessage(e));
     }

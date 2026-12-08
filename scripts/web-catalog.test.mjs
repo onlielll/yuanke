@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { ls, db } from "./web-test-env.mjs";
+import { ls, db, configureJcourseKey } from "./web-test-env.mjs";
 
-const { getWebWorkerBaseUrl, setWebWorkerBaseUrl, webApi } = await import("../src/lib/webApi.ts");
+const { getWebWorkerBaseUrl, setWebWorkerBaseUrl, setWebReviewApiBaseUrl, webApi } = await import("../src/lib/webApi.ts");
 const { recoverMissingRatings, loadWatchlistCatalog } = await import("../src/lib/watchlistQueries.ts");
 const { collectOccupiedSlots, lessonConflictsWithSlots } = await import("../src/lib/scheduleEngine.ts");
 const term = "2026-2027_1";
@@ -30,8 +30,10 @@ test("旧默认地址仅按大小写和尾斜杠迁移，保留自定义地址�
   assert.equal(getWebWorkerBaseUrl(), "https://Custom.example/prefix/api///");
   ls.set(reviewKey, "https://review.example/api/");
   t.after(() => { ls.delete(workerKey); ls.delete(reviewKey); });
+  await configureJcourseKey(t, webApi);
   const requests = [];
-  t.mock.method(globalThis, "fetch", async url => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new Headers(init.headers).get("X-Jcourse-Key"), "personal-test-key");
     requests.push(url.split("?")[0]);
     if (url.endsWith("/course/1")) return Response.json({ id: 1, code: "XX1001" });
     return Response.json({ items: [] });
@@ -39,7 +41,7 @@ test("旧默认地址仅按大小写和尾斜杠迁移，保留自定义地址�
   await webApi.searchCourses({ query: "XX1001" });
   await webApi.getCourseDetail(1);
   assert.deepEqual(requests.slice(0, 3), [
-    "https://Custom.example/prefix/api/jcourse/courses",
+    "https://review.example/api/jcourse/courses",
     "https://review.example/api/jcourse/course/1",
     "https://review.example/api/jcourse/course/1/reviews",
   ]);
@@ -47,6 +49,7 @@ test("旧默认地址仅按大小写和尾斜杠迁移，保留自定义地址�
 });
 
 test("评分超时中止等待响应及读取正文，主动取消保留原始原因", async t => {
+  await configureJcourseKey(t, webApi);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let hangInBody = false;
   let requestSignal;
@@ -173,21 +176,74 @@ test("远端正文不可用时，静态回退只记录随包版本，自定义�
   assert.deepEqual(requests, ["https://custom.example/api/catalog/index", "https://custom.example/api/catalog/term/" + term]);
 });
 
-test("MUSI1005 网页详情仅加载公开摘要，手动刷新也不请求评价正文", async t => {
+test("同源代理凭个人 Key 读取评分、评价正文、上游趋势与教师课程", async t => {
+  await configureJcourseKey(t, webApi);
   const requests = [];
-  t.mock.method(globalThis, "fetch", async url => {
-    requests.push(url);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new Headers(init.headers).get("X-Jcourse-Key"), "personal-test-key");
+    assert.equal(init.redirect, "error");
+    requests.push(url.split("?")[0]);
+    if (url.includes("/reviews?")) return Response.json({ items: [{ id: 2, content: "评价", semester: "春", rating: 5 }] });
+    if (url.endsWith("/trend")) return Response.json({ items: [{ semester: "春", rating_avg: 4.1, count: 10 }] });
+    if (url.includes("/teacher")) return Response.json(url.endsWith("/teacher/1") ? { id: 1 } : { items: [] });
     return Response.json({ id: 1005, code: "MUSI1005", rating: { score: 4.8, count: 1, distribution: [0,0,0,0,1] } });
   });
   for (const force of [false, false, true]) {
     const detail = await webApi.getCourseDetail(1005, force);
     assert.equal(detail.course.rating.score, 4.8);
-    assert.equal(detail.course.reviewsFetchedAt, null);
+    assert.equal(detail.reviews[0].content, "评价");
+    assert.deepEqual(detail.trends, [{ semester: "春", avg: 4.1, count: 10 }]);
   }
-  assert.deepEqual(requests, Array(2).fill("/api/jcourse/course/1005"));
+  await webApi.searchTeachers("姓名");
+  await webApi.getTeacherCourses(1);
+  const course = "/api/jcourse/course/1005";
+  assert.deepEqual(requests, [course, course + "/reviews", course + "/trend",
+    course, course + "/reviews", course + "/trend", "/api/jcourse/teachers",
+    "/api/jcourse/teacher/1", "/api/jcourse/teacher/1/courses"]);
+});
+
+test("未填 Key 时课评请求在本地拒绝，验证通过才保存，删除后立即失效", async t => {
+  const calls = [];
+  const candidate = "valid-test-credential";
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const key = new Headers(init?.headers).get("X-Jcourse-Key");
+    calls.push([url, key]);
+    if (url === "/api/jcourse/me" && key === candidate) {
+      return Response.json({ id: 3, username: "student", role: "user" });
+    }
+    return Response.json({ error: "无效" }, { status: 401 });
+  });
+  const status = () => webApi.getAppStatus();
+  await webApi.deleteJcourseKey();
+  for (const call of [
+    () => webApi.searchCourses({ query: "音乐" }), () => webApi.searchTeachers("王"),
+    () => webApi.getCourseDetail(1005), () => webApi.getTeacherCourses(1),
+    () => webApi.fetchReviewsForCourses([1005], true),
+    () => webApi.syncWatchlistCodes("plan", null, true),
+  ]) await assert.rejects(call, /设置.*Key/);
+  assert.equal((await status()).jcourseKey.configured, false);
+  assert.equal(calls.length, 0);
+
+  assert.equal((await webApi.saveJcourseKey("rejected")).valid, false);
+  assert.equal((await status()).jcourseKey.configured, false);
+  assert.equal((await webApi.saveJcourseKey("  " + candidate + "  ")).valid, true);
+  const fresh = (await import("../src/lib/webApi.ts?key-reload")).webApi;
+  assert.equal((await fresh.getAppStatus()).jcourseKey.configured, true);
+  assert.equal((await fresh.saveJcourseKey("bad-replacement")).valid, false);
+  assert.equal((await fresh.verifyJcourseKey()).valid, true);
+  assert.deepEqual(calls, ["rejected", candidate, "bad-replacement", candidate].map(key => ["/api/jcourse/me", key]));
+  setWebReviewApiBaseUrl("https://another.example");
+  await assert.rejects(fresh.searchCourses({ query: "课程" }), /设置.*Key/);
+  assert.equal(calls.length, 4);
+  setWebReviewApiBaseUrl("");
+  await fresh.deleteJcourseKey();
+  await assert.rejects(webApi.getCourseDetail(1005), /设置.*Key/);
+  assert.equal((await status()).jcourseKey.configured, false);
+  assert.equal(calls.length, 4);
 });
 
 test("评分只补拉缺失课号，取消或失败后仍能重试", async t => {
+  await configureJcourseKey(t, webApi);
   const client = new QueryClient();
   t.after(() => client.clear());
   const schedule = { catalogSynced: true, watchlistId: "partial", entries: [
@@ -275,6 +331,7 @@ test("评分接口断开时按专业导入、空格查通识、加课查冲突�
   const restored = sidebar.getCurrentResult().data;
   assert.equal(restored.catalogSynced, true);
   assert.deepEqual(selection(restored), selected);
+  await configureJcourseKey(t, webApi);
   const recover = () => recoverMissingRatings(client, restored);
   await assert.rejects(Promise.all([recover(), recover()]));
   assert.equal(scoreRequests, 1);

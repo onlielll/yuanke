@@ -1,4 +1,5 @@
 import React from "react";
+import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -57,7 +58,7 @@ export function WatchlistPage({
   onOpenCourse,
   onOpenTeacher,
   onCompareCourses,
-  onOpenSettings: _onOpenSettings,
+  onOpenSettings,
   onGoSearch,
 }: ReturnType<typeof useWatchlistSchedule> & {
   activeWatchlistId: string | null;
@@ -93,6 +94,7 @@ export function WatchlistPage({
     period: number;
   } | null>(null);
   const [initialBuddyToken, setInitialBuddyToken] = React.useState("");
+  const [showKeyGuide, setShowKeyGuide] = React.useState(false);
   const [busySync, setBusySync] = React.useState(false);
 
   // Auto-open buddy matcher when user opens a #buddy=YK1:... share link
@@ -112,6 +114,7 @@ export function WatchlistPage({
 
   // Reset local selection when switching watchlist from sidebar
   React.useEffect(() => {
+    setShowKeyGuide(false);
     setSelectedIds(new Set());
     setExpandedCodes({});
     setBanner(null);
@@ -219,6 +222,10 @@ export function WatchlistPage({
 
   const runSyncCodes = async (codes: string[] | null, forceRefresh: boolean) => {
     if (!activeWatchlistId) return;
+    if (!hasJcourseKey) {
+      setShowKeyGuide(true);
+      return;
+    }
     setBusySync(true);
     setBanner(null);
     try {
@@ -252,7 +259,7 @@ export function WatchlistPage({
   const runFetchReviews = async (courseIds: number[]) => {
     if (courseIds.length === 0) return;
     if (!hasJcourseKey) {
-      setBanner({ tone: "warn", text: "请先在「偏好设置」中连接选课社区密钥。" });
+      setShowKeyGuide(true);
       return;
     }
     setBusySync(true);
@@ -439,6 +446,8 @@ export function WatchlistPage({
         </div>
       </div>
 
+      {showKeyGuide && !hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
+
       {/* Sync Progress */}
       {syncProgress && syncProgress.status === "running" && (
         <Card className="border-accent/25 px-4 py-3">
@@ -506,7 +515,7 @@ export function WatchlistPage({
               欢迎使用源课，先导入你的本学期课表
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted">
-              选好专业，几秒生成本学期课表并查看老师评分。
+              选好专业，把本学期的课程加入课表。
             </p>
           </div>
 
@@ -521,7 +530,7 @@ export function WatchlistPage({
                 按专业一键载入（推荐）
               </div>
               <p className="text-[11.5px] leading-relaxed text-secondary">
-                选择你的学院与专业，3 秒生成整张推荐周课表并自动匹配评分
+                选择你的学院与专业，查看本学期的推荐课表
               </p>
             </button>
 
@@ -775,7 +784,7 @@ export function WatchlistPage({
                             onClick={() => runSyncCodes([group.code], true)}
                           >
                             <RefreshCw className="h-3 w-3" />
-                            拉取评分
+                            获取评分
                           </Button>
                         )}
                         <Button
@@ -799,7 +808,7 @@ export function WatchlistPage({
                       <div className="overflow-x-auto">
                         {sortedTeachers.length === 0 ? (
                           <div className="px-6 py-4 text-xs text-muted">
-                            暂无评分记录，请点击「同步评分」拉取。
+                            点击「同步评分」查看老师评分。
                           </div>
                         ) : (
                           <>
@@ -1040,7 +1049,7 @@ export function WatchlistPage({
                   // The import dialog already lets the student choose whether to fetch ratings.
                   queryClient.setQueryData([...ratingRecoveryKey, activeWatchlistId], true);
                   await refreshAll();
-                  if (autoSync && addedCodes.length > 0) {
+                  if (hasJcourseKey && autoSync && addedCodes.length > 0) {
                     runSyncCodes(addedCodes, false);
                   }
                 }}
@@ -1066,6 +1075,7 @@ export function WatchlistPage({
             <LazyOverlay>
               <ScheduleToolsModal
                 open
+                hasJcourseKey={hasJcourseKey}
                 initialTab={toolsTab}
                 initialCategory={toolsCategory}
                 initialSlotFilter={toolsSlotFilter}

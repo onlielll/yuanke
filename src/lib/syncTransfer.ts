@@ -186,11 +186,21 @@ export async function applySyncBundle(bundle: SyncBundleV1) {
     // to loading each course and cannot prevent the IDs from being restored.
     const cached = await api.listStarredCourses().catch(() => []);
     const visible = new Set(cached.filter(course => course.code).map(course => course.id));
-    for (const id of savedIds.filter(id => !visible.has(id))) {
-      try {
-        await api.getCourseDetail(id, false);
-      } catch {
-        issues.push(`课程 ${id} 的星标已保存，课程详情暂时无法载入。联网后可重新导入。`);
+    const missing = savedIds.filter(id => !visible.has(id));
+    if (missing.length) {
+      const hasJcourseKey = await api.getAppStatus().then(status => status.jcourseKey.configured, () => false);
+      if (!hasJcourseKey) {
+        for (const id of missing) {
+          issues.push(`课程 ${id} 的星标已保存，填写个人选课社区 API Key 后可载入课程详情。`);
+        }
+      } else {
+        for (const id of missing) {
+          try {
+            await api.getCourseDetail(id, false);
+          } catch {
+            issues.push(`课程 ${id} 的星标已保存，课程详情暂时无法载入。联网后可重新导入。`);
+          }
+        }
       }
     }
   }

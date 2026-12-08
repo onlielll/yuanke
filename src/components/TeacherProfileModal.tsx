@@ -1,4 +1,5 @@
 import React from "react";
+import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { ExternalLink, Loader2, Star, User } from "lucide-react";
 import { api, openExternalSafe } from "@/lib/tauri";
 import { extractErrorMessage } from "@/lib/utils";
@@ -49,7 +50,9 @@ export function TeacherProfileModal({
   }, []);
 
   React.useEffect(() => {
-    if (!target) {
+    if (!target || !hasJcourseKey) {
+      reqSeqRef.current++;
+      setLoading(false);
       setPayload(null);
       setCandidates([]);
       setError(null);
@@ -132,12 +135,13 @@ export function TeacherProfileModal({
         payload
           ? [payload.teacher.department, payload.teacher.title].filter(Boolean).join(" · ") ||
             "选课社区历史授课评分"
-          : "正在检索该老师的全部历史课程评分"
+          : "选课社区历史授课评分"
       }
       maxWidth="max-w-2xl"
     >
       <div className="space-y-3.5">
-        {candidates.length > 1 && (
+        {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
+        {hasJcourseKey && candidates.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-muted">同名教师：</span>
             {candidates.map((c) => (
@@ -165,21 +169,9 @@ export function TeacherProfileModal({
           </div>
         )}
 
-        {error && !loading && (
+        {hasJcourseKey && error && !loading && (
           <Card className="border-warn/30 bg-warn-soft/40 p-4 text-xs text-warn space-y-2">
             <p>{error}</p>
-            {!hasJcourseKey && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  onClose();
-                  onOpenSettings();
-                }}
-              >
-                前往偏好设置
-              </Button>
-            )}
           </Card>
         )}
 

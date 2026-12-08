@@ -80,13 +80,9 @@ impl AppState {
             .ok_or(AppError::MissingKey)
     }
 
-    fn optional_jcourse_key(&self) -> AppResult<Option<String>> {
-        self.secrets.get(Secret::Jcourse)
-    }
-
-    fn session<'a>(&'a self, key: Option<&'a str>, batch: bool) -> ApiSession<'a> {
+    fn session<'a>(&'a self, key: &'a str, batch: bool) -> ApiSession<'a> {
         ApiSession {
-            key,
+            key: Some(key),
             limiter: &self.limiter,
             batch,
         }
@@ -155,7 +151,7 @@ impl AppState {
         }
         let refresh = async {
             let key = self.jcourse_key()?;
-            self.load_reviews(id, course.is_some(), self.session(Some(&key), true))
+            self.load_reviews(id, course.is_some(), self.session(&key, true))
                 .await
         }
         .await;
@@ -373,7 +369,7 @@ pub async fn save_jcourse_key(
     let api_key = api_key.trim();
     validate_key(api_key)?;
     let _guard = state.auth.lock().await;
-    let user = match state.api.auth_me(state.session(Some(api_key), false)).await {
+    let user = match state.api.auth_me(state.session(api_key, false)).await {
         Ok(user) => user,
         Err(error) => return Ok(invalid_key(&state, error)?),
     };
@@ -402,7 +398,7 @@ pub async fn verify_jcourse_key(state: AppStateRef<'_>) -> Result<VerifyKeyResul
         Ok(key) => key,
         Err(error) => return Ok(invalid_key(&state, error)?),
     };
-    let user = match state.api.auth_me(state.session(Some(&key), false)).await {
+    let user = match state.api.auth_me(state.session(&key, false)).await {
         Ok(user) => user,
         Err(error) => {
             if matches!(error, AppError::Unauthorized | AppError::Forbidden) {
@@ -1049,7 +1045,7 @@ pub async fn import_from_jcourse_list(
     }
     state.db(|db| db.watchlist_codes(&watchlist_id))?;
     let key = state.jcourse_key()?;
-    let session = state.session(Some(&key), false);
+    let session = state.session(&key, false);
     let items = if source == "enrolled" {
         state.api.get_enrolled_courses(session).await?
     } else {
@@ -1194,10 +1190,7 @@ fn fresh_at(timestamp: &str, now: DateTime<Utc>, ttl: ChronoDuration) -> bool {
 fn can_fall_back_to_cache(error: &AppError) -> bool {
     matches!(
         error,
-        AppError::MissingKey
-            | AppError::Network
-            | AppError::Unauthorized
-            | AppError::Forbidden
+        AppError::Network
             | AppError::RateLimited
             | AppError::Http(_)
             | AppError::Response
@@ -1239,8 +1232,8 @@ async fn sync_code(state: &AppState, code: String, force_refresh: bool) -> AppRe
     if !force_refresh && last_synced.as_deref().is_some_and(fresh) {
         return Ok(false);
     }
-    let key = state.optional_jcourse_key()?;
-    let session = state.session(key.as_deref(), true);
+    let key = state.jcourse_key()?;
+    let session = state.session(&key, true);
     let items = fetch_code_courses(&code, |page| {
         state.api.search_courses(
             session,
@@ -1267,6 +1260,7 @@ pub async fn sync_watchlist_codes(
     codes: Option<Vec<String>>,
     force_refresh: bool,
 ) -> Result<SyncSummary, String> {
+    state.jcourse_key()?;
     let available = state
         .db(|db| db.watchlist_codes(&watchlist_id))?
         .into_iter()
@@ -1326,6 +1320,7 @@ pub async fn fetch_reviews_for_courses(
     course_ids: Vec<i64>,
     force_refresh: bool,
 ) -> Result<SyncSummary, String> {
+    state.jcourse_key()?;
     Ok(review_batch(&app, &state, self::course_ids(course_ids)?, force_refresh).await?)
 }
 
@@ -1344,7 +1339,7 @@ pub async fn get_course_detail(
     if course_id <= 0 {
         return Err(AppError::Input("课程 ID 无效").into());
     }
-    let key = state.optional_jcourse_key()?;
+    let key = state.jcourse_key()?;
     if !force_refresh {
         let cached = state.db(|db| {
             let fresh = db.course(course_id)?.is_some_and(|course| {
@@ -1352,11 +1347,7 @@ pub async fn get_course_detail(
                     .detail_fetched_at
                     .as_deref()
                     .is_some_and(detail_fresh)
-                    && (key.is_none()
-                        || course
-                            .reviews_fetched_at
-                            .as_deref()
-                            .is_some_and(detail_fresh))
+                    && course.reviews_fetched_at.as_deref().is_some_and(detail_fresh)
             });
             fresh.then(|| db.detail(course_id)).transpose()
         })?;
@@ -1372,25 +1363,23 @@ pub async fn get_course_detail(
             .as_ref()
             .and_then(|course| course.detail_fetched_at.as_deref())
             .is_none_or(|timestamp| !detail_fresh(timestamp));
-    let need_reviews = key.is_some()
-        && (force_refresh
+    let need_reviews = force_refresh
             || course
                 .as_ref()
                 .and_then(|course| course.reviews_fetched_at.as_deref())
-                .is_none_or(|timestamp| !detail_fresh(timestamp)));
+                .is_none_or(|timestamp| !detail_fresh(timestamp));
     if need_detail || need_reviews {
         let refresh = async {
-            let session = state.session(key.as_deref(), false);
+            let session = state.session(&key, false);
             if need_detail {
                 state.load_detail(course_id, session).await?;
                 course = state.db(|db| db.course(course_id))?;
             }
             // Storing fresh detail can invalidate previously fresh reviews.
-            if key.is_some()
-                && (need_reviews
+            if need_reviews
                     || course
                         .as_ref()
-                        .is_some_and(|course| course.reviews_fetched_at.is_none()))
+                        .is_some_and(|course| course.reviews_fetched_at.is_none())
             {
                 state
                     .load_reviews(course_id, course.is_some(), session)
@@ -1431,7 +1420,7 @@ pub async fn search_courses(
     categories: Option<Vec<String>>,
     page_size: Option<i64>,
 ) -> Result<SearchCoursesResult, String> {
-    let key = state.optional_jcourse_key()?;
+    let key = state.jcourse_key()?;
     let page = page.unwrap_or(1).max(1);
     let page_size = page_size.unwrap_or(PAGE_SIZE).clamp(1, PAGE_SIZE);
     let department = department.as_deref().filter(|text| !text.is_empty());
@@ -1447,7 +1436,7 @@ pub async fn search_courses(
     let result = state
         .api
         .search_courses(
-            state.session(key.as_deref(), false),
+            state.session(&key, false),
             CourseQuery {
                 q: &query,
                 department,
@@ -1473,12 +1462,12 @@ pub async fn search_teachers(
     query: String,
     page: Option<i64>,
 ) -> Result<SearchTeachersResult, String> {
-    let key = state.optional_jcourse_key()?;
+    let key = state.jcourse_key()?;
     reject_key_in_query(&state, &[&query])?;
     let page = page.unwrap_or(1).max(1);
     let result = state
         .api
-        .search_teachers(state.session(key.as_deref(), false), query.trim(), page)
+        .search_teachers(state.session(&key, false), query.trim(), page)
         .await?;
     let items: Vec<_> = result.items.into_iter().map(TeacherInfo::from).collect();
     Ok(SearchTeachersResult {
@@ -1497,8 +1486,8 @@ pub async fn get_teacher_courses(
     if teacher_id <= 0 {
         return Err(AppError::Input("教师 ID 无效").into());
     }
-    let key = state.optional_jcourse_key()?;
-    let session = state.session(key.as_deref(), false);
+    let key = state.jcourse_key()?;
+    let session = state.session(&key, false);
     let (teacher, courses) = state.api.get_teacher_courses(session, teacher_id).await?;
     Ok(TeacherCoursesPayload {
         teacher: teacher.into(),

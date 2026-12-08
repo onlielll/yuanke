@@ -1,4 +1,5 @@
 import React from "react";
+import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
@@ -87,10 +88,10 @@ function matchesCatalogGenedFilter(lesson: CatalogLesson, filterKey: string): bo
 
 export function SearchPage({
   activeWatchlistId,
-  hasJcourseKey: _hasJcourseKey,
+  hasJcourseKey,
   onOpenCourse,
   onCompareCourses,
-  onOpenSettings: _onOpenSettings,
+  onOpenSettings,
 }: {
   activeWatchlistId: string | null;
   hasJcourseKey: boolean;
@@ -207,6 +208,7 @@ export function SearchPage({
 
   const runCommunitySearch = async (targetPage: number, overrideCategory?: string) => {
     const q = query.trim();
+    if (!hasJcourseKey) return;
     const cat = overrideCategory !== undefined ? overrideCategory : communityCategory;
     if (!q && !(mode === "course" && cat)) return;
     const seq = ++searchReqSeqRef.current;
@@ -351,6 +353,7 @@ export function SearchPage({
             </>
           )}
 
+          {(mode === "catalog" || hasJcourseKey) && <>
           <div className="relative flex-1 min-w-[200px]">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-muted" />
             <Input
@@ -411,10 +414,13 @@ export function SearchPage({
             {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             搜索
           </Button>
+          </>}
         </form>
       </Card>
 
-      {error && (
+      {mode !== "catalog" && !hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
+
+      {(mode === "catalog" || hasJcourseKey) && error && (
         <div className="rounded-xl border border-bad/30 bg-bad-soft px-4 py-2.5 text-xs text-bad">
           {error}
         </div>
@@ -519,7 +525,7 @@ export function SearchPage({
       )}
 
       {/* MODE 2: Community Course Search */}
-      {mode === "course" && courseResults.length > 0 && (
+      {hasJcourseKey && mode === "course" && courseResults.length > 0 && (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/35 px-4 py-2.5 text-xs">
             <span className="text-secondary">
@@ -668,7 +674,7 @@ export function SearchPage({
       )}
 
       {/* MODE 3: Teacher Search */}
-      {mode === "teacher" && (teacherResults.length > 0 || selectedTeacher) && (
+      {hasJcourseKey && mode === "teacher" && (teacherResults.length > 0 || selectedTeacher) && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_1fr]">
           <Card className="overflow-hidden">
             <div className="border-b border-border bg-surface-subtle/35 px-3.5 py-2.5 text-xs font-medium text-secondary">

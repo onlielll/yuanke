@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
-import { join } from 'node:path';
-import { publicFields, echoesKey } from './public-fields.mjs';
 import { pathToFileURL } from 'node:url';
+import { echoesKey } from './public-fields.mjs';
 
 const ORIGIN = 'https://course.sjtu.plus';
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
 const methods = 'GET, OPTIONS';
 
 function integer(value, fallback, min = 1) {
@@ -27,21 +23,32 @@ function send(res, result) {
   res.end(result.body);
 }
 
-function applyReviewQuery(url, query, key) {
+const pagination = ['page', 'page_size'];
+const ordered = ['order_by', ...pagination];
+const routes = [
+  { path: /^courses$/, target: 'course/', query: ['q', 'department', 'categories', ...ordered] },
+  { path: /^course\/([^/]+)$/, target: 'course/$1' },
+  { path: /^course\/([^/]+)\/reviews$/, target: 'course/$1/review/', query: ordered },
+  { path: /^course\/([^/]+)\/trend$/, target: 'course/$1/review/trend' },
+  { path: /^teachers$/, target: 'teacher/', query: ['q', ...pagination] },
+  { path: /^teacher\/([^/]+)$/, target: 'teacher/$1' },
+  { path: /^teacher\/([^/]+)\/courses$/, target: 'teacher/$1/course', query: ordered },
+  { path: /^me$/, target: 'auth/me' },
+];
+
+function applyQuery(url, query, allowed, key) {
   for (const [name, value] of query) {
-    if (url.searchParams.has(name) || value.length > 200 || /[\x00-\x1f\x7f]/.test(value) ||
-        (key && value.includes(key))) return false;
+    if (!allowed.includes(name) || (name !== 'categories' && url.searchParams.has(name))) return false;
+    if (value.length > 200 || /[\x00-\x1f\x7f]/.test(value) || value.includes(key)) return false;
     if (name === 'order_by') {
       if (value !== '' && !/^-?[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(value)) return false;
     } else if (name === 'page' || name === 'page_size') {
       const max = name === 'page_size' ? 100 : Number.MAX_SAFE_INTEGER;
       if (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > max) return false;
-    } else {
-      return false;
     }
-    url.searchParams.set(name, value);
+    url.searchParams.append(name, value);
   }
-  if (!url.searchParams.has('page_size')) url.searchParams.set('page_size', '20');
+  if (allowed.includes('page_size') && !url.searchParams.has('page_size')) url.searchParams.set('page_size', '20');
   url.searchParams.sort();
   return true;
 }
@@ -87,7 +94,7 @@ function upstreamQueue(interval, maxWaiting) {
 }
 
 async function fetchPage(url, key, fetchImpl, enqueue, signal) {
-  const options = { method: 'GET', redirect: 'manual', headers: {
+  const options = { method: 'GET', redirect: 'manual', cache: 'no-store', headers: {
     Accept: 'application/json', Authorization: 'Bearer ' + key,
   } };
   async function hop(target, allowRedirect) {
@@ -102,7 +109,7 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
       }
       const status = res.status >= 400 && res.status <= 599 ? res.status : 502;
       const retry = res.headers.get('Retry-After');
-      const headers = status === 429 && /^[0-9]{1,10}$/.test(retry ?? '') ? { 'Retry-After': retry } : {};
+      const headers = status === 429 && /^[0-9]{1,10}$/.test(retry ?? '') && !retry.includes(key) ? { 'Retry-After': retry } : {};
       return error(status, '上游服务暂时无法提供数据', headers);
     }
     if (res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -113,9 +120,7 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
     const parsed = JSON.parse(body);
     // Also catch a key echoed in a JSON-escaped string.
     if (echoesKey(body, parsed, key)) return error(503, '上游响应无效');
-    const resource = url.pathname.endsWith('/review/') ? 'reviews' : 'course';
-    const projected = publicFields(resource, parsed);
-    return projected === undefined ? error(502, '上游数据格式无效') : { status: 200, body: JSON.stringify(projected) };
+    return { status: 200, body };
   }
   try {
     const first = await enqueue(() => hop(url, url.pathname.endsWith('/review/')), signal);
@@ -125,179 +130,12 @@ async function fetchPage(url, key, fetchImpl, enqueue, signal) {
   }
 }
 
-// Serialize disk changes so simultaneous completions cannot exceed either limit.
-function diskCache(dir, ttl, now, maxEntries, maxBytes) {
-  const files = new Map();
-  let bytes = 0;
-  async function remove(name) {
-    await rm(join(dir, name), { force: true });
-    bytes -= files.get(name).size;
-    files.delete(name);
-  }
-  async function prune() {
-    for (const [name, file] of files) {
-      if (file.storedAt + ttl > now() && files.size <= maxEntries && bytes <= maxBytes) break;
-      await remove(name);
-    }
-  }
-  async function initialize() {
-    const rows = [];
-    for (const name of await readdir(dir).catch(() => [])) {
-      if (/^[a-f0-9]{64}\.json$/.test(name) || /^(public-)?[a-f0-9]{64}\.json\.[a-f0-9-]{36}\.tmp$/.test(name)) {
-        await rm(join(dir, name), { force: true }); // Legacy unprojected data or interrupted write.
-      } else if (/^public-[a-f0-9]{64}\.json$/.test(name)) {
-        const info = await stat(join(dir, name));
-        rows.push({ name, size: info.size, storedAt: info.mtimeMs });
-      }
-    }
-    for (const row of rows.sort((a, b) => a.storedAt - b.storedAt)) {
-      files.set(row.name, row);
-      bytes += row.size;
-    }
-    await prune();
-  }
-  let tail = initialize().catch(() => {});
-  function schedule(task) {
-    tail = tail.then(task).catch(() => {}); // A disk failure still permits memory caching.
-    return tail;
-  }
-  return {
-    clean: () => schedule(prune),
-    async read(name) {
-      await tail;
-      if (files.has(name)) return JSON.parse(await readFile(join(dir, name), 'utf8'));
-    },
-    write(name, entry) {
-      return schedule(async () => {
-        const body = JSON.stringify(entry);
-        const size = Buffer.byteLength(body);
-        if (size > maxBytes || !maxEntries) return;
-        const file = join(dir, name);
-        const temp = file + '.' + randomUUID() + '.tmp';
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        try {
-          await writeFile(temp, body, { mode: 0o600, flag: 'wx' });
-          await rename(temp, file);
-        } finally {
-          await rm(temp, { force: true });
-        }
-        bytes += size - (files.get(name)?.size ?? 0);
-        files.delete(name);
-        files.set(name, { size, storedAt: entry.storedAt });
-        await prune();
-      });
-    },
-  };
-}
-
-function pageCache(disk, ttl, now, maxWaiting, timeout, load) {
-  const memory = new Map();
-  const pending = new Map();
-  function remember(key, entry) {
-    if (!memory.has(key) && memory.size >= 256) memory.delete(memory.keys().next().value);
-    memory.set(key, entry);
-  }
-  function hit(entry) {
-    return { status: 200, body: entry.body, headers: { 'X-Cache': 'HIT' } };
-  }
-  async function readOrLoad(url, signal) {
-    const key = url.href;
-    const name = 'public-' + createHash('sha256').update(key).digest('hex') + '.json';
-    try {
-      const entry = await disk.read(name);
-      if (Number.isSafeInteger(entry?.storedAt) && entry.storedAt + ttl > now() && typeof entry.body === 'string') {
-        JSON.parse(entry.body);
-        remember(key, entry);
-        return hit(entry);
-      }
-    } catch {
-      // A missing or damaged cache file is a miss.
-    }
-
-    signal.throwIfAborted();
-    const result = await load(url, signal);
-    signal.throwIfAborted();
-    if (result.status === 200) {
-      const entry = { storedAt: now(), body: result.body };
-      await disk.write(name, entry);
-      remember(key, entry);
-    }
-    return { ...result, headers: { ...result.headers, 'X-Cache': 'MISS' } };
-  }
-  return function get(url, signal) {
-    signal.throwIfAborted();
-    const key = url.href;
-    const entry = memory.get(key);
-    if (entry && entry.storedAt + ttl > now()) return hit(entry);
-    memory.delete(key);
-    let shared = pending.get(key);
-    if (!shared) {
-      if (pending.size >= maxWaiting + 1) return error(503, '当前等候人数较多，请稍后再试', { 'Retry-After': '1' });
-      const controller = new AbortController();
-      shared = { controller, clients: new Set() };
-      pending.set(key, shared);
-      const deadline = setTimeout(() => {
-        controller.abort();
-        finish(error(504, '等候时间过长，请稍后再试'));
-      }, timeout);
-      const finish = result => {
-        clearTimeout(deadline);
-        if (pending.get(key) === shared) pending.delete(key);
-        for (const deliver of shared.clients) deliver(result);
-      };
-      readOrLoad(url, controller.signal).then(finish, () => finish(error(502, '暂时无法加载，请稍后再试')));
-    }
-    return new Promise(resolve => {
-      function deliver(result) {
-        signal.removeEventListener('abort', abort);
-        shared.clients.delete(deliver);
-        resolve(result);
-      }
-      function abort() {
-        deliver(error(504, '等候时间过长，请稍后再试'));
-        if (!shared.clients.size) {
-          pending.delete(key);
-          shared.controller.abort();
-        }
-      }
-      shared.clients.add(deliver);
-      signal.addEventListener('abort', abort, { once: true });
-    });
-  };
-}
-
-function trend(id, result) {
-  const page = JSON.parse(result.body);
-  const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
-  if (!Array.isArray(rows)) return error(502, '上游点评列表格式无效', result.headers);
-  const groups = new Map();
-  for (const row of rows) {
-    const semester = row?.semester;
-    const rating = typeof row?.rating === 'string' ? Number(row.rating) : row?.rating;
-    if (typeof semester !== 'string' || !semester.trim() || !Number.isFinite(rating) || rating <= 0) continue;
-    const group = groups.get(semester) ?? { sum: 0, count: 0 };
-    group.sum += rating;
-    group.count++;
-    groups.set(semester, group);
-  }
-  const trends = Array.from(groups).sort(([a], [b]) => a.localeCompare(b)).map(([semester, g]) => ({
-    semester, avg: Number((g.sum / g.count).toFixed(2)), count: g.count,
-  }));
-  const courseId = Number.isSafeInteger(Number(id)) ? Number(id) : id;
-  return { ...result, body: JSON.stringify({ courseId, trends }) };
-}
-
 export function createProxyServer({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
-  const key = env.JCOURSE_KEY;
   const allowed = env.ALLOWED_ORIGINS?.trim();
   const origins = new Set(allowed?.split(',').map(s => s.trim()));
   const maxWaiting = integer(env.MAX_QUEUE_SIZE, 64, 0);
   const enqueue = upstreamQueue(integer(env.UPSTREAM_MIN_INTERVAL_MS, 250, 250), maxWaiting);
   const timeout = integer(env.REQUEST_TIMEOUT_MS, 30_000);
-  const ttl = integer(env.CACHE_TTL_MS, DAY);
-  const disk = diskCache(env.CACHE_DIR || '/var/lib/yuanke-api/cache', ttl, now,
-    integer(env.CACHE_MAX_ENTRIES, 4096, 0), integer(env.CACHE_MAX_BYTES, 256 * 1024 * 1024, 0));
-  const getPage = pageCache(disk, ttl, now, maxWaiting, timeout, (url, signal) => fetchPage(url, key, fetchImpl, enqueue, signal));
   const limit = integer(env.RATE_LIMIT_PER_MIN, 60);
   const clients = new Map();
   function retryAfter(req) {
@@ -320,8 +158,8 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', methods);
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.setHeader('Access-Control-Expose-Headers', 'X-Cache, Retry-After');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Jcourse-Key');
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After');
     if (cors) res.setHeader('Access-Control-Allow-Origin', cors);
     if (origin !== undefined && !cors) return send(res, error(403, '此来源不在允许列表中'));
     if (req.method !== 'GET' && req.method !== 'OPTIONS') {
@@ -338,29 +176,34 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/health') {
       return send(res, { status: 200, body: JSON.stringify({
-        ok: true, hasKey: Boolean(key), mode: 'review-proxy', uptimeSec: Math.floor(process.uptime()),
+        ok: true, mode: 'review-proxy', uptimeSec: Math.floor(process.uptime()),
       }) });
     }
-    const route = /^\/api\/jcourse\/course\/([^/]+)(?:\/(reviews|trend))?$/.exec(url.pathname);
+    const prefix = '/api/jcourse/';
+    const path = url.pathname.slice(prefix.length);
+    const route = url.pathname.startsWith(prefix) && routes.find(rule => rule.path.test(path));
     if (!route) return send(res, error(404, '接口不存在'));
-    const [, id, resource] = route;
-    if (!/^[0-9]+$/.test(id)) return send(res, error(400, '课程、教师或学期 ID 格式无效'));
-
-    const upstream = new URL('/api/course/' + id + (resource ? '/review/' : ''), ORIGIN);
-    if (resource === 'reviews') {
-      if (!applyReviewQuery(upstream, url.searchParams, key)) return send(res, error(400, '查询参数无效'));
-    } else {
-      if (url.searchParams.toString()) return send(res, error(400, '查询参数无效'));
-      if (resource === 'trend') upstream.search = 'page=1&page_size=100';
+    const key = req.headers['x-jcourse-key']?.trim();
+    if (!key) return send(res, error(401, '请先在偏好设置中填写你的选课社区 API Key'));
+    const [, id] = route.path.exec(path);
+    if (id !== undefined && (!/^[0-9]+$/.test(id) || id.includes(key))) {
+      return send(res, error(400, '课程或教师 ID 格式无效'));
     }
-    if (!key) return send(res, error(503, '尚未配置 JCOURSE_KEY'));
+
+    const upstream = new URL('/api/' + path.replace(route.path, route.target), ORIGIN);
+    if (!applyQuery(upstream, url.searchParams, route.query ?? [], key)) return send(res, error(400, '查询参数无效'));
     const controller = new AbortController();
     const abort = () => controller.abort();
     res.once('close', abort);
+    const deadline = setTimeout(() => {
+      abort();
+      if (!res.destroyed) send(res, error(504, '等候时间过长，请稍后再试'));
+    }, timeout);
     try {
-      const result = await getPage(upstream, controller.signal);
-      if (!res.destroyed) send(res, resource === 'trend' && result.status === 200 ? trend(id, result) : result);
+      const result = await fetchPage(upstream, key, fetchImpl, enqueue, controller.signal);
+      if (!controller.signal.aborted && !res.destroyed) send(res, result);
     } finally {
+      clearTimeout(deadline);
       res.off('close', abort);
     }
   }
@@ -377,7 +220,6 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     respond(req, res);
   });
   const cleanup = setInterval(() => {
-    disk.clean();
     const time = now();
     for (const [ip, window] of clients) if (window.end <= time) clients.delete(ip);
   }, MINUTE);

@@ -63,64 +63,6 @@ async function requestJson(url, label, options = {}) {
   }
 }
 
-function pick(object, fields) {
-  if (object == null) return object;
-  return Object.fromEntries(fields.filter(key => Object.hasOwn(object, key)).map(key => [key, object[key]]));
-}
-
-async function fetchCourses(key) {
-  const pageSize = 100;
-  const courses = [];
-  const ids = new Set();
-  let expectedTotal;
-  let totalPages = 1;
-  for (let page = 1; page <= totalPages; page++) {
-    if (page > 1) await sleep(250);
-    const label = `jcourse 第 ${page} 页`;
-    const data = await requestJson(
-      `https://course.sjtu.plus/api/course/?page=${page}&page_size=${pageSize}&order_by=id`, label,
-      { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } },
-    );
-    if (!Array.isArray(data?.items) || data.items.length > pageSize ||
-        !Number.isSafeInteger(data.total) || data.total < 0 ||
-        (data.page != null && data.page !== page)) {
-      throw new Error(`${label} 分页格式异常`);
-    }
-    if (page === 1) {
-      expectedTotal = data.total;
-      if (!expectedTotal) throw new Error('全校课程总数为零，已中止发布');
-      totalPages = Math.ceil(expectedTotal / pageSize);
-    }
-    if (expectedTotal - data.total > expectedTotal * 0.05) {
-      throw new Error(`${label} 课程总数从 ${expectedTotal} 降至 ${data.total}，已中止发布`);
-    }
-    if (page < totalPages && !data.items.length) {
-      throw new Error(`${label} 非末页为空，已中止发布`);
-    }
-    for (const row of data.items) {
-      if (!Number.isSafeInteger(row?.id) || ids.has(row.id) ||
-          typeof row.code !== 'string' || typeof row.name !== 'string') {
-        throw new Error(`${label} 存在重复或无效的课程记录`);
-      }
-      ids.add(row.id);
-      courses.push({
-        ...pick(row, ['id', 'code', 'name', 'credit', 'department', 'language', 'target_years', 'categories', 'last_semester']),
-        main_teacher: pick(row.main_teacher, ['id', 'name', 'tid', 'code', 'department', 'title']),
-        rating: pick(row.rating, ['count', 'avg', 'score', 'distribution']),
-      });
-    }
-    if (courses.length > data.total) {
-      throw new Error(`${label} 与课程总数不符，请重新同步`);
-    }
-    if (page % 30 === 0) console.log(`已拉取课程摘要 ${page}/${totalPages} 页...`);
-  }
-  const tolerance = Math.min(2, Math.floor(expectedTotal * 0.05));
-  if (expectedTotal - courses.length > tolerance) {
-    throw new Error(`预计 ${expectedTotal} 门课程，实际拉取 ${courses.length} 门，已中止发布`);
-  }
-  return courses;
-}
-
 async function readState(file) {
   let contents;
   try {
@@ -152,7 +94,6 @@ async function main() {
     throw new Error('支持的选项为 --dry-run 和 --force');
   }
   checkWindow();
-  const key = required('JCOURSE_KEY');
   const account = dryRun ? process.env.CF_ACCOUNT_ID : required('CF_ACCOUNT_ID');
   const namespace = dryRun ? process.env.CF_KV_NAMESPACE_ID : required('CF_KV_NAMESPACE_ID');
   const token = dryRun ? null : required('CF_API_TOKEN');
@@ -178,18 +119,17 @@ async function main() {
   }
   const lessons = await requestJson(`${catalogBase}/lessonData_${termId}.json`, `Course+ ${termId}`);
   if (!Array.isArray(lessons)) throw new Error('Course+ 学期开课数据应为数组');
-  const courses = await fetchCourses(key);
 
   const hashes = {};
   const changes = new Map();
   for (const [name, value] of [
-    ['catalog:term:' + termId, lessons], ['catalog:index', index], ['jcourse:courses:all', courses],
+    ['catalog:term:' + termId, lessons], ['catalog:index', index],
   ]) {
     const body = JSON.stringify(value);
     hashes[name] = sha256(body);
     if (hashes[name] !== previous?.[name] || uncertain.has(name)) changes.set(name, body);
   }
-  console.log(`${termId} 学期，${courses.length} 门课程，${changes.size} 个数据键待上传`);
+  console.log(`${termId} 学期，${lessons.length} 条开课记录，${changes.size} 个数据键待上传`);
   if (dryRun || (!changes.size && !uncertain.size)) return;
   checkWindow();
 
@@ -204,7 +144,7 @@ async function main() {
 
   await writeState(pendingFile, { target, keys: [...changes.keys()] });
   for (const [name, body] of changes) await put(name, body);
-  const meta = { updatedAt: new Date().toISOString(), courseCount: courses.length, termId, termUpdatedAt };
+  const meta = { updatedAt: new Date().toISOString(), lessonCount: lessons.length, termId, termUpdatedAt };
   await put('meta', JSON.stringify(meta));
   await writeState(stateFile, { target, hashes });
   await fs.rm(pendingFile);

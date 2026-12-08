@@ -55,7 +55,71 @@ const LS_AI_CFG = `${LS_PREFIX}ai_cfg`;
 const LS_WORKER_BASE = `${LS_PREFIX}worker_base`;
 const LEGACY_WORKER_BASE = ["https://yuanke-api.leolinjenny", "workers", "dev"].join(".");
 const LS_REVIEW_BASE = `${LS_PREFIX}review_base`;
+const LS_JCOURSE_KEY = `${LS_PREFIX}jcourse_key`;
 const LS_SYNCED_CODES = `${LS_PREFIX}synced_codes`; // Record<code, timestampMs>
+
+interface StoredJcourseKey {
+  key: string;
+  origin: string;
+  userId: number | null;
+  username: string | null;
+  role: string | null;
+  fingerprint: string;
+}
+
+const MISSING_JCOURSE_KEY_MSG = "请先在偏好设置中填写你的选课社区 API Key。";
+
+function communityOrigin(): string {
+  const base = getWebReviewApiBaseUrl() || getWebWorkerBaseUrl();
+  if (!base) {
+    return typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "same-origin";
+  }
+  try {
+    return new URL(base, "https://same-origin.local").origin;
+  } catch {
+    return base.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function keyFingerprint(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}••••`;
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+function loadStoredJcourseKey(): StoredJcourseKey | null {
+  try {
+    const raw = localStorage.getItem(LS_JCOURSE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredJcourseKey>;
+    if (typeof parsed?.key !== "string" || !parsed.key.trim() || typeof parsed.origin !== "string") {
+      return null;
+    }
+    if (parsed.origin !== communityOrigin()) return null;
+    return {
+      key: parsed.key.trim(),
+      origin: parsed.origin,
+      userId: typeof parsed.userId === "number" ? parsed.userId : null,
+      username: typeof parsed.username === "string" ? parsed.username : null,
+      role: typeof parsed.role === "string" ? parsed.role : null,
+      fingerprint: typeof parsed.fingerprint === "string" ? parsed.fingerprint : keyFingerprint(parsed.key),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function hasWebJcourseKey(): boolean {
+  return loadStoredJcourseKey() !== null;
+}
+
+function requireWebJcourseKey(): string {
+  const stored = loadStoredJcourseKey();
+  if (!stored) throw new Error(MISSING_JCOURSE_KEY_MSG);
+  return stored.key;
+}
 
 const IDB_NAME = "yuanke_web_cache_v1";
 const IDB_VERSION = 2;
@@ -573,14 +637,24 @@ class JsonResponseError extends Error {
   }
 }
 
-async function fetchJson<T>(url: string, signal?: AbortSignal, cache?: RequestCache): Promise<T> {
+async function fetchJson<T>(
+  url: string,
+  signal?: AbortSignal,
+  cache?: RequestCache,
+  extra?: { headers?: HeadersInit; redirect?: RequestRedirect }
+): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
   const timeout = setTimeout(() => controller.abort(new Error("等待时间过长，请稍后再试。")), 8000);
   try {
-    const res = await fetch(url, { signal: controller.signal, cache });
+    const res = await fetch(url, {
+      signal: controller.signal,
+      cache,
+      headers: extra?.headers,
+      redirect: extra?.redirect,
+    });
     const json = res.headers.get("content-type")?.includes("application/json");
     if (!res.ok) {
       const body = json ? await res.json().catch(() => null) : null;
@@ -598,35 +672,44 @@ async function fetchJson<T>(url: string, signal?: AbortSignal, cache?: RequestCa
   }
 }
 
-// ---------- Health cache ----------
-let cachedHealth: { ok: boolean; hasKey: boolean; hasSnapshot: boolean; checkedAt: number } | null = null;
+async function fetchJcourseJson<T>(
+  path: string,
+  signal?: AbortSignal,
+  overrideKey?: string
+): Promise<T> {
+  const key = (overrideKey ?? requireWebJcourseKey()).trim();
+  if (!key) throw new Error(MISSING_JCOURSE_KEY_MSG);
+  return fetchJson<T>(reviewApiUrl(path), signal, "no-store", {
+    headers: { "X-Jcourse-Key": key },
+    redirect: "error",
+  });
+}
 
-async function checkWorkerHealth(): Promise<{ ok: boolean; hasKey: boolean; hasSnapshot: boolean }> {
-  if (cachedHealth && Date.now() - cachedHealth.checkedAt < 60_000) {
-    return {
-      ok: cachedHealth.ok,
-      hasKey: cachedHealth.hasKey,
-      hasSnapshot: cachedHealth.hasSnapshot,
-    };
+function normalizeTrendPoints(raw: unknown): TrendPoint[] {
+  const rows = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { trends?: unknown[] } | null)?.trends)
+      ? (raw as { trends: unknown[] }).trends
+      : Array.isArray((raw as { items?: unknown[] } | null)?.items)
+        ? (raw as { items: unknown[] }).items
+        : Array.isArray((raw as { results?: unknown[] } | null)?.results)
+          ? (raw as { results: unknown[] }).results
+          : [];
+  const points: TrendPoint[] = [];
+  for (const row of rows) {
+    const r = row as Record<string, unknown> | null;
+    if (!r || typeof r !== "object") continue;
+    const semester = String(r.semester ?? r.semester_name ?? "").trim();
+    const avg = Number(r.avg ?? r.rating_avg ?? r.average ?? 0);
+    const count = Number(r.count ?? r.review_count ?? 0);
+    if (!semester || !Number.isFinite(avg)) continue;
+    points.push({
+      semester,
+      avg: Number(avg.toFixed(2)),
+      count: Number.isFinite(count) ? count : 0,
+    });
   }
-  try {
-    const res = await fetchJson<{ ok: boolean; hasKey: boolean; hasSnapshot?: boolean }>(
-      apiUrl("/api/health")
-    );
-    cachedHealth = {
-      ok: !!res.ok,
-      hasKey: !!res.hasKey,
-      hasSnapshot: !!res.hasSnapshot,
-      checkedAt: Date.now(),
-    };
-    return {
-      ok: cachedHealth.ok,
-      hasKey: cachedHealth.hasKey,
-      hasSnapshot: cachedHealth.hasSnapshot,
-    };
-  } catch {
-    return { ok: false, hasKey: false, hasSnapshot: false };
-  }
+  return points;
 }
 
 function storeCourseSummary(raw: any, stars: Set<number>): Promise<CourseItem> {
@@ -901,47 +984,99 @@ async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
 
 export const webApi = {
   async getAppStatus(): Promise<AppStatus> {
-    const health = await checkWorkerHealth();
-    const ready = health.ok && (health.hasKey || health.hasSnapshot);
+    const stored = loadStoredJcourseKey();
     const cfg = loadAiConfig();
     return {
       jcourseKey: {
-        configured: ready,
-        fingerprint: ready ? "云端公共缓存" : null,
-        storageBackend: ready ? "file_0600" : "none",
+        configured: stored !== null,
+        fingerprint: stored?.fingerprint ?? null,
+        storageBackend: stored ? "localStorage" : "none",
       },
-      username: null,
-      role: ready ? "web_public" : null,
+      username: stored?.username ?? null,
+      role: stored?.role ?? null,
       aiPrivacyAccepted: cfg.aiPrivacyAccepted,
       rateLimitHits: 0,
     };
   },
 
-  async saveJcourseKey(_apiKey: string): Promise<VerifyKeyResult> {
-    const health = await checkWorkerHealth();
-    return {
-      valid: health.ok && health.hasKey,
-      userId: null,
-      username: health.hasKey ? "免密公共课评已就绪" : null,
-      role: "web_public",
-      keyStatus: {
-        configured: health.ok && health.hasKey,
-        fingerprint: health.hasKey ? "云端公共缓存" : null,
-        storageBackend: "none",
-      },
-      message: health.hasKey
-        ? "网页版已内置公共课评缓存，无需填写个人密钥。"
-        : "未连接到云端课评服务，请检查服务端地址配置。",
-    };
+  async saveJcourseKey(apiKey: string): Promise<VerifyKeyResult> {
+    const trimmed = apiKey.trim();
+    const current = loadStoredJcourseKey();
+    if (!trimmed) {
+      return {
+        valid: false,
+        userId: null,
+        username: null,
+        role: null,
+        keyStatus: {
+          configured: current !== null,
+          fingerprint: current?.fingerprint ?? null,
+          storageBackend: current ? "localStorage" : "none",
+        },
+        message: "请输入有效的选课社区 API Key。",
+      };
+    }
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const me = await fetchJcourseJson<any>("/api/jcourse/me", undefined, trimmed);
+      const saved: StoredJcourseKey = {
+        key: trimmed,
+        origin: communityOrigin(),
+        userId: typeof me?.id === "number" ? me.id : null,
+        username: typeof me?.username === "string" ? me.username : null,
+        role: typeof me?.role === "string" ? me.role : null,
+        fingerprint: keyFingerprint(trimmed),
+      };
+      localStorage.setItem(LS_JCOURSE_KEY, JSON.stringify(saved));
+      return {
+        valid: true,
+        userId: saved.userId,
+        username: saved.username,
+        role: saved.role,
+        keyStatus: {
+          configured: true,
+          fingerprint: saved.fingerprint,
+          storageBackend: "localStorage",
+        },
+        message: saved.username ? `验证成功，欢迎 ${saved.username}` : "选课社区 API Key 验证成功",
+      };
+    } catch (error) {
+      return {
+        valid: false,
+        userId: null,
+        username: null,
+        role: null,
+        keyStatus: {
+          configured: current !== null,
+          fingerprint: current?.fingerprint ?? null,
+          storageBackend: current ? "localStorage" : "none",
+        },
+        message: error instanceof Error ? error.message : "选课社区 API Key 验证失败，请检查后重试。",
+      };
+    }
   },
 
   async verifyJcourseKey(): Promise<VerifyKeyResult> {
-    cachedHealth = null;
-    return this.saveJcourseKey("");
+    const stored = loadStoredJcourseKey();
+    if (!stored) {
+      return {
+        valid: false,
+        userId: null,
+        username: null,
+        role: null,
+        keyStatus: {
+          configured: false,
+          fingerprint: null,
+          storageBackend: "none",
+        },
+        message: MISSING_JCOURSE_KEY_MSG,
+      };
+    }
+    return this.saveJcourseKey(stored.key);
   },
 
   async deleteJcourseKey(): Promise<void> {
-    // no-op in web mode
+    localStorage.removeItem(LS_JCOURSE_KEY);
   },
 
   async getAiConfig(): Promise<AiConfigView> {
@@ -1107,7 +1242,7 @@ export const webApi = {
     forceRefresh: boolean,
     backgroundSignal?: AbortSignal
   ): Promise<SyncSummary> {
-
+    requireWebJcourseKey();
     const list = await loadWatchlists();
     const found = list.find((w) => w.id === watchlistId);
     if (!found) throw new Error("方案不存在");
@@ -1217,6 +1352,7 @@ export const webApi = {
     courseIds: number[],
     forceRefresh: boolean
   ): Promise<SyncSummary> {
+    requireWebJcourseKey();
     const jobId = crypto.randomUUID();
     const job = new AbortController();
     activeSyncs.set(jobId, job);
@@ -1238,7 +1374,6 @@ export const webApi = {
         }
         const detail = await this.getCourseDetail(id, forceRefresh, job.signal);
         if (detail.reviewError) throw new Error(detail.reviewError);
-        if (!getWebReviewApiBaseUrl() && !detail.reviews.length) throw new Error("请在桌面端查看完整评价。");
         processed += 1;
       } catch (e) {
         if (job.signal.aborted) break;
@@ -1269,65 +1404,65 @@ export const webApi = {
   },
 
   async getCourseDetail(courseId: number, forceRefresh = false, signal?: AbortSignal): Promise<CourseDetailPayload> {
+    requireWebJcourseKey();
     const stars = await loadStars();
     const cached = await cachedSample(courseId);
     let course = cached.course;
     let sample = cached.sample;
     let related: CourseItem[] = [];
     let reviewError: string | undefined;
-    const reviewBase = getWebReviewApiBaseUrl();
-    if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) ||
-        (reviewBase && (!reviewsFresh(course?.reviewsFetchedAt) || !sample))) {
+    if (forceRefresh || !reviewsFresh(course?.detailFetchedAt) || !reviewsFresh(course?.reviewsFetchedAt) || !sample) {
       const path = `/api/jcourse/course/${courseId}`;
       let raw;
       try {
-        raw = await fetchJson<any>(reviewApiUrl(path), signal);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        raw = await fetchJcourseJson<any>(path, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        if (getWebReviewApiBaseUrl()) raw = await fetchJson<any>(apiUrl(path), signal).catch(() => null);
-        if (!raw && (forceRefresh || !course)) throw error;
+        if (forceRefresh || !course) throw error;
       }
       if (raw) {
         if (Number(raw.id) !== courseId) throw new Error("暂时无法读取这门课的详情，请稍后再试。");
         course = normalizeCourseItem(raw, course ?? null, stars);
         if (raw.rating?.count === 0 || Array.isArray(raw.rating?.distribution)) course.detailFetchedAt = nowIso();
         related = (Array.isArray(raw.same_code_courses) ? raw.same_code_courses : [])
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           .filter((item: any) => item?.id && item.id !== courseId)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           .map((item: any) => normalizeCourseItem({ ...item, code: item.code ?? course!.code }, null, stars));
       }
       signal?.throwIfAborted();
       if (!course) throw new Error("未找到该课程数据");
       const offeredSemesters: string[] = Array.isArray(raw?.offered_courses)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ? raw.offered_courses.map((row: any) => typeof row === "string" ? row :
           (typeof row?.semester === "string" ? row.semester : row?.semester?.name ?? row?.semester_name))
           .filter((term: unknown) => typeof term === "string" && term.trim())
         : sample?.offeredSemesters ?? [];
       let reviews: ReviewItem[] | undefined;
-      if (reviewBase) {
-        try {
-          const page = await fetchJson<any>(joinApiPath(reviewBase, path + "/reviews?order_by=like_count&page=1&page_size=50"), signal);
-          const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
-          if (!Array.isArray(rows)) throw new Error("暂时无法读取课程评价，请稍后再试。");
-          reviews = rows.map(row => normalizeReviewItem(row, courseId));
-        } catch (error) {
-          signal?.throwIfAborted();
-          if (forceRefresh) throw error;
-          reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
-        }
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const page = await fetchJcourseJson<any>(path + "/reviews?order_by=like_count&page=1&page_size=50", signal);
+        const rows = Array.isArray(page) ? page : page?.items ?? page?.results;
+        if (!Array.isArray(rows)) throw new Error("暂时无法读取课程评价，请稍后再试。");
+        reviews = rows.map(row => normalizeReviewItem(row, courseId));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (forceRefresh) throw error;
+        reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
       }
       if (reviews) {
         let trends = computeTrends(reviews);
-        if (getWebReviewApiBaseUrl() && (trends.length === 0 || reviews.length >= 50)) {
-          const result = await fetchJson<{ trends: TrendPoint[] }>(reviewApiUrl(path + "/trend"), signal).catch(() => null);
-          if (Array.isArray(result?.trends) && result.trends.length) trends = result.trends;
-        }
+        const remoteTrend = await fetchJcourseJson<unknown>(path + "/trend", signal).catch(() => null);
+        const parsedTrends = normalizeTrendPoints(remoteTrend);
+        if (parsedTrends.length) trends = parsedTrends;
         signal?.throwIfAborted();
         sample = { reviews, trends, offeredSemesters };
         course = { ...course, reviewsFetchedAt: nowIso(), cachedReviewCount: reviews.length };
       } else {
         sample = { reviews: sample?.reviews ?? [], trends: sample?.trends ?? [], offeredSemesters };
       }
-      if (reviews || (!reviewBase && raw)) {
+      if (reviews) {
         const updated = course;
         await transact([STORE_COURSES, STORE_REVIEWS], "readwrite", tx => {
           const courses = tx.objectStore(STORE_COURSES);
@@ -1379,8 +1514,8 @@ export const webApi = {
     qs.set("page_size", String(pageSize));
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await fetchJson<{ items?: any[]; results?: any[]; count?: number; total?: number }>(
-      apiUrl(`/api/jcourse/courses?${qs.toString()}`), signal
+    const raw = await fetchJcourseJson<{ items?: any[]; results?: any[]; count?: number; total?: number }>(
+      `/api/jcourse/courses?${qs.toString()}`, signal
     );
     const stars = await loadStars();
     const rows = raw.items ?? raw.results ?? [];
@@ -1405,8 +1540,8 @@ export const webApi = {
       page_size: "30",
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await fetchJson<{ items?: any[]; results?: any[]; count?: number }>(
-      apiUrl(`/api/jcourse/teachers?${qs.toString()}`)
+    const raw = await fetchJcourseJson<{ items?: any[]; results?: any[]; count?: number }>(
+      `/api/jcourse/teachers?${qs.toString()}`
     );
     const rows = raw.items ?? raw.results ?? [];
     const items: TeacherInfo[] = rows.map((t) => ({
@@ -1426,7 +1561,7 @@ export const webApi = {
 
   async getTeacherCourses(teacherId: number): Promise<TeacherCoursesPayload> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await fetchJson<any>(apiUrl(`/api/jcourse/teacher/${teacherId}`));
+    const raw = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}`);
     const stars = await loadStars();
     const teacher: TeacherInfo = {
       id: Number(raw.id ?? teacherId),
@@ -1441,7 +1576,7 @@ export const webApi = {
     if (rows.length === 0) {
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const listRes = await fetchJson<any>(apiUrl(`/api/jcourse/teacher/${teacherId}/courses`));
+        const listRes = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}/courses`);
         rows = Array.isArray(listRes)
           ? listRes
           : Array.isArray(listRes?.items)

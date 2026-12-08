@@ -78,7 +78,7 @@ export interface CourseDetailPayload {
 export interface KeyStatus {
   configured: boolean;
   fingerprint: string | null;
-  storageBackend: "keychain" | "file_0600" | "none";
+  storageBackend: "keychain" | "file_0600" | "localStorage" | "none";
 }
 
 export interface VerifyKeyResult {

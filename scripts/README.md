@@ -1,22 +1,22 @@
-# 同步公开课程快照
+# 同步 Course+ 公开开课目录
 
 ## 本机运行
 
-需要 Node.js 18 或更高版本。在项目根目录执行下面一行，按提示输入 JCourse Key，即可试跑。输入时密钥不会回显。
+使用 Node.js 18 或更高版本，在项目根目录试跑。
 
 ```sh
-bash -c 'read -rsp "JCourse Key: " JCOURSE_KEY && echo && export JCOURSE_KEY && exec node scripts/sync-snapshot.mjs --dry-run'
+node scripts/sync-snapshot.mjs --dry-run
 ```
 
-正式同步前，在环境中设置 `JCOURSE_KEY`、`CF_ACCOUNT_ID`、`CF_API_TOKEN` 和 `CF_KV_NAMESPACE_ID`。填写 Worker 的 `YUANKE_SNAPSHOT` 所绑定的命名空间 ID，并给令牌授予该账号的 Workers KV Storage 写权限。
+正式同步前，在环境中设置 `CF_ACCOUNT_ID`、`CF_API_TOKEN` 和 `CF_KV_NAMESPACE_ID`。填写 Worker 的 `YUANKE_SNAPSHOT` 所绑定的命名空间 ID，并给令牌授予该账号的 Workers KV Storage 写权限。
 
 ```sh
 node scripts/sync-snapshot.mjs
 ```
 
-脚本串行拉取公开课程摘要及 Course+ 最新学期目录。北京时间 11:45 至 12:25（含首尾分钟）自动跳过，手动运行时可加 `--force` 覆盖。它仅上传 SHA-256 有变化的数据键，最后写入 `meta`。全部相同时，本次 KV 写入次数为零。
+脚本从 Course+ 拉取学期索引和最新学期的开课记录。北京时间 11:45 至 12:25（含首尾分钟）自动跳过，手动运行时可加 `--force` 覆盖。它仅上传 SHA-256 有变化的数据键，最后写入 `meta`。全部相同时，本次 KV 写入次数为零。
 
-`--dry-run` 只拉取数据并报告课程数和待上传键数。正式发布成功后，哈希保存在当前目录的 `.yuanke-sync-state.json`，可用 `STATE_FILE` 指定其他路径。中断后使用同一状态文件重跑，脚本会根据旁边的 `.pending` 文件重传未确认的键。
+`--dry-run` 只拉取数据并报告开课记录数和待上传键数。正式发布成功后，哈希保存在当前目录的 `.yuanke-sync-state.json`，可用 `STATE_FILE` 指定其他路径。中断后使用同一状态文件重跑，脚本会根据旁边的 `.pending` 文件重传未确认的键。
 
 ## 阿里云 2 核 2 GB 部署
 
@@ -35,7 +35,6 @@ sudoedit /opt/yuanke-sync/sync.env
 在 `sync.env` 中填写下列变量。密钥由 systemd 从这个文件载入。
 
 ```ini
-JCOURSE_KEY=你的JCourse密钥
 CF_ACCOUNT_ID=你的账号ID
 CF_API_TOKEN=你的KV写入令牌
 CF_KV_NAMESPACE_ID=你的命名空间ID
@@ -46,7 +45,7 @@ STATE_FILE=/opt/yuanke-sync/state/.yuanke-sync-state.json
 
 ```ini
 [Unit]
-Description=Yuanke course snapshot sync
+Description=Yuanke Course+ catalog sync
 Wants=network-online.target
 After=network-online.target
 
@@ -62,7 +61,7 @@ ExecStart=/usr/bin/node /opt/yuanke-sync/sync-snapshot.mjs
 
 ```ini
 [Unit]
-Description=Daily Yuanke course snapshot sync
+Description=Daily Yuanke Course+ catalog sync
 
 [Timer]
 OnCalendar=*-*-* 03:15:00 Asia/Shanghai

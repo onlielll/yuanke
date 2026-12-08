@@ -1,4 +1,5 @@
 import React from "react";
+import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -17,14 +18,11 @@ import {
   X,
 } from "lucide-react";
 import {
-  APP_DOWNLOAD_URL,
   api,
   copyTextSafe,
-  isTauriRuntime,
   onAiChunk,
   openExternalSafe,
 } from "@/lib/tauri";
-import { getWebReviewApiBaseUrl } from "@/lib/webApi";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
@@ -98,15 +96,17 @@ export function CourseDetailDrawer({
   const [refreshError, setRefreshError] = React.useState<string | null>(null);
   const activeReqRef = React.useRef<string | null>(null);
 
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
+  const { data: result, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["course-detail", courseId],
     queryFn: async () => {
       const detail = await api.getCourseDetail(courseId!, false);
       if (detail.course.starred) void queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
       return detail;
     },
-    enabled: courseId !== null,
+    enabled: courseId !== null && hasJcourseKey,
   });
+
+  const data = hasJcourseKey ? result : undefined;
 
   React.useEffect(() => {
     activeReqRef.current = null;
@@ -242,10 +242,7 @@ export function CourseDetailDrawer({
     return extractCourseInsights(data.course, data.reviews, data.trends);
   }, [data]);
 
-  const desktop = isTauriRuntime();
-  const webSummaryOnly = !desktop && !getWebReviewApiBaseUrl();
-  const reviewsUnavailable = !!data && data.reviews.length === 0 &&
-    (webSummaryOnly || (desktop && data.course.rating.count > 0 && !hasJcourseKey));
+
 
   const semesters = React.useMemo(() => {
     if (!data) return [];
@@ -333,7 +330,7 @@ export function CourseDetailDrawer({
                 </div>
               </>
             ) : (
-              <h2 className="text-[15px] font-semibold text-foreground">正在加载课程详情…</h2>
+              <h2 className="text-[15px] font-semibold text-foreground">{isLoading ? "正在加载课程详情…" : "课程详情"}</h2>
             )}
           </div>
 
@@ -380,6 +377,7 @@ export function CourseDetailDrawer({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5 space-y-5">
+          {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} courseId={courseId} />}
           {isLoading && (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />
@@ -387,7 +385,7 @@ export function CourseDetailDrawer({
             </div>
           )}
 
-          {error && (
+          {hasJcourseKey && error && (
             <Card className="border-bad/30 bg-bad-soft/40 p-4 text-xs text-bad">
               <p className="font-semibold">加载失败：{extractErrorMessage(error)}</p>
               <Button variant="outline" size="sm" className="mt-2" onClick={() => refetch()}>
@@ -396,7 +394,7 @@ export function CourseDetailDrawer({
             </Card>
           )}
 
-          {(refreshError || data?.reviewError) && (
+          {hasJcourseKey && (refreshError || data?.reviewError) && (
             <div className="rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
               评价暂未更新：{refreshError || data?.reviewError}
             </div>
@@ -430,75 +428,16 @@ export function CourseDetailDrawer({
                   <div className="mb-2 flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-foreground">学期评分趋势</h3>
                     <span className="text-[11px] text-muted">
-                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : "需解锁查看"}
+                      {data.trends.length > 0 ? `${data.trends.length} 个学期` : ""}
                     </span>
                   </div>
-                  {data.trends.length === 0 &&
-                  data.course.rating.count > 0 &&
-                  (!desktop || !hasJcourseKey) ? (
-                    <div className="relative h-38 overflow-hidden rounded-lg border border-border/70 bg-surface-subtle/30">
-                      {/* Blurred unified trend template preview */}
-                      <svg
-                        viewBox="0 0 320 120"
-                        aria-hidden="true"
-                        className="h-full w-full select-none pointer-events-none blur-[4.5px] opacity-55"
-                      >
-                        <g stroke="currentColor" className="text-border" strokeWidth="1" strokeDasharray="3 3">
-                          <line x1="24" y1="24" x2="300" y2="24" />
-                          <line x1="24" y1="56" x2="300" y2="56" />
-                          <line x1="24" y1="88" x2="300" y2="88" />
-                        </g>
-                        <path
-                          d="M36 78 L98 54 L160 62 L222 36 L284 42"
-                          fill="none"
-                          stroke="currentColor"
-                          className="text-accent"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                        <g className="fill-accent">
-                          <circle cx="36" cy="78" r="4" />
-                          <circle cx="98" cy="54" r="4" />
-                          <circle cx="160" cy="62" r="4" />
-                          <circle cx="222" cy="36" r="4" />
-                          <circle cx="284" cy="42" r="4" />
-                        </g>
-                        <g className="fill-muted text-[10px]" fontFamily="monospace">
-                          <text x="24" y="108">2023-2</text>
-                          <text x="86" y="108">2024-1</text>
-                          <text x="148" y="108">2024-2</text>
-                          <text x="210" y="108">2025-1</text>
-                          <text x="268" y="108">2025-2</text>
-                        </g>
-                      </svg>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface/40 px-4 text-center backdrop-blur-[1px]">
-                        <p className="text-xs font-medium text-foreground">
-                          {desktop ? "请先在设置中连接选课社区" : "网页端暂无法查看评分趋势"}
-                        </p>
-                        {desktop ? (
-                          <Button variant="primary" size="sm" onClick={onOpenSettings}>
-                            前往配置
-                          </Button>
-                        ) : APP_DOWNLOAD_URL && (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            下载应用
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  ) : data.trends.length === 0 ? (
+                  {data.trends.length === 0 ? (
                     <div className="grid h-36 place-items-center rounded-xl border border-dashed border-border text-xs text-muted">
                       暂无学期评分趋势数据
                     </div>
                   ) : (
-                    <React.Suspense fallback={<div role="status" className={cn(!desktop && "pt-6", "box-content grid h-44 place-items-center text-xs text-muted")}>正在绘制评分趋势…</div>}>
-                      <TrendChart trends={data.trends} sampleOnly={!desktop} />
+                    <React.Suspense fallback={<div role="status" className="grid h-44 place-items-center text-xs text-muted">正在绘制评分趋势…</div>}>
+                      <TrendChart trends={data.trends} />
                     </React.Suspense>
                   )}
                 </Card>
@@ -656,9 +595,7 @@ export function CourseDetailDrawer({
                 <div className="p-4">
                   {data.reviews.length === 0 ? (
                     <p className="text-xs text-muted">
-                      {reviewsUnavailable
-                        ? (desktop ? "连接选课社区并加载评价后可生成总结。" : "网页版暂无法用学生评价生成总结。")
-                        : "有学生评价后可生成总结。"}
+                      有学生评价后可生成总结。
                     </p>
                   ) : aiContent ? (
                     <MarkdownView content={aiContent} />
@@ -745,21 +682,6 @@ export function CourseDetailDrawer({
                   )}
                 </div>
 
-                {webSummaryOnly && (
-                  <Card className="p-4 text-xs leading-relaxed text-secondary">
-                    网页版当前提供公开评分摘要，完整评价正文请使用桌面端或等待评论服务上线。
-                    {APP_DOWNLOAD_URL && (
-                      <button type="button" className="ml-2 text-accent" onClick={() => openExternalSafe(APP_DOWNLOAD_URL)}>
-                        下载桌面端
-                      </button>
-                    )}
-                    <button type="button" className="ml-2 text-accent"
-                      onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}>
-                      前往原站
-                    </button>
-                  </Card>
-                )}
-
                 {/* Keyword search + quick chips */}
                 {data.reviews.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -796,55 +718,9 @@ export function CourseDetailDrawer({
                 )}
 
                 {filteredReviews.length === 0 ? (
-                  webSummaryOnly && !data.reviews.length ? null : reviewsUnavailable ? (
-                    <div className="relative overflow-hidden rounded-xl border border-border bg-surface">
-                      {/* Blurred unified review template preview */}
-                      <div
-                        aria-hidden="true"
-                        className="space-y-3 p-4 select-none pointer-events-none blur-[5px] opacity-50"
-                      >
-                        {[
-                          { score: "4.8", sem: "2025-2026-1", text: "老师讲课条理清晰，给分比较宽松，平时作业量适中，考前会划重点，整体体验很不错。" },
-                          { score: "4.5", sem: "2024-2025-2", text: "课堂氛围轻松，很少点名，大作业提前准备拿高分不难，推荐时间合适的同学选。" },
-                        ].map((sample, idx) => (
-                          <div key={idx} className="rounded-lg border border-border bg-surface-subtle/50 p-3.5 space-y-2">
-                            <div className="flex items-center justify-between text-xs">
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-ok-soft px-1.5 py-0.5 font-mono font-semibold text-ok">
-                                  {sample.score}
-                                </span>
-                                <span className="text-muted">{sample.sem}</span>
-                              </div>
-                              <span className="text-muted">2025-11-12</span>
-                            </div>
-                            <p className="text-xs leading-relaxed text-foreground">{sample.text}</p>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-surface/45 px-5 text-center backdrop-blur-[1px]">
-                        <p className="text-xs font-medium text-foreground">
-                          连接选课社区后可查看学生评价
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          <Button variant="primary" size="sm" onClick={onOpenSettings}>
-                            前往设置
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openExternalSafe(`https://course.sjtu.plus/course/${data.course.id}`)}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            前往原站
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
                     <Card className="p-8 text-center text-xs text-muted">
                       {data.reviews.length > 0 ? "当前筛选条件下暂无评价" : "暂无学生评价"}
                     </Card>
-                  )
                 ) : (
                   <div className="space-y-2.5">
                     {filteredReviews.map((rev) => (

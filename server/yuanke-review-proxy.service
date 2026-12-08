@@ -1,5 +1,5 @@
 [Unit]
-Description=YuanKe read-only course review proxy
+Description=YuanKe read-only personal API key proxy
 Wants=network-online.target
 After=network-online.target
 
@@ -12,8 +12,6 @@ EnvironmentFile=/etc/yuanke-api/env
 ExecStart=/usr/bin/node /opt/yuanke-api/review-proxy.mjs
 Restart=on-failure
 RestartSec=5s
-StateDirectory=yuanke-api
-StateDirectoryMode=0700
 UMask=0077
 
 NoNewPrivileges=yes

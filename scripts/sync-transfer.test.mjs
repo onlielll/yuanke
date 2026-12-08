@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { db, ls } from "./web-test-env.mjs";
+import { db, ls, configureJcourseKey } from "./web-test-env.mjs";
 import test from "node:test";
 
 const { api } = await import("../src/lib/tauri.ts");
@@ -18,7 +18,9 @@ test("旧网页迁移后清空缓存，仍可导出原始选班和星标，跨�
   ls.set("yuanke_web_v1:picks", JSON.stringify({ original: { [term]: { CS1501: "班一" } } }));
   ls.set("yuanke_web_v1:stars", "[42]");
   await api.clearCache("all");
+  await configureJcourseKey(t, api);
   const { token } = await exportSyncToken();
+  assert.ok(!Buffer.from(token.slice(5), "base64url").toString().includes("personal-test-key"));
   const exported = readSyncToken("https://example.test/#sync=" + token);
   assert.deepEqual(exported.plans, [{ ...basePlan, p: { CS1501: "班一" } }]);
   assert.deepEqual(exported.stars, [42]);
@@ -174,6 +176,7 @@ test("网页密钥仅供保存时的服务地址使用，清空地址或更换�
 test("评价正文、学期和评分一同更新，过期刷新失败或提交中止不会改动原缓存", async t => {
   ls.set("yuanke_web_v1:review_base", "https://review.example");
   t.after(() => ls.delete("yuanke_web_v1:review_base"));
+  await configureJcourseKey(t, api);
   const course = { id: 7001, code: "CS7001", name: "课程", rating: { count: 1, distribution: [0,0,0,0,1] },
     offered_courses: [{ semester: { name: "秋季" } }], same_code_courses: [{ id: 7002, code: "CS7001", name: "同课" }] };
   let rejectReviews = false;
@@ -190,7 +193,7 @@ test("评价正文、学期和评分一同更新，过期刷新失败或提交�
   assert.deepEqual(detail.sameCodeCourses.map(c => c.id), [7002]);
   assert.deepEqual([detail.reviews[0].likeCount, detail.reviews[0].dislikeCount], [2, 1]);
   assert.equal((await api.fetchReviewsForCourses([course.id], false)).skippedCached, 1);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   const courses = db.stores.get("courses");
   const original = { ...courses.get(course.id), reviewsFetchedAt: "2000-01-01" };
   courses.set(course.id, original);
@@ -211,6 +214,7 @@ test("评价正文、学期和评分一同更新，过期刷新失败或提交�
 });
 
 test("对比包按需获取评价，缺课与重复课号不会虚增课程数；没有正文时不调用 AI", async t => {
+  await configureJcourseKey(t, api);
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 404 }));
   const params = { courseIds: [7001, 7001, 99999], ensureReviews: false };
   const pack = await api.generateAiChatPack(params);

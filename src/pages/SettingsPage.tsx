@@ -16,10 +16,12 @@ import {
 } from "lucide-react";
 import {
   api,
+  getWebReviewApiBaseUrl,
   getWebWorkerBaseUrl,
   isTauriRuntime,
   openExternalSafe,
   setWebWorkerBaseUrl,
+  setWebReviewApiBaseUrl,
 } from "@/lib/tauri";
 import { cn, extractErrorMessage, formatBytes } from "@/lib/utils";
 import type { AiProviderId } from "@/types/ipc";
@@ -71,7 +73,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
 
   const isDesktop = isTauriRuntime();
   const [workerUrlInput, setWorkerUrlInput] = React.useState(() => getWebWorkerBaseUrl());
-  const [showWorkerConfig, setShowWorkerConfig] = React.useState(false);
+  const [reviewUrlInput, setReviewUrlInput] = React.useState(() => getWebReviewApiBaseUrl());
   const [showAiAdvanced, setShowAiAdvanced] = React.useState(false);
   const [jcourseKeyInput, setJcourseKeyInput] = React.useState("");
   const [jcourseBusy, setJcourseBusy] = React.useState(false);
@@ -112,15 +114,18 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
 
   const handleSaveJcourseKey = async () => {
     const trimmed = jcourseKeyInput.trim();
-    if (!trimmed) return;
+    if (!trimmed || jcourseBusy) return;
     setJcourseBusy(true);
     setJcourseMsg(null);
     try {
       const res = await api.saveJcourseKey(trimmed);
-      setJcourseKeyInput("");
+      if (res.valid) {
+        setJcourseKeyInput("");
+        queryClient.removeQueries({ queryKey: ["course-detail"] });
+      }
       setJcourseMsg({
         ok: res.valid,
-        text: res.valid ? `连接成功，当前账号：${res.username || "已认证"}` : res.message,
+        text: res.valid ? `已保存，可以查看评分和评价了。` : res.message,
       });
       queryClient.invalidateQueries({ queryKey: ["app-status"] });
     } catch (e) {
@@ -149,7 +154,9 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
     setJcourseMsg(null);
     try {
       await api.deleteJcourseKey();
-      setJcourseMsg({ ok: true, text: "已移除选课社区密钥。" });
+      setJcourseKeyInput("");
+      queryClient.removeQueries({ queryKey: ["course-detail"] });
+      setJcourseMsg({ ok: true, text: "已清除这台设备上的个人 Key。" });
       queryClient.invalidateQueries({ queryKey: ["app-status"] });
     } catch (e) {
       setJcourseMsg({ ok: false, text: extractErrorMessage(e) });
@@ -254,158 +261,64 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
               <KeyRound className="h-4 w-4" />
             </div>
             <div>
-              <h3 className="text-[14px] font-semibold text-foreground">课程评分</h3>
-              {isDesktop && (
-                <p className="mt-0.5 text-xs text-muted">
-                  不填即可直接看评分；如需在应用内查看完整评价，可在此填入个人选课社区密钥。
-                </p>
-              )}
+              <label htmlFor="jcourse-key" className="text-[14px] font-semibold text-foreground">
+                选课社区 API Key（个人自备）
+              </label>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                用自己的社区账号查看评分、评价和学期趋势。排课和导出可以直接使用。
+              </p>
             </div>
           </div>
-          {isDesktop && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => openExternalSafe("https://course.sjtu.plus/api-key")}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              获取密钥
-            </Button>
-          )}
+          <Button variant="outline" size="sm" onClick={() => openExternalSafe("https://course.sjtu.plus/api-key")}>
+            <ExternalLink className="h-3.5 w-3.5" />获取我的 API Key
+          </Button>
         </div>
-
-        {!isDesktop ? (
-          <div className="mt-3.5 space-y-3">
-            <div
-              className={cn(
-                "flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
-                status?.jcourseKey.configured
-                  ? "border-ok/25 bg-ok-soft/45"
-                  : "border-warn/30 bg-warn-soft/45"
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <CheckCircle2
-                  className={cn(
-                    "h-4 w-4",
-                    status?.jcourseKey.configured ? "text-ok" : "text-warn"
-                  )}
-                />
-                <span className="font-medium text-foreground">
-                  {status?.jcourseKey.configured ? "评分服务正常" : "暂时无法连接评分服务"}
-                </span>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={jcourseBusy}
-                onClick={handleVerifyJcourseKey}
-              >
-                重新检测
-              </Button>
-            </div>
-
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowWorkerConfig((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11.5px] text-muted hover:text-foreground cursor-pointer"
-              >
-                {showWorkerConfig ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" />
-                )}
-                高级设置
-              </button>
-              {showWorkerConfig && (
-                <div className="mt-2 space-y-1.5">
-                  <p className="text-[11px] text-muted">
-                    自定义数据服务地址（普通用户留空即可）
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={workerUrlInput}
-                      onChange={(e) => setWorkerUrlInput(e.target.value)}
-                      placeholder="https://api.yourdomain.com"
-                      className="font-mono text-xs"
-                    />
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        setWebWorkerBaseUrl(workerUrlInput);
-                        handleVerifyJcourseKey();
-                      }}
-                    >
-                      保存并检测
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Input id="jcourse-key" type="password" autoComplete="off" spellCheck={false}
+            className="min-w-40 flex-1" value={jcourseKeyInput}
+            onChange={e => setJcourseKeyInput(e.target.value)}
+            placeholder={status?.jcourseKey.configured ? "粘贴新的个人 Key 以更换" : "粘贴你的个人 API Key"}
+            onKeyDown={e => e.key === "Enter" && handleSaveJcourseKey()}
+          />
+          <Button variant="primary" disabled={jcourseBusy || !jcourseKeyInput.trim()} onClick={handleSaveJcourseKey}>
+            {jcourseBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}验证并保存
+          </Button>
+        </div>
+        <p className="mt-2 text-xs leading-relaxed text-muted">
+          {isDesktop ? "Key 只保存在这台电脑上" : "Key 只保存在本机浏览器里"}，仅在访问选课社区时使用。同步口令和导出文件都不会包含它。
+        </p>
+        {status?.jcourseKey.configured && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <CheckCircle2 className="h-4 w-4 text-ok" />评分已就绪
+            <Button variant="ghost" size="sm" disabled={jcourseBusy} onClick={handleVerifyJcourseKey}>检查连接</Button>
+            <Button variant="ghost" size="sm" disabled={jcourseBusy} onClick={handleDeleteJcourseKey}>
+              <Trash2 className="h-3.5 w-3.5" />清除 Key
+            </Button>
           </div>
-        ) : (
-          <>
-            {status?.jcourseKey.configured && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ok/25 bg-ok-soft/45 px-3.5 py-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-ok" />
-                  <span className="font-medium text-foreground">
-                    已连接{status.username ? ` · ${status.username}` : ""}
-                  </span>
-                  {status.jcourseKey.fingerprint && (
-                    <span className="font-mono text-[11px] text-muted">
-                      #{status.jcourseKey.fingerprint.slice(0, 8)}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={jcourseBusy}
-                    onClick={handleVerifyJcourseKey}
-                  >
-                    检查连接
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    disabled={jcourseBusy}
-                    onClick={handleDeleteJcourseKey}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    断开
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            <div className="mt-4 flex items-center gap-2">
-              <Input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={jcourseKeyInput}
-                onChange={(e) => setJcourseKeyInput(e.target.value)}
-                placeholder={
-                  status?.jcourseKey.configured
-                    ? "输入新的 API Key 以更换…"
-                    : "粘贴 course.sjtu.plus 个人 API Key…"
+        )}
+        {!isDesktop && (
+          <details className="mt-3 text-xs text-muted">
+            <summary className="cursor-pointer">自定义服务地址</summary>
+            <div className="mt-2 space-y-2">
+              <label className="block">开课目录地址
+                <Input value={workerUrlInput} onChange={e => setWorkerUrlInput(e.target.value)} placeholder="留空使用默认地址" />
+              </label>
+              <label className="block">社区评分地址
+                <Input value={reviewUrlInput} onChange={e => setReviewUrlInput(e.target.value)} placeholder="留空使用默认地址" />
+              </label>
+              <p>查看评分时，这个地址会代你向社区出示个人 Key。请只填写你信任的地址。</p>
+              <Button variant="outline" size="sm" disabled={jcourseBusy} onClick={async () => {
+                try {
+                  setWebReviewApiBaseUrl(reviewUrlInput);
+                  setWebWorkerBaseUrl(workerUrlInput);
+                  await queryClient.invalidateQueries({ queryKey: ["app-status"] });
+                  setJcourseMsg({ ok: true, text: "服务地址已保存。" });
+                } catch (e) {
+                  setJcourseMsg({ ok: false, text: extractErrorMessage(e) });
                 }
-                onKeyDown={(e) => e.key === "Enter" && handleSaveJcourseKey()}
-              />
-              <Button
-                variant="primary"
-                disabled={jcourseBusy || !jcourseKeyInput.trim()}
-                onClick={handleSaveJcourseKey}
-              >
-                {jcourseBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                保存并验证
-              </Button>
+              }}>保存地址</Button>
             </div>
-          </>
+          </details>
         )}
 
         {jcourseMsg && (

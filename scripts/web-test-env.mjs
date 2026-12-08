@@ -82,3 +82,15 @@ function memoryDb() {
 
 export const db = memoryDb();
 globalThis.indexedDB = db;
+
+// Configure a test browser through the same validation flow used by Settings.
+export async function configureJcourseKey(t, api) {
+  const validation = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ id: 1, username: "student", role: "user" }));
+  try {
+    await api.saveJcourseKey("personal-test-key");
+  } finally {
+    validation.mock.restore();
+  }
+  t.after(() => api.deleteJcourseKey());
+}

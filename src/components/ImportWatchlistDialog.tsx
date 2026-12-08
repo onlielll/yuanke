@@ -164,7 +164,7 @@ export function ImportWatchlistDialog({
         replaceExisting,
       });
       const codes = detail.groups.map((g) => g.code);
-      onImported(codes, autoSync);
+      onImported(codes, hasJcourseKey && autoSync);
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -203,7 +203,7 @@ export function ImportWatchlistDialog({
     try {
       await api.addCodesToWatchlist(watchlistId, jwResult.codes);
       await api.closeJwImportWindow().catch(() => {});
-      onImported(jwResult.codes, autoSync);
+      onImported(jwResult.codes, hasJcourseKey && autoSync);
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -259,7 +259,7 @@ export function ImportWatchlistDialog({
           // Non-fatal: codes are already saved even if term list is temporarily unreachable
         }
       }
-      onImported(finalCodes, autoSync);
+      onImported(finalCodes, hasJcourseKey && autoSync);
       setRawText("");
       setExtractedCodes([]);
       setFileName(null);
@@ -304,13 +304,13 @@ export function ImportWatchlistDialog({
         !desktop
           ? "按专业载入本学期课表，或直接粘贴课号"
           : isOnboarding
-          ? "先选你的专业一键载入本学期周课表与公开评分，也可切换到教务读取或文件导入"
+          ? "按专业载入本学期课表，也可以从教务网或文件导入"
           : "按专业快速载入当学期开课、从教务网读取，或直接粘贴课号"
       }
       maxWidth="max-w-2xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
-          {tab !== "jcourse" ? (
+          {hasJcourseKey && tab !== "jcourse" ? (
             <label className="flex items-center gap-2 text-xs text-secondary select-none cursor-pointer">
               <input
                 type="checkbox"

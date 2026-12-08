@@ -1,3 +1,15 @@
+# 将此日志过滤器合并到已有的全局配置，以便反代故障日志也隐藏个人密钥。
+{
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers>X-Jcourse-Key delete
+			}
+		}
+	}
+}
+
 # 完成 ICP 备案后，将下一行的占位域名替换为已解析到本机的 API 子域名。
 # 公网开放 80 和 443 后，Caddy 2 会自动申请、续期证书，并将 HTTP 跳转到 HTTPS。
 api.your-domain.xyz {

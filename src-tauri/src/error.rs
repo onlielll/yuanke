@@ -8,7 +8,7 @@ pub enum AppError {
     Input(&'static str),
     #[error("未找到{0}")]
     NotFound(&'static str),
-    #[error("尚未配置课评 API Key")]
+    #[error("请前往设置，填写并验证个人 JCourse API Key")]
     MissingKey,
     #[error("API Key 无效或已过期")]
     Unauthorized,
