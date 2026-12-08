@@ -74,7 +74,7 @@ jobs:
     needs: publish-tauri
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Verify updater assets in the draft release
         env:
