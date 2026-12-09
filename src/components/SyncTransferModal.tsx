@@ -1,3 +1,4 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
 import { ArrowRightLeft, Check, Copy, Download, Loader2, ShieldCheck } from "lucide-react";
 import { copyTextSafe, isTauriRuntime } from "@/lib/tauri";
@@ -21,6 +22,7 @@ export function SyncTransferModal({
   onClose: () => void;
   onSynced: () => Promise<void>;
 }) {
+  const viewSignal = useViewSignal();
   const [exportVersion, setExportVersion] = React.useState(0);
   const [exportError, setExportError] = React.useState("");
   const [exporting, setExporting] = React.useState(false);
@@ -31,6 +33,7 @@ export function SyncTransferModal({
     starCount: number;
   } | null>(null);
   const [copiedToken, setCopiedToken] = React.useState(false);
+  const [manualCopy, setManualCopy] = React.useState("");
   const [copiedLink, setCopiedLink] = React.useState(false);
 
   const [importInput, setImportInput] = React.useState(initialToken);
@@ -40,6 +43,7 @@ export function SyncTransferModal({
   React.useEffect(() => {
     if (!open) return;
     setResultMsg(null);
+    setManualCopy("");
     if (initialToken) setImportInput(initialToken);
   }, [open, initialToken]);
 
@@ -77,7 +81,13 @@ export function SyncTransferModal({
       asLink && !isTauriRuntime()
         ? `${window.location.origin}${window.location.pathname}#sync=${exported.token}`
         : exported.token;
-    await copyTextSafe(text);
+    try {
+      await copyTextSafe(text);
+    } catch {
+      setManualCopy(text);
+      return;
+    }
+    setManualCopy("");
     if (asLink) {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
@@ -91,7 +101,7 @@ export function SyncTransferModal({
     setImporting(true);
     setResultMsg(null);
     try {
-      const res = await applySyncBundle(readSyncToken(importInput));
+      const res = await applySyncBundle(readSyncToken(importInput), viewSignal.current);
       setExportVersion(v => v + 1);
       try {
         await onSynced();
@@ -101,7 +111,8 @@ export function SyncTransferModal({
       setResultMsg({
         ok: res.issues.length === 0,
         issues: res.issues,
-        text: `已合并 ${res.mergedPlans} 个选课方案（${res.mergedCodes} 门课）与 ${res.mergedStars} 个新星标。`,
+        text: `已合并 ${res.mergedPlans} 个选课方案（${res.mergedCodes} 门课）与 ${res.mergedStars} 个新星标。` +
+          (res.pendingStarCount ? "星标已保留，连接选课社区后即可查看详情。" : ""),
       });
       if (!res.issues.length) setImportInput("");
     } catch (e) {
@@ -179,6 +190,13 @@ export function SyncTransferModal({
                 </Button>
               )}
             </div>
+          )}
+          {manualCopy && (
+            <label className="block text-xs text-secondary">
+              浏览器未允许自动复制，请选中下方内容复制。
+              <textarea aria-label="手动复制同步内容" className="mt-2 w-full rounded border border-border bg-surface p-2"
+                readOnly value={manualCopy} onFocus={event => event.target.select()} />
+            </label>
           )}
         </Card>
 

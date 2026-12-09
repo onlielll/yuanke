@@ -31,81 +31,41 @@ export function TeacherProfileModal({
   const [candidates, setCandidates] = React.useState<
     Array<{ id: number; name: string; department: string; title: string }>
   >([]);
-  const reqSeqRef = React.useRef(0);
-
-  const loadByTeacherId = React.useCallback(async (id: number) => {
-    const seq = ++reqSeqRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getTeacherCourses(id);
-      if (reqSeqRef.current !== seq) return;
-      setPayload(res);
-    } catch (e) {
-      if (reqSeqRef.current !== seq) return;
-      setError(extractErrorMessage(e));
-    } finally {
-      if (reqSeqRef.current === seq) setLoading(false);
-    }
-  }, []);
-
+  const [selectedId, setSelectedId] = React.useState<number | null>(null);
+  const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
   React.useEffect(() => {
-    if (!target || !hasJcourseKey) {
-      reqSeqRef.current++;
-      setLoading(false);
-      setPayload(null);
-      setCandidates([]);
-      setError(null);
-      return;
-    }
-
-    let cancelled = false;
     setPayload(null);
-    setCandidates([]);
     setError(null);
-
-    if (target.teacherId && target.teacherId > 0) {
-      loadByTeacherId(target.teacherId);
+    if (!target || !hasJcourseKey) {
+      setLoading(false);
       return;
     }
-
-    // Lookup teacher by name (handles cold courses without matchedCourse)
-    const cleanName = target.name
-      .split(/[,，、;；\s/]+/)[0]
-      ?.replace(/[（(].*[)）]/g, "")
-      .trim();
-    if (!cleanName) {
-      setError("未能识别有效的教师姓名。");
-      return;
-    }
-
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
-    api
-      .searchTeachers(cleanName, 1)
-      .then(async (res) => {
-        if (cancelled) return;
-        const exact = res.items.filter((t) => t.name === cleanName);
-        const list = exact.length > 0 ? exact : res.items;
-        if (list.length === 0) {
-          setError(`选课社区暂未收录「${cleanName}」老师的历史评价记录。`);
-          return;
-        }
+    async function load() {
+      let id = selectedId ?? target!.teacherId;
+      if (!id) {
+        const name = target!.name.split(/[,，、;；\s/]+/)[0]?.replace(/[（(].*[)）]/g, "").trim();
+        if (!name) throw new Error("未能识别老师姓名。");
+        const { items } = await api.searchTeachers(name, 1, signal);
+        signal.throwIfAborted();
+        const exact = items.filter(t => t.name === name);
+        const list = exact.length ? exact : items;
         setCandidates(list.slice(0, 6));
-        const first = list[0];
-        const detail = await api.getTeacherCourses(first.id);
-        if (!cancelled) setPayload(detail);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(extractErrorMessage(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [target, hasJcourseKey, loadByTeacherId]);
+        if (!list.length) throw new Error(`选课社区暂未收录「${name}」老师的授课记录。`);
+        id = list[0].id;
+      }
+      const detail = await api.getTeacherCourses(id, signal);
+      if (!signal.aborted) setPayload(detail);
+    }
+    void load().catch(e => {
+      if (!signal.aborted) setError(extractErrorMessage(e));
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [target, selectedId, attempt, hasJcourseKey]);
 
   const sortedCourses = React.useMemo(() => {
     if (!payload) return [];
@@ -140,7 +100,7 @@ export function TeacherProfileModal({
       maxWidth="max-w-2xl"
     >
       <div className="space-y-3.5">
-        {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
+        {!hasJcourseKey && <CommunityKeyGuide teacherId={target?.teacherId} onOpenSettings={onOpenSettings} />}
         {hasJcourseKey && candidates.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-muted">同名教师：</span>
@@ -148,7 +108,7 @@ export function TeacherProfileModal({
               <button
                 key={c.id}
                 type="button"
-                onClick={() => loadByTeacherId(c.id)}
+                onClick={() => setSelectedId(c.id)}
                 className={`rounded-lg border px-2.5 py-1 text-xs cursor-pointer transition-colors ${
                   payload?.teacher.id === c.id
                     ? "border-accent bg-accent-soft text-accent font-medium"
@@ -162,7 +122,7 @@ export function TeacherProfileModal({
           </div>
         )}
 
-        {loading && (
+        {hasJcourseKey && loading && (
           <div className="flex h-40 flex-col items-center justify-center gap-2 text-xs text-muted">
             <Loader2 className="h-5 w-5 animate-spin text-accent" />
             正在获取该老师的全部课程评分…
@@ -172,10 +132,11 @@ export function TeacherProfileModal({
         {hasJcourseKey && error && !loading && (
           <Card className="border-warn/30 bg-warn-soft/40 p-4 text-xs text-warn space-y-2">
             <p>{error}</p>
+            <Button size="sm" onClick={retry}>重新查看</Button>
           </Card>
         )}
 
-        {payload && !loading && (
+        {hasJcourseKey && payload && !loading && (
           <>
             <Card className="flex flex-wrap items-center justify-between gap-3 bg-surface-subtle/40 px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center gap-4">

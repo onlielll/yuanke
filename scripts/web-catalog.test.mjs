@@ -346,3 +346,179 @@ test("评分接口断开时按专业导入、空格查通识、加课查冲突�
   assert.equal(plans.getCurrentResult().data.find(plan => plan.id === id).courseCount, 1);
   assert.deepEqual(selection(sidebar.getCurrentResult().data), selected);
 });
+
+test("验证期间更换服务或清除 Key，迟到的成功响应不能写回凭证", async t => {
+  const candidate = "only-at-first-service";
+  let finish;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", (url, { signal }) => {
+    calls.push({ url, signal });
+    return new Promise(resolve => { finish = () => resolve(Response.json({ id: 7 })); });
+  });
+  t.after(() => { setWebReviewApiBaseUrl(""); return webApi.deleteJcourseKey(); });
+  for (const change of [
+    () => setWebReviewApiBaseUrl("https://new.example/api"),
+    () => webApi.deleteJcourseKey(),
+  ]) {
+    const saving = webApi.saveJcourseKey(candidate);
+    await change();
+    assert.equal(calls.at(-1).signal.aborted, true);
+    finish();
+    assert.equal((await saving).valid, false);
+    assert.equal((await webApi.getAppStatus()).jcourseKey.configured, false);
+    await assert.rejects(webApi.searchTeachers("张"), /填写/);
+    setWebReviewApiBaseUrl("");
+  }
+  assert.deepEqual(calls.map(c => c.url), ["/api/jcourse/me", "/api/jcourse/me"]);
+});
+
+test("验证提示不显示代理响应或凭证，区分权限、限流、超时与服务暂不可用", async t => {
+  const candidate = "private-validation-fixture";
+  let status;
+  t.mock.method(globalThis, "fetch", () => Response.json({ error: candidate }, {
+    status, headers: { "Retry-After": "12" },
+  }));
+  for (const [code, message] of [[401, /重新复制/], [403, /访问权限/], [429, /12 秒/],
+    [502, /稍后再试/], [503, /稍后再试/], [504, /响应较慢/]]) {
+    status = code;
+    const result = await webApi.saveJcourseKey(candidate);
+    assert.equal(result.valid, false);
+    assert.match(result.message, message);
+    assert.ok(!result.message.includes(candidate));
+  }
+});
+
+test("清除凭证会中止教师列表并隐藏旧评分，导入的星标编号仍然可用", async t => {
+  await configureJcourseKey(t, webApi);
+  const course = { id: 939, code: "TEST939", name: "测试课" };
+  await webApi.addStar(course.id);
+  let teacherRequest;
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const requests = t.mock.method(globalThis, "fetch", (url, { signal }) => {
+    if (url.includes("/courses?")) return Response.json({ items: [course] });
+    if (url.endsWith("/teacher/9")) return Response.json({ id: 9 });
+    teacherRequest = signal;
+    started();
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  await webApi.searchCourses({ query: course.code });
+  assert.ok((await webApi.listStarredCourses()).some(c => c.code === course.code));
+  const pending = assert.rejects(webApi.getTeacherCourses(9), { name: "AbortError" });
+  await waiting;
+  await webApi.deleteJcourseKey();
+  await pending;
+  assert.equal(teacherRequest.aborted, true);
+  assert.equal((await webApi.listStarredCourses()).find(c => c.id === course.id).code, "");
+  assert.equal(requests.mock.callCount(), 3);
+});
+
+test("批量评分遇到限流立即暂停，遵守等待提示并允许手动重试", async t => {
+  await configureJcourseKey(t, webApi);
+  const plan = await webApi.createWatchlist("限流测试");
+  const upstream = t.mock.method(globalThis, "fetch", () =>
+    Response.json({}, { status: 429, headers: { "Retry-After": "20" } }));
+  const codes = ["TEST100", "TEST101"];
+  const result = await webApi.syncWatchlistCodes(plan.id, codes, true);
+  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(result.pausedByRateLimit, true);
+  assert.match(result.errorMessage, /20 秒/);
+  upstream.mock.mockImplementation(() => Response.json({ items: [] }));
+  assert.equal((await webApi.syncWatchlistCodes(plan.id, codes, true)).failed, 0);
+});
+
+test("目录刷新合并并发下载，单个页面退出不影响另一个读者，最后一个退出会停止请求", async t => {
+  let started, finish;
+  let requestSignal;
+  const upstream = t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    requestSignal = signal;
+    started();
+    return new Promise((resolve, reject) => {
+      finish = () => resolve(Response.json([{ year: "2026-2027", semester: "1" }]));
+      signal.addEventListener("abort", () => reject(signal.reason));
+    });
+  });
+  for (const cancelBoth of [false, true]) {
+    const a = new AbortController(), b = new AbortController();
+    const waiting = new Promise(resolve => { started = resolve; });
+    const first = webApi.listCatalogSemesters(true, a.signal);
+    const second = webApi.listCatalogSemesters(true, b.signal);
+    await waiting;
+    await new Promise(resolve => setImmediate(resolve));
+    a.abort();
+    await assert.rejects(first, { name: "AbortError" });
+    assert.equal(requestSignal.aborted, false);
+    if (cancelBoth) {
+      b.abort();
+      await assert.rejects(second, { name: "AbortError" });
+      assert.equal(requestSignal.aborted, true);
+    } else {
+      finish();
+      assert.ok((await second).length);
+    }
+  }
+  assert.equal(upstream.mock.callCount(), 2);
+});
+
+test("切换凭证清除旧详情和评分恢复记录，保留开课目录，重新读取课表与星标", async t => {
+  const { refreshCommunityQueries, ratingRecoveryKey } = await import("../src/lib/watchlistQueries.ts");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  t.after(() => client.clear());
+  for (const key of [["course-detail", 7], [...ratingRecoveryKey, "plan"], ["starred-summaries", [7]],
+    ["catalog-sync", term], ["watchlist-schedule"], ["watchlist-detail"], ["starred-courses"], ["app-status"]]) {
+    client.setQueryData(key, "previous");
+  }
+  refreshCommunityQueries(client);
+  assert.equal(client.getQueryData(["course-detail", 7]), undefined);
+  assert.equal(client.getQueryData([...ratingRecoveryKey, "plan"]), undefined);
+  assert.equal(client.getQueryData(["starred-summaries", [7]]), undefined);
+  for (const key of ["watchlist-schedule", "watchlist-detail", "starred-courses", "app-status"]) {
+    assert.equal(client.getQueryState([key]).isInvalidated, true);
+  }
+  assert.equal(client.getQueryState(["catalog-sync", term]).isInvalidated, false);
+});
+
+test("跨设备星标补全仅取课程简介，清除 Key 后不会继续请求", async t => {
+  await configureJcourseKey(t, webApi);
+  const calls = [];
+  const id = 811;
+  await webApi.addStar(id);
+  t.mock.method(globalThis, "fetch", url => {
+    calls.push(url);
+    return Response.json({ id, code: "CS1811", name: "导论" });
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await webApi.loadStarredSummary(id, signal)).starred, true);
+  assert.equal((await webApi.listStarredCourses()).find(c => c.id === id).name, "导论");
+  await webApi.deleteJcourseKey();
+  await assert.rejects(webApi.loadStarredSummary(id, signal), /填写/);
+  assert.deepEqual(calls, ["/api/jcourse/course/811"]);
+});
+
+test("索引库升级被另一标签页阻塞后能重试并关闭迟到的连接", async t => {
+  const { webApi: fresh } = await import("../src/lib/webApi.ts?blocked-upgrade");
+  let first;
+  const normal = db.open.bind(db);
+  const close = t.mock.fn();
+  const open = t.mock.method(db, "open", () => {
+    first = { result: { close } };
+    queueMicrotask(() => first.onblocked());
+    return first;
+  });
+  await assert.rejects(fresh.readStarIds(), /其他.*网页/);
+  open.mock.mockImplementation(normal);
+  assert.ok(Array.isArray(await fresh.readStarIds()));
+  first.onsuccess();
+  assert.equal(close.mock.callCount(), 1);
+});
+
+test("搜索中误贴个人 Key 不会发往 URL，自定义服务回显凭证不会写入课程缓存", async t => {
+  await configureJcourseKey(t, webApi);
+  const key = "personal-test-key";
+  const upstream = t.mock.method(globalThis, "fetch", () =>
+    Response.json({ items: [{ id: 997, code: "CS1000", name: key }] }));
+  await assert.rejects(webApi.searchCourses({ query: key }), /请勿/);
+  assert.equal(upstream.mock.callCount(), 0);
+  await assert.rejects(webApi.searchCourses({ query: "CS1000" }), /异常内容/);
+  assert.equal(db.stores.get("courses").has(997), false);
+});

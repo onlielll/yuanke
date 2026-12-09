@@ -119,7 +119,7 @@ export function decodeSyncToken(raw: string): SyncBundleV1 | null {
   try { return readSyncToken(raw); } catch { return null; }
 }
 
-export async function applySyncBundle(bundle: SyncBundleV1) {
+export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal) {
   encode(bundle);
   const issues: string[] = [];
   let mergedPlans = 0;
@@ -172,6 +172,7 @@ export async function applySyncBundle(bundle: SyncBundleV1) {
   }
   // Restore star IDs even offline. Fetch missing details separately so that
   // restored stars also appear on a device with an empty course cache.
+  let pendingStarCount = 0;
   const savedIds: number[] = [];
   for (const id of new Set(bundle.stars)) {
     try {
@@ -190,13 +191,12 @@ export async function applySyncBundle(bundle: SyncBundleV1) {
     if (missing.length) {
       const hasJcourseKey = await api.getAppStatus().then(status => status.jcourseKey.configured, () => false);
       if (!hasJcourseKey) {
-        for (const id of missing) {
-          issues.push(`课程 ${id} 的星标已保存，填写个人选课社区 API Key 后可载入课程详情。`);
-        }
+        pendingStarCount = missing.length;
       } else {
         for (const id of missing) {
           try {
-            await api.getCourseDetail(id, false);
+            if (signal?.aborted) break;
+            await api.getCourseDetail(id, false, signal);
           } catch {
             issues.push(`课程 ${id} 的星标已保存，课程详情暂时无法载入。联网后可重新导入。`);
           }
@@ -204,5 +204,5 @@ export async function applySyncBundle(bundle: SyncBundleV1) {
       }
     }
   }
-  return { mergedPlans, mergedCodes, mergedStars, issues };
+  return { mergedPlans, mergedCodes, mergedStars, pendingStarCount, issues };
 }

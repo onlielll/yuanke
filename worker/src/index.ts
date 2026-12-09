@@ -96,7 +96,7 @@ function upstreamError(upstream: Response, key?: string): Response {
   return Response.json({ ok: false, error: "上游服务暂时无法提供数据" }, { status, headers: retryHeaders(upstream, key) });
 }
 
-async function community(request: Request, url: URL): Promise<Response> {
+async function community(request: Request, url: URL, signal: AbortSignal): Promise<Response> {
   const key = request.headers.get("X-Jcourse-Key")?.trim();
   if (!key) return error(401, "请先在偏好设置中填写你的选课社区 API Key");
   const path = url.pathname.slice("/api/jcourse/".length);
@@ -109,6 +109,7 @@ async function community(request: Request, url: URL): Promise<Response> {
   if (!applyQuery(upstream, rule.query ?? [], url.searchParams, key)) return error(400, "查询参数无效");
 
   const options = {
+    signal,
     method: "GET", redirect: "manual", cache: "no-store",
     headers: new Headers({ Accept: "application/json", Authorization: `Bearer ${key}` }),
   } as const;
@@ -135,13 +136,14 @@ async function community(request: Request, url: URL): Promise<Response> {
     headers.set("Content-Type", "application/json; charset=utf-8");
     return new Response(body, { status: response.status, headers });
   } catch (cause) {
+    if (signal.aborted) return error(504, "服务响应较慢，请稍后再试");
     return cause instanceof SyntaxError
       ? error(503, "上游响应不是有效 JSON，请稍后重试")
       : error(502, "无法连接上游服务");
   }
 }
 
-async function catalog(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortSignal): Promise<Response> {
   const isIndex = url.pathname === "/api/catalog/index";
   const term = /^\/api\/catalog\/term\/([0-9]{4}-[0-9]{4})[-_]([123])$/.exec(url.pathname);
   if (!isIndex && !term) {
@@ -170,7 +172,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext): Promise<Respo
   }
   try {
     const upstream = await fetch(new URL(`lessonData_${id}.json`, CATALOG), {
-      headers: { Accept: "application/json" }, redirect: "manual",
+      headers: { Accept: "application/json" }, redirect: "manual", signal,
     });
     if (upstream.status !== 200) return upstreamError(upstream);
     if (!upstream.headers.get("content-type")?.toLowerCase().includes("application/json")) {
@@ -182,6 +184,7 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext): Promise<Respo
     ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
     return response;
   } catch (cause) {
+    if (signal.aborted) return error(504, "服务响应较慢，请稍后再试");
     return cause instanceof SyntaxError
       ? error(503, "上游响应不是有效 JSON，请稍后重试")
       : error(502, "无法连接上游服务");
@@ -204,9 +207,19 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
 
   const url = new URL(request.url);
   if (url.pathname === "/api/health") return Response.json({ ok: true, mode: "cloudflare-worker-byok", byokOnly: true });
-  if (url.pathname.startsWith("/api/jcourse/")) return community(request, url);
-  if (url.pathname.startsWith("/api/catalog/")) return catalog(url, env, ctx);
-  return error(404, "接口不存在");
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (request.signal.aborted) abort();
+  else request.signal.addEventListener("abort", abort, { once: true });
+  const deadline = setTimeout(abort, 8000);
+  try {
+    if (url.pathname.startsWith("/api/jcourse/")) return await community(request, url, controller.signal);
+    if (url.pathname.startsWith("/api/catalog/")) return await catalog(url, env, ctx, controller.signal);
+    return error(404, "接口不存在");
+  } finally {
+    clearTimeout(deadline);
+    request.signal.removeEventListener("abort", abort);
+  }
 }
 
 export default {

@@ -91,3 +91,38 @@ test("图片只统计已定课程，同一天的早八只算一次，色号与�
     { code: "A", startPeriod: 1, endPeriod: 2 }, { code: "B", startPeriod: 2, endPeriod: 3 },
   ]).map(b => [b.colIndex, b.colCount]), [[0, 2], [1, 2]]);
 });
+
+test("Excel 直接导出本地教学班、未匹配课号和数值，公式样式文本作为普通字符串保存", async () => {
+  const { planRows, planWorkbook } = await import("../src/lib/planWorkbook.ts");
+  const rows = planRows({ entries: [
+    { code: "CS0001", courseName: "=中文<&", credit: 2, offeredClasses: [
+      { lesson: { jxbmc: "01", mainTeacher: "王老师", scheduleText: "周一", location: "东上" }, picked: true },
+    ] },
+    { code: "MA0001", courseName: "待匹配", credit: 0, offeredClasses: [] },
+  ] });
+  assert.deepEqual(rows.map(row => [row[0], row[3]]), [["CS0001", "已选"], ["MA0001", "待选班"]]);
+  const blob = planWorkbook(rows);
+  assert.match(blob.type, /spreadsheetml/);
+  const bytes = Buffer.from(await blob.arrayBuffer());
+  const end = bytes.length - 22;
+  assert.equal(bytes.readUInt32LE(end), 0x06054b50);
+  let offset = bytes.readUInt32LE(end + 16);
+  const files = new Map();
+  const { crc32 } = await import("node:zlib");
+  for (let i = 0; i < bytes.readUInt16LE(end + 10); i++) {
+    assert.equal(bytes.readUInt32LE(offset), 0x02014b50);
+    const length = bytes.readUInt16LE(offset + 28);
+    const name = bytes.toString("utf8", offset + 46, offset + 46 + length);
+    const local = bytes.readUInt32LE(offset + 42);
+    const start = local + 30 + length;
+    const content = bytes.subarray(start, start + bytes.readUInt32LE(offset + 20));
+    assert.equal(crc32(content), bytes.readUInt32LE(offset + 16));
+    files.set(name, content.toString());
+    offset += 46 + length;
+  }
+  assert.match(files.get("xl/workbook.xml"), /选课方案/);
+  const sheet = files.get("xl/worksheets/sheet1.xml");
+  assert.match(sheet, /=中文&lt;&amp;/);
+  assert.match(sheet, /<v>2<\/v>/);
+  assert.doesNotMatch(sheet, /<f>/);
+});

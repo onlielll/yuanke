@@ -1,3 +1,4 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
 import {
   Bot,
@@ -30,6 +31,7 @@ export function CompareModal({
   onOpenCourse: (courseId: number) => void;
   onOpenSettings: () => void;
 }) {
+  const viewSignal = useViewSignal();
   const [aiContent, setAiContent] = React.useState("");
   const [aiMeta, setAiMeta] = React.useState<{
     model: string;
@@ -105,7 +107,7 @@ export function CompareModal({
     const reqId = `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     activeReqRef.current = reqId;
     try {
-      const rec = await api.compareCoursesAi(reqId, ids, forceRefresh);
+      const rec = await api.compareCoursesAi(reqId, ids, forceRefresh, viewSignal.current);
       if (activeReqRef.current !== reqId) return;
       setAiContent(rec.content);
       setAiMeta({ model: rec.model, sampleCount: rec.sampleCount, fromCache: rec.fromCache });
@@ -130,7 +132,8 @@ export function CompareModal({
         title,
         userPreference: "请重点对比给分、工作量、课堂体验与潜在避雷点",
         ensureReviews: true,
-      });
+      }, viewSignal.current);
+      viewSignal.current?.throwIfAborted();
       if (mode === "copy") {
         await copyTextSafe(pack.markdown);
         setCopied(true);

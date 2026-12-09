@@ -1,5 +1,7 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
-import { ratingRecoveryKey } from "@/lib/watchlistQueries";
+import { validateServiceBase } from "@/lib/webApi";
+import { ratingRecoveryKey, refreshCommunityQueries } from "@/lib/watchlistQueries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
@@ -52,10 +54,13 @@ const PROVIDER_KEY_URL: Partial<Record<AiProviderId, { label: string; url: strin
   },
 };
 
-export function SettingsPage({ desktopUpdates, onWebUpdate }: {
+export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }: {
+  focusKey?: boolean;
+  onReturn?: () => void;
   desktopUpdates: React.ReactNode;
   onWebUpdate: () => void;
 }) {
+  const viewSignal = useViewSignal();
   const queryClient = useQueryClient();
 
   const statusQuery = useQuery({
@@ -71,11 +76,18 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
     queryFn: () => api.getCacheStats(),
   });
 
+  const keyInput = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    if (!focusKey) return;
+    keyInput.current?.focus({ preventScroll: true });
+    keyInput.current?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  }, [focusKey]);
+
   const isDesktop = isTauriRuntime();
   const [workerUrlInput, setWorkerUrlInput] = React.useState(() => getWebWorkerBaseUrl());
   const [reviewUrlInput, setReviewUrlInput] = React.useState(() => getWebReviewApiBaseUrl());
   const [showAiAdvanced, setShowAiAdvanced] = React.useState(false);
-  const [jcourseKeyInput, setJcourseKeyInput] = React.useState("");
+  const [hasKeyInput, setHasKeyInput] = React.useState(false);
   const [jcourseBusy, setJcourseBusy] = React.useState(false);
   const [jcourseMsg, setJcourseMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
 
@@ -113,21 +125,22 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
   }, [selectedProvider, aiConfigQuery.data]);
 
   const handleSaveJcourseKey = async () => {
-    const trimmed = jcourseKeyInput.trim();
+    const trimmed = keyInput.current?.value.trim();
     if (!trimmed || jcourseBusy) return;
     setJcourseBusy(true);
     setJcourseMsg(null);
     try {
-      const res = await api.saveJcourseKey(trimmed);
+      const res = await api.saveJcourseKey(trimmed, viewSignal.current);
       if (res.valid) {
-        setJcourseKeyInput("");
-        queryClient.removeQueries({ queryKey: ["course-detail"] });
+        if (keyInput.current) keyInput.current.value = "";
+        setHasKeyInput(false);
+        if (isDesktop) refreshCommunityQueries(queryClient);
       }
       setJcourseMsg({
         ok: res.valid,
         text: res.valid ? `已保存，可以查看评分和评价了。` : res.message,
       });
-      queryClient.invalidateQueries({ queryKey: ["app-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["app-status"] });
     } catch (e) {
       setJcourseMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
@@ -139,9 +152,9 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
     setJcourseBusy(true);
     setJcourseMsg(null);
     try {
-      const res = await api.verifyJcourseKey();
+      const res = await api.verifyJcourseKey(viewSignal.current);
       setJcourseMsg({ ok: res.valid, text: res.message });
-      queryClient.invalidateQueries({ queryKey: ["app-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["app-status"] });
     } catch (e) {
       setJcourseMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
@@ -154,10 +167,11 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
     setJcourseMsg(null);
     try {
       await api.deleteJcourseKey();
-      setJcourseKeyInput("");
-      queryClient.removeQueries({ queryKey: ["course-detail"] });
+      if (keyInput.current) keyInput.current.value = "";
+      setHasKeyInput(false);
+      if (isDesktop) refreshCommunityQueries(queryClient);
       setJcourseMsg({ ok: true, text: "已清除这台设备上的个人 Key。" });
-      queryClient.invalidateQueries({ queryKey: ["app-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["app-status"] });
     } catch (e) {
       setJcourseMsg({ ok: false, text: extractErrorMessage(e) });
     } finally {
@@ -174,7 +188,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
         baseUrl: baseUrl.trim(),
         model: model.trim(),
         apiKey: aiKeyInput.trim() ? aiKeyInput.trim() : null,
-      });
+      }, viewSignal.current);
       setAiMsg({
         ok: res.ok,
         text: res.ok ? `${res.message}（响应 ${res.latencyMs} ms）` : res.message,
@@ -213,7 +227,10 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
     setCacheBusy(true);
     setCacheMsg(null);
     try {
-      if (scope === "all") await queryClient.cancelQueries({ queryKey: ratingRecoveryKey });
+      if (scope === "all") {
+        await queryClient.cancelQueries({ queryKey: ratingRecoveryKey });
+        queryClient.removeQueries({ queryKey: ["starred-summaries"] });
+      }
       await api.clearCache(scope);
       setCacheMsg("缓存已清理。");
       queryClient.invalidateQueries({ queryKey: ["cache-stats"] });
@@ -274,13 +291,13 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
           </Button>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Input id="jcourse-key" type="password" autoComplete="off" spellCheck={false}
-            className="min-w-40 flex-1" value={jcourseKeyInput}
-            onChange={e => setJcourseKeyInput(e.target.value)}
+          <Input ref={keyInput} id="jcourse-key" type="password" autoComplete="off" spellCheck={false}
+            className="min-w-40 flex-1" readOnly={jcourseBusy}
+            onChange={e => setHasKeyInput(!!e.target.value.trim())}
             placeholder={status?.jcourseKey.configured ? "粘贴新的个人 Key 以更换" : "粘贴你的个人 API Key"}
             onKeyDown={e => e.key === "Enter" && handleSaveJcourseKey()}
           />
-          <Button variant="primary" disabled={jcourseBusy || !jcourseKeyInput.trim()} onClick={handleSaveJcourseKey}>
+          <Button variant="primary" disabled={jcourseBusy || !hasKeyInput} onClick={handleSaveJcourseKey}>
             {jcourseBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}验证并保存
           </Button>
         </div>
@@ -309,6 +326,8 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
               <p>查看评分时，这个地址会代你向社区出示个人 Key。请只填写你信任的地址。</p>
               <Button variant="outline" size="sm" disabled={jcourseBusy} onClick={async () => {
                 try {
+                  validateServiceBase(reviewUrlInput);
+                  validateServiceBase(workerUrlInput);
                   setWebReviewApiBaseUrl(reviewUrlInput);
                   setWebWorkerBaseUrl(workerUrlInput);
                   await queryClient.invalidateQueries({ queryKey: ["app-status"] });
@@ -322,7 +341,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
         )}
 
         {jcourseMsg && (
-          <div
+          <div role="status"
             className={cn(
               "mt-3 rounded-lg border px-3 py-2 text-xs",
               jcourseMsg.ok
@@ -331,6 +350,9 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
             )}
           >
             {jcourseMsg.text}
+            {onReturn && jcourseMsg.ok && status?.jcourseKey.configured && (
+              <Button className="ml-2" size="sm" onClick={onReturn}>返回继续选课</Button>
+            )}
           </div>
         )}
       </Card>
@@ -471,8 +493,8 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <Input
+            <div className="flex flex-wrap items-center gap-2">
+              <Input className="min-w-40 flex-1"
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
@@ -551,7 +573,7 @@ export function SettingsPage({ desktopUpdates, onWebUpdate }: {
         </div>
 
         {aiMsg && (
-          <div
+          <div role="status"
             className={cn(
               "mt-3 rounded-lg border px-3 py-2 text-xs",
               aiMsg.ok

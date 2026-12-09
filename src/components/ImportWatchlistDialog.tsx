@@ -86,7 +86,7 @@ export function ImportWatchlistDialog({
   const catalogOpen = open && tab === "catalog";
   const semestersQuery = useQuery({
     queryKey: ["catalog-semesters"],
-    queryFn: () => api.listCatalogSemesters(false),
+    queryFn: ({ signal }) => api.listCatalogSemesters(false, signal),
     enabled: catalogOpen,
     retry: false,
   });
@@ -95,7 +95,7 @@ export function ImportWatchlistDialog({
   const selectedTerm = semesters.find((s) => s.termId === preferredTerm)?.termId ?? semesters[0]?.termId ?? "";
   const catalogQuery = useQuery({
     queryKey: ["catalog-sync", selectedTerm],
-    queryFn: () => loadWatchlistCatalog(queryClient, selectedTerm),
+    queryFn: ({ signal }) => loadWatchlistCatalog(queryClient, selectedTerm, signal),
     enabled: catalogOpen && !!selectedTerm && !semestersQuery.isFetching,
     retry: false,
   });

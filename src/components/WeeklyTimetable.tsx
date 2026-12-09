@@ -23,7 +23,7 @@ import type {
   ScheduleCourseEntry,
   WatchlistSchedulePayload,
 } from "@/types/ipc";
-import { Badge, Button, Card } from "@/components/ui/primitives";
+import { Badge, Button, Card, useOverlay } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 
 const ROW_HEIGHT = 44;
@@ -76,6 +76,15 @@ export function WeeklyTimetable({
     [schedule.entries, activeCode]
   );
 
+  const [compact, setCompact] = React.useState(() =>
+    typeof window !== "undefined" && window.matchMedia("(width < 80rem)").matches);
+  React.useEffect(() => {
+    const media = window.matchMedia("(width < 80rem)");
+    const resize = () => setCompact(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  const sheetRef = useOverlay(!!activeEntry && compact, () => setActiveCode(null));
   const colors = React.useMemo(() => courseColorMap(schedule.entries), [schedule.entries]);
 
   const { gridBlocks, flexibleEntries, visibleDays } = React.useMemo(() => {
@@ -183,7 +192,7 @@ export function WeeklyTimetable({
       <div
         className={cn(
           "grid gap-4 items-start",
-          activeEntry ? "grid-cols-1 xl:grid-cols-[1fr_340px]" : "grid-cols-1"
+          activeEntry ? "grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
         )}
       >
         {/* Timetable Card */}
@@ -693,16 +702,16 @@ export function WeeklyTimetable({
       </div>
 
       {/* Mobile / Tablet Bottom Sheet via Portal (avoids CSS transform containing-block traps) */}
-      {activeEntry &&
+      {activeEntry && compact &&
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="xl:hidden fixed inset-0 z-50 flex items-end bg-black/35 backdrop-blur-[2px]"
+            className="xl:hidden fixed inset-0 z-39 flex items-end bg-black/35 backdrop-blur-[2px]"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setActiveCode(null);
             }}
           >
-            <div className="max-h-[82vh] w-full overflow-y-auto rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
+            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label="选择教学班" tabIndex={-1} className="max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               <CourseSlotInspector
                 entry={activeEntry}
                 focus={focus}
@@ -880,6 +889,7 @@ function CourseSlotInspector({
         <button
           type="button"
           onClick={onClose}
+          aria-label="关闭选班面板"
           className="rounded-lg p-1 text-muted hover:bg-surface-subtle hover:text-foreground cursor-pointer"
         >
           <X className="h-4 w-4" />
@@ -897,7 +907,7 @@ function CourseSlotInspector({
           />
           隐藏冲突时段
         </label>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {onBrowseSlot && firstSlot && (
             <Button
               variant="ghost"

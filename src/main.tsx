@@ -10,6 +10,7 @@ window.addEventListener("vite:preloadError", event => handlePreloadError(event, 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      networkMode: "always", // Read local plans and bundled catalogs even when the browser is offline.
       staleTime: 60_000,
       retry: 0,
       refetchOnWindowFocus: false,

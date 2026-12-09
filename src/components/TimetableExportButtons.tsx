@@ -111,7 +111,7 @@ export function TimetableExportButtons({
           const terms = await client
             .fetchQuery({
               queryKey: ["catalog-semesters"],
-              queryFn: () => api.listCatalogSemesters(false),
+              queryFn: ({ signal }) => api.listCatalogSemesters(false, signal),
               retry: false,
             })
             .catch(() => []);
@@ -246,7 +246,7 @@ export function TimetableExportButtons({
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">导出表格与评价</span>
               <span className="block text-[11px] text-muted">
-                {canExportExcel ? "Excel / CSV 评分与评价明细" : "需先点「同步评分」后导出"}
+                {canExportExcel ? "Excel 课表与课程评分" : "需先点「同步评分」后导出"}
               </span>
             </span>
           </button>

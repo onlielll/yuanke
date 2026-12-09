@@ -72,8 +72,8 @@ export function isTauriRuntime(): boolean {
 const tauriApi = {
   // Auth, secrets & settings
   getAppStatus: () => invoke<AppStatus>("get_app_status"),
-  saveJcourseKey: (apiKey: string) => invoke<VerifyKeyResult>("save_jcourse_key", { apiKey }),
-  verifyJcourseKey: () => invoke<VerifyKeyResult>("verify_jcourse_key"),
+  saveJcourseKey: (apiKey: string, _signal?: AbortSignal) => invoke<VerifyKeyResult>("save_jcourse_key", { apiKey }),
+  verifyJcourseKey: (_signal?: AbortSignal) => invoke<VerifyKeyResult>("verify_jcourse_key"),
   deleteJcourseKey: () => invoke<void>("delete_jcourse_key"),
   getAiConfig: () => invoke<AiConfigView>("get_ai_config"),
   saveAiConfig: (config: SaveAiConfigInput) => invoke<AiConfigView>("save_ai_config", { config }),
@@ -105,14 +105,14 @@ const tauriApi = {
     invoke<ImportJCourseResult>("import_from_jcourse_list", { watchlistId, source }),
 
   // Sync & batch fetching
-  syncWatchlistCodes: (watchlistId: string, codes: string[] | null, forceRefresh: boolean) =>
+  syncWatchlistCodes: (watchlistId: string, codes: string[] | null, forceRefresh: boolean, _signal?: AbortSignal, _background?: boolean) =>
     invoke<SyncSummary>("sync_watchlist_codes", { watchlistId, codes, forceRefresh }),
-  fetchReviewsForCourses: (courseIds: number[], forceRefresh: boolean) =>
+  fetchReviewsForCourses: (courseIds: number[], forceRefresh: boolean, _signal?: AbortSignal) =>
     invoke<SyncSummary>("fetch_reviews_for_courses", { courseIds, forceRefresh }),
   cancelSync: (_jobId?: string) => invoke<void>("cancel_sync"),
 
   // Detail & on-demand search
-  getCourseDetail: (courseId: number, forceRefresh = false) =>
+  getCourseDetail: (courseId: number, forceRefresh = false, _signal?: AbortSignal) =>
     invoke<CourseDetailPayload>("get_course_detail", { courseId, forceRefresh }),
   searchCourses: (params: {
     query: string;
@@ -121,7 +121,7 @@ const tauriApi = {
     orderBy?: string | null;
     page?: number | null;
     pageSize?: number | null;
-  }) =>
+  }, _signal?: AbortSignal) =>
     invoke<SearchCoursesResult>("search_courses", {
       query: params.query,
       department: params.department ?? null,
@@ -130,22 +130,22 @@ const tauriApi = {
       page: params.page ?? 1,
       pageSize: params.pageSize ?? null,
     }),
-  searchTeachers: (query: string, page = 1) =>
+  searchTeachers: (query: string, page = 1, _signal?: AbortSignal) =>
     invoke<SearchTeachersResult>("search_teachers", { query, page }),
-  getTeacherCourses: (teacherId: number) =>
+  getTeacherCourses: (teacherId: number, _signal?: AbortSignal) =>
     invoke<TeacherCoursesPayload>("get_teacher_courses", { teacherId }),
 
   // AI summaries & zero-API chat pack
-  summarizeCourseAi: (requestId: string, courseId: number, forceRefresh = false) =>
+  summarizeCourseAi: (requestId: string, courseId: number, forceRefresh = false, _signal?: AbortSignal) =>
     invoke<AiSummaryRecord>("summarize_course_ai", { requestId, courseId, forceRefresh }),
-  compareCoursesAi: (requestId: string, courseIds: number[], forceRefresh = false) =>
+  compareCoursesAi: (requestId: string, courseIds: number[], forceRefresh = false, _signal?: AbortSignal) =>
     invoke<AiSummaryRecord>("compare_courses_ai", { requestId, courseIds, forceRefresh }),
   generateAiChatPack: (params: {
     courseIds: number[];
     title?: string | null;
     userPreference?: string | null;
     ensureReviews: boolean;
-  }) =>
+  }, _signal?: AbortSignal) =>
     invoke<AiChatPackResult>("generate_ai_chat_pack", {
       courseIds: params.courseIds,
       title: params.title ?? null,
@@ -178,9 +178,9 @@ const tauriApi = {
     invoke<ExportResult>("export_markdown_file", { filePath, content }),
 
   // v0.2 Course+ Catalog, Weekly Schedule, Stars & JW Read-Only Window
-  listCatalogSemesters: (forceRefresh = false) =>
+  listCatalogSemesters: (forceRefresh = false, _signal?: AbortSignal) =>
     invoke<CatalogSemester[]>("list_catalog_semesters", { forceRefresh }),
-  syncCatalogSemester: (termId: string, forceRefresh = false) =>
+  syncCatalogSemester: (termId: string, forceRefresh = false, _signal?: AbortSignal) =>
     invoke<CatalogSyncResult>("sync_catalog_semester", { termId, forceRefresh }),
   listCatalogGroups: (termId: string, query?: string | null) =>
     invoke<CatalogGroupOption[]>("list_catalog_groups", { termId, query: query ?? null }),
@@ -213,7 +213,7 @@ const tauriApi = {
 
   // v0.3 Starred page, AI connection test & GitHub update check
   listStarredCourses: () => invoke<import("@/types/ipc").CourseItem[]>("list_starred_courses"),
-  testAiConnection: (input: TestAiConnectionInput) =>
+  testAiConnection: (input: TestAiConnectionInput, _signal?: AbortSignal) =>
     invoke<TestAiConnectionResult>("test_ai_connection", { input }),
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
 };

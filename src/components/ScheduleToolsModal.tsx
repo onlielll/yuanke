@@ -1,3 +1,4 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
 import {
   CalendarCheck,
@@ -151,6 +152,7 @@ export function ScheduleToolsModal({
   onApplied: () => Promise<void>;
   onOpenTeacher?: (name: string, teacherId?: number | null) => void;
 }) {
+  const viewSignal = useViewSignal();
   const [tab, setTab] = React.useState<ScheduleToolTab>(initialTab);
   const [termId, setTermId] = React.useState<string>("");
   const [loadedTermId, setLoadedTermId] = React.useState<string>("");
@@ -239,17 +241,18 @@ export function ScheduleToolsModal({
     if (expectedTerm && loadedTermId === expectedTerm && allLessons.length > 0) return;
 
     const seq = ++catalogReqSeqRef.current;
+    const controller = new AbortController();
     setCatalogLoading(true);
     setError(null);
     (async () => {
       try {
         let target = schedule?.termId || termId;
         if (!target) {
-          const sems = await api.listCatalogSemesters(false);
+          const sems = await api.listCatalogSemesters(false, controller.signal);
           if (sems.length > 0) target = sems[0].termId;
         }
         if (!target || catalogReqSeqRef.current !== seq) return;
-        await api.syncCatalogSemester(target, false);
+        await api.syncCatalogSemester(target, false, controller.signal);
         const collected: CatalogLesson[] = [];
         let offset = 0;
         const pageSize = 2000;
@@ -275,6 +278,7 @@ export function ScheduleToolsModal({
         if (catalogReqSeqRef.current === seq) setCatalogLoading(false);
       }
     })();
+    return () => { controller.abort(); catalogReqSeqRef.current++; };
   }, [open, tab, schedule?.termId, termId, loadedTermId, allLessons.length]);
 
   const myOccupiedSlots = React.useMemo(
@@ -299,7 +303,7 @@ export function ScheduleToolsModal({
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setCategoryCourses(null);
     setCategoryLoading(true);
     setCategoryFallbackNote(null);
@@ -309,35 +313,35 @@ export function ScheduleToolsModal({
         let page = 1;
         let total = Infinity;
         for (let guard = 0; guard < 15; guard++) {
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           const res = await api.searchCourses({
             query: "",
             categories: [genedCategory],
             orderBy: "rating_score",
             page,
             pageSize: 100,
-          });
+          }, controller.signal);
           items.push(...res.items);
           total = res.total;
           if (res.items.length === 0 || items.length >= total) break;
           page += 1;
         }
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           categoryCacheRef.current.set(genedCategory, items);
           setCategoryCourses(items);
         }
       } catch {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setCategoryCourses(null);
           setCategoryFallbackNote("未连接选课社区，当前按开课院系与课号近似筛选。");
         }
       } finally {
-        if (!cancelled) setCategoryLoading(false);
+        if (!controller.signal.aborted) setCategoryLoading(false);
       }
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [open, tab, genedCategory, hasJcourseKey]);
 
@@ -491,8 +495,8 @@ export function ScheduleToolsModal({
       }
       setAddedCodes((prev) => new Set(prev).add(lesson.jxbId));
       await onApplied();
-      if (hasJcourseKey) {
-        void api.syncWatchlistCodes(watchlistId, [lesson.code], false)
+      if (hasJcourseKey && !viewSignal.current?.aborted) {
+        void api.syncWatchlistCodes(watchlistId, [lesson.code], false, viewSignal.current, true)
           .then(onApplied).catch(() => {});
       }
     } catch (e) {

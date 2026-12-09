@@ -189,3 +189,27 @@ test("Course+ fallback caches only public data and never forwards personal crede
   assert.equal(hit.headers.get("x-cache"), "HIT");
   assert.equal(upstream.mock.callCount(), 1);
 });
+
+test("断开浏览器后中止 Worker 上游读取，Pages 绑定异常仍返回中文和 no-store", async t => {
+  const caller = new AbortController();
+  let upstreamSignal;
+  t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    upstreamSignal = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  });
+  const pending = worker.fetch(new Request(base + "jcourse/me", {
+    signal: caller.signal, headers: { "X-Jcourse-Key": "fixture-private" },
+  }), {}, {});
+  caller.abort();
+  assert.equal(upstreamSignal.aborted, true);
+  const response = await pending;
+  assert.equal(response.status, 504);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const request = new Request(base + "jcourse/me");
+  for (const env of [{}, { API: { fetch() { throw new Error("internal"); } } }]) {
+    const offline = await onRequest({ request, env });
+    assert.equal(offline.status, 503);
+    assert.equal(offline.headers.get("cache-control"), "no-store");
+    assert.match((await offline.json()).error, /请稍后再试/);
+  }
+});

@@ -1,3 +1,4 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
 import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -67,6 +68,7 @@ export function CourseDetailDrawer({
   onCompareCourses,
   hasAiKey,
   hasJcourseKey = false,
+  onOpenKeySettings,
   onOpenSettings,
 }: {
   courseId: number | null;
@@ -76,8 +78,10 @@ export function CourseDetailDrawer({
   onCompareCourses: (courses: CourseItem[]) => void;
   hasAiKey: boolean;
   hasJcourseKey?: boolean;
+  onOpenKeySettings: () => void;
   onOpenSettings: () => void;
 }) {
+  const viewSignal = useViewSignal();
   const queryClient = useQueryClient();
   const [sortBy, setSortBy] = React.useState<"likes" | "latest">("likes");
   const [starFilter, setStarFilter] = React.useState<"all" | "5" | "4" | "low">("all");
@@ -94,12 +98,14 @@ export function CourseDetailDrawer({
   const [packBusy, setPackBusy] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshError, setRefreshError] = React.useState<string | null>(null);
+  const refreshRequest = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => refreshRequest.current?.abort(), [courseId, hasJcourseKey]);
   const activeReqRef = React.useRef<string | null>(null);
 
   const { data: result, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: ["course-detail", courseId],
-    queryFn: async () => {
-      const detail = await api.getCourseDetail(courseId!, false);
+    queryFn: async ({ signal }) => {
+      const detail = await api.getCourseDetail(courseId!, false, signal);
       if (detail.course.starred) void queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
       return detail;
     },
@@ -167,13 +173,16 @@ export function CourseDetailDrawer({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const fresh = await api.getCourseDetail(targetId, true);
+      const controller = new AbortController();
+      refreshRequest.current = controller;
+      const fresh = await api.getCourseDetail(targetId, true, controller.signal);
+      if (controller.signal.aborted) return;
       queryClient.setQueryData(["course-detail", targetId], fresh);
       queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] });
       queryClient.invalidateQueries({ queryKey: ["starred-courses"] });
     } catch (e) {
-      setRefreshError(extractErrorMessage(e));
+      if (!refreshRequest.current?.signal.aborted) setRefreshError(extractErrorMessage(e));
     } finally {
       setRefreshing(false);
     }
@@ -202,7 +211,7 @@ export function CourseDetailDrawer({
     const reqId = `sum-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     activeReqRef.current = reqId;
     try {
-      const rec = await api.summarizeCourseAi(reqId, courseId, forceRefresh);
+      const rec = await api.summarizeCourseAi(reqId, courseId, forceRefresh, viewSignal.current);
       if (activeReqRef.current !== reqId) return;
       setAiContent(rec.content);
       setAiModelLabel(rec.model);
@@ -226,7 +235,8 @@ export function CourseDetailDrawer({
         title: `${data.course.code} ${data.course.name}（${data.course.mainTeacher?.name || "未知教师"}）`,
         userPreference: "请总结这门课的优缺点、给分、工作量和适合人群",
         ensureReviews: false,
-      });
+      }, viewSignal.current);
+      viewSignal.current?.throwIfAborted();
       await copyTextSafe(pack.markdown);
       setCopiedPack(true);
       setTimeout(() => setCopiedPack(false), 2500);
@@ -291,8 +301,8 @@ export function CourseDetailDrawer({
     >
       <div ref={drawerRef} role="dialog" aria-modal="true" aria-label="课程详情" tabIndex={-1} className="flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
-          <div className="min-w-0">
+        <div className="flex shrink-0 flex-wrap items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             {data ? (
               <>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -376,8 +386,8 @@ export function CourseDetailDrawer({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-5 space-y-5">
-          {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} courseId={courseId} />}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 md:px-6 md:py-5 space-y-5">
+          {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenKeySettings} courseId={courseId} />}
           {isLoading && (
             <div className="flex h-64 flex-col items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />

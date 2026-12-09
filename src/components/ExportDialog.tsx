@@ -1,3 +1,4 @@
+import { useViewSignal } from "@/lib/useViewSignal";
 import React from "react";
 import {
   Bot,
@@ -41,6 +42,7 @@ export function ExportDialog({
   allCourseCodeCount: number;
   initialTab?: "ai_pack" | "excel";
 }) {
+  const viewSignal = useViewSignal();
   const desktop = isTauriRuntime();
   const [tab, setTab] = React.useState<"ai_pack" | "excel">(initialTab);
   const [scope, setScope] = React.useState<"selected" | "all">(
@@ -71,6 +73,8 @@ export function ExportDialog({
   const targetIds =
     scope === "selected" && selectedCourseIds.length > 0 ? selectedCourseIds : allCourseIds;
 
+  const canExportWorkbook = !desktop && scope === "all" ? allCourseCodeCount > 0 : targetIds.length > 0;
+
   const handleGeneratePack = async () => {
     if (targetIds.length === 0) {
       setError("当前没有可导出的已同步课程，请先获取老师评分或勾选课程。");
@@ -85,7 +89,7 @@ export function ExportDialog({
         title: `${watchlistName} 选课对比`,
         userPreference: preference.trim() || null,
         ensureReviews,
-      });
+      }, viewSignal.current);
       setPack(res);
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -127,7 +131,7 @@ export function ExportDialog({
     try {
       const dateTag = new Date().toISOString().slice(0, 10);
       const path = await pickSaveFile(
-        `选课评价-${watchlistName}-${dateTag}.${format}`,
+        `选课方案-${watchlistName}-${dateTag}.${format}`,
         format === "xlsx" ? "Excel 工作簿" : "CSV 表格",
         [format]
       );
@@ -158,7 +162,7 @@ export function ExportDialog({
       open={open}
       onClose={onClose}
       title="导出与网页 AI 对比包"
-      subtitle={desktop ? "生成网页 AI 对比文档，或导出为 Excel / CSV 表格" : "生成网页 AI 对比文档，或导出为 CSV 表格"}
+      subtitle="生成选课对比文档，或导出为 Excel / CSV 表格"
       maxWidth="max-w-3xl"
       footer={
         <Button variant="ghost" onClick={onClose}>
@@ -191,7 +195,7 @@ export function ExportDialog({
           )}
         >
           <FileSpreadsheet className="h-3.5 w-3.5 text-ok" />
-          {desktop ? "Excel / CSV 表格" : "CSV 表格"}
+          Excel / CSV 表格
         </button>
       </div>
 
@@ -220,7 +224,7 @@ export function ExportDialog({
               onChange={() => setScope("all")}
               className="accent-accent"
             />
-            <span>当前课表全部（{allCourseCodeCount} 门课 · {allCourseIds.length} 条记录）</span>
+            <span>当前课表全部（{allCourseCodeCount} 门课）</span>
           </label>
         </div>
       </div>
@@ -266,12 +270,13 @@ export function ExportDialog({
               />
               自动补全尚未加载的课程评价
             </label>
-            <Button variant="primary" onClick={handleGeneratePack} disabled={loading}>
+            <Button variant="primary" onClick={handleGeneratePack} disabled={loading || !targetIds.length}>
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {pack ? "重新生成" : "生成对比包"}
             </Button>
           </div>
 
+          {!targetIds.length && <p className="text-xs text-muted">同步老师评分后，就可以生成评价对比包。</p>}
           {pack && (
             <div className="space-y-2.5 rounded-xl border border-border bg-surface-subtle/30 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -305,29 +310,27 @@ export function ExportDialog({
       )}
 
       {tab === "excel" && (
-        <div className={cn("grid gap-3", desktop && "sm:grid-cols-2")}>
-          {desktop && (
-            <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet className="h-4.5 w-4.5 text-ok" />
-                  <h4 className="text-[13.5px] font-semibold">Excel 工作簿 (.xlsx)</h4>
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-secondary">
-                  包含「总览与评分」「同课老师对比」「评价明细」三个工作表，带评分颜色标记，适合在 Excel / Numbers 中深度筛选。
-                </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="h-4.5 w-4.5 text-ok" />
+                <h4 className="text-[13.5px] font-semibold">Excel 工作簿 (.xlsx)</h4>
               </div>
-              <Button
-                variant="primary"
-                className="mt-4 w-full"
-                disabled={loading || targetIds.length === 0}
-                onClick={() => handleExportTable("xlsx")}
-              >
-                {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                导出 Excel
-              </Button>
+              <p className="mt-2 text-xs leading-relaxed text-secondary">
+                {desktop ? "包含总览、老师对比和评价明细三个工作表。" : "导出当前课表的已选和备选教学班，包含老师、上课时间和地点。"}
+              </p>
             </div>
-          )}
+            <Button
+              variant="primary"
+              className="mt-4 w-full"
+              disabled={loading || !canExportWorkbook}
+              onClick={() => handleExportTable("xlsx")}
+            >
+              {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              导出 Excel
+            </Button>
+          </div>
 
           <div className="rounded-xl border border-border bg-surface-subtle/35 p-4 flex flex-col justify-between">
             <div>
@@ -340,7 +343,7 @@ export function ExportDialog({
               </p>
             </div>
             <Button
-              variant={desktop ? "outline" : "primary"}
+              variant="outline"
               className="mt-4 w-full"
               disabled={loading || targetIds.length === 0}
               onClick={() => handleExportTable("csv")}

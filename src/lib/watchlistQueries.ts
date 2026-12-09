@@ -13,6 +13,15 @@ function refreshSchedules(client: QueryClient) {
   ]);
 }
 
+export function refreshCommunityQueries(client: QueryClient) {
+  client.removeQueries({ queryKey: ratingRecoveryKey });
+  client.removeQueries({ queryKey: ["course-detail"] });
+  client.removeQueries({ queryKey: ["starred-summaries"] });
+  for (const key of ["app-status", "watchlist-schedule", "watchlist-detail", "watchlists", "starred-courses"]) {
+    void client.invalidateQueries({ queryKey: [key] });
+  }
+}
+
 export async function recoverMissingRatings(client: QueryClient, schedule: WatchlistSchedulePayload) {
   if (!hasWebJcourseKey()) return;
   const codes = schedule.entries.filter(entry => !entry.allCachedCourses.some(course =>
@@ -40,8 +49,9 @@ export async function recoverMissingRatings(client: QueryClient, schedule: Watch
   });
 }
 
-export async function loadWatchlistCatalog(client: QueryClient, term: string) {
-  const catalog = await api.syncCatalogSemester(term, false);
+export async function loadWatchlistCatalog(client: QueryClient, term: string, signal?: AbortSignal) {
+  const catalog = await api.syncCatalogSemester(term, false, signal);
+  signal?.throwIfAborted();
   if (catalog.lessonCount > 0) await refreshSchedules(client);
   return catalog;
 }
@@ -52,7 +62,7 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKe
   const term = plan?.termId;
   const catalogQuery = useQuery({
     queryKey: ["catalog-sync", term],
-    queryFn: () => loadWatchlistCatalog(client, term!),
+    queryFn: ({ signal }) => loadWatchlistCatalog(client, term!, signal),
     enabled: !!term && !!plan?.codeCount,
     retry: false,
   });
@@ -69,6 +79,10 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKe
     window.addEventListener("online", recover);
     return () => window.removeEventListener("online", recover);
   }, [client, schedule, scheduleQuery.dataUpdatedAt, hasJcourseKey]);
+
+  useEffect(() => () => {
+    void client.cancelQueries({ queryKey: [...ratingRecoveryKey, plan?.id] });
+  }, [client, plan?.id, hasJcourseKey]);
 
   const recoveringRatings = useIsFetching({ queryKey: [...ratingRecoveryKey, plan?.id] }) > 0;
   const recoveringCatalog = !!plan?.codeCount && (

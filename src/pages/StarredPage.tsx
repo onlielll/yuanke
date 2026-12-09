@@ -1,25 +1,46 @@
+import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
 import React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitCompare, Loader2, Star } from "lucide-react";
-import { api } from "@/lib/tauri";
+import { webApi } from "@/lib/webApi";
+import { api, isTauriRuntime } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import type { CourseItem } from "@/types/ipc";
 import { Badge, Button, Card } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 
 export function StarredPage({
+  hasJcourseKey, onOpenSettings,
   onOpenCourse,
   onCompareCourses,
 }: {
+  hasJcourseKey: boolean;
+  onOpenSettings: () => void;
   onOpenCourse: (courseId: number) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
 }) {
   const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = React.useState<Set<number>>(new Set());
 
-  const { data: courses = [], isLoading } = useQuery({
+  const { data: courses = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["starred-courses"],
     queryFn: () => api.listStarredCourses(),
+  });
+
+  const restore = useQuery({
+    queryKey: ["starred-summaries", courses.map(c => c.id)],
+    enabled: !isTauriRuntime() && hasJcourseKey && courses.some(c => !c.code),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      for (const saved of courses) {
+        if (saved.code) continue;
+        const course = await webApi.loadStarredSummary(saved.id, signal);
+        signal.throwIfAborted();
+        queryClient.setQueryData<CourseItem[]>(["starred-courses"], rows =>
+          rows?.map(row => row.id === course.id ? course : row));
+      }
+      return true;
+    },
   });
 
   const handleUnstar = async (courseId: number) => {
@@ -43,8 +64,15 @@ export function StarredPage({
     });
   };
 
-  const availableCourses = courses.filter(c => c.code);
+  const showRatings = isTauriRuntime() || hasJcourseKey;
+  const availableCourses = showRatings ? courses.filter(c => c.code) : [];
   const selectedCourses = availableCourses.filter((c) => selectedIds.has(c.id));
+
+  if (isError) return (
+    <Card className="p-4 text-sm text-secondary">暂时无法读取本机星标。
+      <Button variant="ghost" size="sm" onClick={() => refetch()}>重新读取</Button>
+    </Card>
+  );
 
   if (isLoading) {
     return (
@@ -65,12 +93,14 @@ export function StarredPage({
         <p className="mt-1.5 text-xs leading-relaxed text-muted">
           在「我的课表」或课程详情中点击老师旁的星标图标，就能把心仪的老师集中收藏到这里，方便最后集中对比拍板。
         </p>
+        {!hasJcourseKey && <div className="mt-4 text-left"><CommunityKeyGuide onOpenSettings={onOpenSettings} /></div>}
       </Card>
     );
   }
 
   return (
     <div className="space-y-4 pb-12 view-enter">
+      {!hasJcourseKey && <CommunityKeyGuide onOpenSettings={onOpenSettings} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-secondary">
           共收藏 <strong>{courses.length}</strong> 位意向老师
@@ -99,9 +129,14 @@ export function StarredPage({
         </div>
       </div>
 
+      {hasJcourseKey && restore.isFetching && <p role="status" className="text-xs text-muted">正在补全星标课程…</p>}
+      {hasJcourseKey && restore.isError && <p className="text-xs text-secondary">
+        {restore.error.message}
+        <Button variant="ghost" size="sm" onClick={() => restore.refetch()}>重新载入星标</Button>
+      </p>}
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-xs">
+          <table className="min-w-[640px] w-full border-collapse text-xs">
             <thead>
               <tr className="border-b border-border bg-surface-subtle/35 text-left text-muted">
                 <th className="w-9 px-4 py-2.5" />
@@ -115,7 +150,7 @@ export function StarredPage({
             </thead>
             <tbody>
               {courses.map((course) => {
-                if (!course.code) return (
+                if (!showRatings || !course.code) return (
                   <tr key={course.id} className="border-b border-border/60">
                     <td colSpan={6} className="px-4 py-3 text-secondary">
                       星标已保留 · 课程 {course.id} 的信息待恢复

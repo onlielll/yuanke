@@ -87,12 +87,15 @@ function matchesCatalogGenedFilter(lesson: CatalogLesson, filterKey: string): bo
 }
 
 export function SearchPage({
+  mode, onModeChange,
   activeWatchlistId,
   hasJcourseKey,
   onOpenCourse,
   onCompareCourses,
   onOpenSettings,
 }: {
+  mode: "catalog" | "course" | "teacher";
+  onModeChange: (mode: "catalog" | "course" | "teacher") => void;
   activeWatchlistId: string | null;
   hasJcourseKey: boolean;
   onOpenCourse: (courseId: number) => void;
@@ -100,7 +103,6 @@ export function SearchPage({
   onOpenSettings: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [mode, setMode] = React.useState<"catalog" | "course" | "teacher">("catalog");
   const [query, setQuery] = React.useState("");
   const [orderBy, setOrderBy] = React.useState<string>("rating_score");
   const [communityCategory, setCommunityCategory] = React.useState<string>("");
@@ -128,23 +130,35 @@ export function SearchPage({
   const teacherReqSeqRef = React.useRef(0);
   const searchReqSeqRef = React.useRef(0);
 
+  const searchRequest = React.useRef<AbortController | null>(null);
+  const teacherRequest = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => {
+    searchRequest.current?.abort();
+    teacherRequest.current?.abort();
+    searchReqSeqRef.current++;
+    teacherReqSeqRef.current++;
+  }, [mode]);
+  const [searched, setSearched] = React.useState(false);
+
   const [addedCodes, setAddedCodes] = React.useState<Set<string>>(new Set());
 
+  const [catalogAttempt, retryCatalog] = React.useReducer((n: number) => n + 1, 0);
   // Initialize semester list for catalog mode
   React.useEffect(() => {
     if (mode !== "catalog" || semesters.length > 0) return;
     const seq = ++searchReqSeqRef.current;
+    const controller = new AbortController();
+    searchRequest.current = controller;
     setLoading(true);
     setError(null);
     api
-      .listCatalogSemesters(false)
+      .listCatalogSemesters(false, controller.signal)
       .then(async (list) => {
         if (searchReqSeqRef.current !== seq) return;
-        setSemesters(list);
         if (list.length > 0) {
           const latest = list[0];
           setTermId(latest.termId);
-          await api.syncCatalogSemester(latest.termId, false);
+          await api.syncCatalogSemester(latest.termId, false, controller.signal);
           if (searchReqSeqRef.current !== seq) return;
           const res = await api.queryCatalogLessons({
             termId: latest.termId,
@@ -155,6 +169,7 @@ export function SearchPage({
           setCatalogItems(res.items);
           setCatalogTotal(res.total);
         }
+        setSemesters(list);
       })
       .catch((err) => {
         if (searchReqSeqRef.current === seq) setError(extractErrorMessage(err));
@@ -162,15 +177,18 @@ export function SearchPage({
       .finally(() => {
         if (searchReqSeqRef.current === seq) setLoading(false);
       });
-  }, [mode, semesters.length]);
+  }, [mode, semesters.length, catalogAttempt]);
 
   const runCatalogQuery = async (targetTerm: string, q: string, nat: string, offset: number) => {
     if (!targetTerm) return;
+    searchRequest.current?.abort();
+    const controller = new AbortController();
+    searchRequest.current = controller;
     const seq = ++searchReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      await api.syncCatalogSemester(targetTerm, false);
+      await api.syncCatalogSemester(targetTerm, false, controller.signal);
       if (searchReqSeqRef.current !== seq) return;
       const isClientFilter = nat.startsWith("__");
       if (isClientFilter) {
@@ -214,6 +232,12 @@ export function SearchPage({
     const seq = ++searchReqSeqRef.current;
     setLoading(true);
     setError(null);
+    searchRequest.current?.abort();
+    teacherRequest.current?.abort();
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setTeacherLoading(false);
+    setSearched(false);
     teacherReqSeqRef.current += 1;
     setSelectedTeacher(null);
     try {
@@ -223,17 +247,19 @@ export function SearchPage({
           categories: cat ? [cat] : null,
           orderBy: orderBy || null,
           page: targetPage,
-        });
+        }, controller.signal);
         if (searchReqSeqRef.current !== seq) return;
         setCourseResults(res.items);
         setCourseTotal(res.total);
         setCoursePageSize(res.pageSize || 50);
         setPage(targetPage);
+        setSearched(true);
       } else {
-        const res = await api.searchTeachers(q, targetPage);
+        const res = await api.searchTeachers(q, targetPage, controller.signal);
         if (searchReqSeqRef.current !== seq) return;
         setTeacherResults(res.items);
         setPage(targetPage);
+        setSearched(true);
         if (res.items.length === 1) {
           loadTeacherCourses(res.items[0].id);
         }
@@ -248,18 +274,22 @@ export function SearchPage({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (mode === "catalog") {
-      runCatalogQuery(termId, query, nature, 0);
+      if (!termId) retryCatalog();
+      else runCatalogQuery(termId, query, nature, 0);
     } else {
       runCommunitySearch(1);
     }
   };
 
   const loadTeacherCourses = async (teacherId: number) => {
+    teacherRequest.current?.abort();
+    const controller = new AbortController();
+    teacherRequest.current = controller;
     const seq = ++teacherReqSeqRef.current;
     setTeacherLoading(true);
     setError(null);
     try {
-      const payload = await api.getTeacherCourses(teacherId);
+      const payload = await api.getTeacherCourses(teacherId, controller.signal);
       if (teacherReqSeqRef.current !== seq) return;
       setSelectedTeacher(payload);
     } catch (err) {
@@ -306,7 +336,11 @@ export function SearchPage({
           <SegmentedControl
             value={mode}
             onChange={(next) => {
-              setMode(next);
+              if (mode === next) return;
+              onModeChange(next);
+              setSearched(false);
+              setLoading(false);
+              setTeacherLoading(false);
               setError(null);
             }}
             size="sm"
@@ -380,6 +414,9 @@ export function SearchPage({
                   if (next || query.trim()) {
                     runCommunitySearch(1, next);
                   } else {
+                    searchRequest.current?.abort();
+                    setSearched(false);
+                    setLoading(false);
                     searchReqSeqRef.current += 1;
                     setCourseResults([]);
                     setCourseTotal(0);
@@ -425,6 +462,10 @@ export function SearchPage({
           {error}
         </div>
       )}
+
+      {hasJcourseKey && searched && !error && !loading &&
+        ((mode === "course" && !courseResults.length) || (mode === "teacher" && !teacherResults.length)) &&
+        <p role="status" className="text-sm text-secondary">没有找到匹配结果，可以换个课号、课名或老师姓名再试。</p>}
 
       {/* MODE 1: Semester Catalog Results */}
       {mode === "catalog" && (

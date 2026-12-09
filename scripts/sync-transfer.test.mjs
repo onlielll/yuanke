@@ -68,7 +68,8 @@ test("空设备导入口令后再导出，方案身份、原始选班与星标�
   t.mock.method(api, "getCourseDetail", async () => { throw new Error("离线"); });
   const result = await applySyncBundle(readSyncToken(pack(bundle([snapshot], [321]))));
   assert.deepEqual([result.mergedPlans, result.mergedCodes, result.mergedStars], [1, 1, 1]);
-  assert.match(result.issues.join(" "), /321 的星标已保存/);
+  assert.deepEqual(result.issues, []);
+  assert.equal(result.pendingStarCount, 1);
   await api.clearCache("all");
   const exported = readSyncToken((await exportSyncToken()).token);
   assert.deepEqual(exported.plans, [snapshot]);

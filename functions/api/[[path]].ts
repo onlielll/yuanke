@@ -12,14 +12,12 @@ interface PagesContext {
 }
 
 export async function onRequest(context: PagesContext): Promise<Response> {
-  if (!context.env.API) {
-    return new Response(
-      JSON.stringify({ error: "Service binding API is not configured" }),
-      {
-        status: 500,
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-      }
-    );
+  try {
+    if (context.env.API) return await context.env.API.fetch(context.request);
+  } catch {
+    // A binding can also be temporarily unavailable during deployment.
   }
-  return context.env.API.fetch(context.request);
+  return Response.json({ error: "服务暂时不可用，请稍后再试。" }, {
+    status: 503, headers: { "Cache-Control": "no-store" },
+  });
 }

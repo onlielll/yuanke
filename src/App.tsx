@@ -21,7 +21,8 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
-import { useWatchlistSchedule } from "@/lib/watchlistQueries";
+import { onWebConnectionChange, hasWebJcourseKey } from "@/lib/webApi";
+import { refreshCommunityQueries, useWatchlistSchedule } from "@/lib/watchlistQueries";
 import type { CourseItem, SyncProgressEvent } from "@/types/ipc";
 import { WatchlistPage } from "@/pages/WatchlistPage";
 import type { TeacherLookupTarget } from "@/components/TeacherProfileModal";
@@ -58,6 +59,28 @@ const ACTIVE_WATCHLIST_KEY = "yuanke_active_watchlist_v1";
 export default function App() {
   const queryClient = useQueryClient();
   const [tab, setTab] = React.useState<NavTab>("watchlist");
+  const [keyReturn, setKeyReturn] = React.useState<{ tab: NavTab; course: number | null; teacher: TeacherLookupTarget | null } | null>(null);
+  const [searchMode, setSearchMode] = React.useState<"catalog" | "course" | "teacher">("catalog");
+  function navigate(next: NavTab) {
+    setKeyReturn(null);
+    setTab(next);
+  }
+  function openKeySettings() {
+    if (tab === "settings") {
+      document.getElementById("jcourse-key")?.focus();
+      return;
+    }
+    setKeyReturn({ tab, course: detailCourseId, teacher: teacherTarget });
+    setTeacherTarget(null);
+    setDetailCourseId(null);
+    setTab("settings");
+  }
+  function returnFromSettings() {
+    if (!keyReturn) return;
+    setDetailCourseId(keyReturn.course);
+    setTeacherTarget(keyReturn.teacher);
+    navigate(keyReturn.tab);
+  }
   const [dark, setDark] = React.useState(() => {
     if (typeof window === "undefined") return false;
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -175,7 +198,15 @@ export default function App() {
     }
   }, [activeWatchlist, watchlistsQuery.data]);
 
-  const hasJcourseKey = !!statusQuery.data?.jcourseKey.configured;
+  const [connectionVersion, connectionChanged] = React.useReducer((n: number) => n + 1, 0);
+  React.useEffect(() => {
+    if (!isTauriRuntime()) return onWebConnectionChange(() => {
+      setCompareCourses([]);
+      refreshCommunityQueries(queryClient);
+      connectionChanged();
+    });
+  }, [queryClient]);
+  const hasJcourseKey = isTauriRuntime() ? !!statusQuery.data?.jcourseKey.configured : hasWebJcourseKey();
   const { catalogQuery, schedule, recovering } = useWatchlistSchedule(activeWatchlist, hasJcourseKey);
 
   // Compute live sidebar plan stats (credits, picked courses, conflicts)
@@ -211,7 +242,7 @@ export default function App() {
       setCreatingList(false);
       await queryClient.invalidateQueries({ queryKey: ["watchlists"] });
       setActiveWatchlistId(created.id);
-      setTab("watchlist");
+      navigate("watchlist");
     } catch {
       // handled cleanly by user retrying
     }
@@ -263,10 +294,10 @@ export default function App() {
           : "偏好设置";
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
       {/* Native-Style Rich macOS Sidebar (collapsible on desktop, bottom tab bar on mobile) */}
       {!sidebarCollapsed && (
-      <aside data-plan-sidebar className="hidden md:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
+      <aside data-plan-sidebar className="hidden lg:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
         {/* Top macOS traffic-light drag bar */}
         <div data-tauri-drag-region className="h-10 shrink-0" />
 
@@ -310,7 +341,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
+                  onClick={() => navigate(item.id)}
                   className={cn(
                     "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer",
                     active
@@ -419,7 +450,7 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setActiveWatchlistId(w.id);
-                            setTab("watchlist");
+                            navigate("watchlist");
                           }}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                         >
@@ -511,7 +542,7 @@ export default function App() {
         <div className="mt-auto border-t border-border p-3 space-y-1.5">
           <button
             type="button"
-            onClick={() => setTab("settings")}
+            onClick={openKeySettings}
             className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-secondary hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer transition-colors"
           >
             <span className="flex items-center gap-2 truncate">
@@ -573,14 +604,14 @@ export default function App() {
         {/* Draggable macOS Title Bar / Mobile Header */}
         <header
           data-tauri-drag-region
-          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/75 px-3.5 md:px-5 backdrop-blur-md"
+          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/75 px-3.5 lg:px-5 backdrop-blur-md"
         >
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
               title={sidebarCollapsed ? "展开左侧边栏" : "收起左侧边栏以扩大课表视野"}
-              className="hidden md:inline-flex rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer"
+              className="hidden lg:inline-flex rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -588,7 +619,7 @@ export default function App() {
                 <PanelLeftClose className="h-4 w-4" />
               )}
             </button>
-            <div className="md:hidden shrink-0">
+            <div className="lg:hidden shrink-0">
               <YuanKeLogo size={24} />
             </div>
             <h1
@@ -603,7 +634,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="hidden md:block shrink-0 rounded-lg bg-accent-soft px-2 py-1 text-xs text-accent hover:brightness-95"
+              className="hidden lg:block shrink-0 rounded-lg bg-accent-soft px-2 py-1 text-xs text-accent hover:brightness-95"
             >
               发现新版本 · 点击刷新
             </button>
@@ -614,7 +645,7 @@ export default function App() {
             </LazyRegion>
           )}
           {/* Mobile quick actions */}
-          <div className="flex md:hidden shrink-0 items-center gap-1">
+          <div className="flex lg:hidden shrink-0 items-center gap-1">
             {tab === "watchlist" && (
               <div className="flex items-center gap-1">
                 {(watchlistsQuery.data?.length ?? 0) > 1 && (
@@ -671,15 +702,22 @@ export default function App() {
         </header>
         {webUpdate && (
           <button type="button" onClick={() => window.location.reload()}
-            className="shrink-0 bg-accent-soft px-3 py-1 text-center text-xs text-accent md:hidden">
+            className="shrink-0 bg-accent-soft px-3 py-1 text-center text-xs text-accent lg:hidden">
             有更新 · 点此刷新
           </button>
         )}
 
         {/* Scroll container with scrollbar-gutter: stable so content NEVER shifts horizontally */}
-        <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 md:px-6 md:py-5 md:pb-5">
-          {tab === "watchlist" && (
+        <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 lg:px-6 lg:py-5 lg:pb-5">
+          {tab === "watchlist" && watchlistsQuery.isError && (
+            <div role="status" className="p-4 text-sm text-secondary">
+              暂时无法读取本机课表，请关闭其他源课标签页后重试。
+              <button className="ml-2 text-accent" onClick={() => watchlistsQuery.refetch()}>重新读取</button>
+            </div>
+          )}
+          {tab === "watchlist" && !watchlistsQuery.isError && (
             <WatchlistPage
+              key={connectionVersion}
               catalogQuery={catalogQuery}
               recovering={recovering}
               schedule={schedule}
@@ -689,7 +727,7 @@ export default function App() {
               onOpenCourse={setDetailCourseId}
               onOpenTeacher={(name, teacherId) => setTeacherTarget({ name, teacherId })}
               onCompareCourses={setCompareCourses}
-              onOpenSettings={() => setTab("settings")}
+              onOpenSettings={openKeySettings}
               onGoSearch={() => setTab("search")}
             />
           )}
@@ -697,16 +735,21 @@ export default function App() {
           <LazyRegion key={tab} fallback={<div role="status" className="min-h-full text-sm text-muted">正在打开页面…</div>}>
             {tab === "search" && (
               <SearchPage
+                key={connectionVersion}
+                mode={searchMode}
+                onModeChange={setSearchMode}
                 activeWatchlistId={activeWatchlist?.id ?? null}
                 hasJcourseKey={hasJcourseKey}
                 onOpenCourse={setDetailCourseId}
                 onCompareCourses={setCompareCourses}
-                onOpenSettings={() => setTab("settings")}
+                onOpenSettings={openKeySettings}
               />
             )}
 
             {tab === "starred" && (
               <StarredPage
+                hasJcourseKey={hasJcourseKey}
+                onOpenSettings={openKeySettings}
                 onOpenCourse={setDetailCourseId}
                 onCompareCourses={setCompareCourses}
               />
@@ -714,6 +757,8 @@ export default function App() {
 
             {tab === "settings" && (
               <SettingsPage
+                onReturn={keyReturn ? returnFromSettings : undefined}
+                focusKey={!!keyReturn}
                 desktopUpdates={updater && <DesktopUpdates updater={updater} settings />}
                 onWebUpdate={() => setWebUpdate(true)}
               />
@@ -724,7 +769,7 @@ export default function App() {
         {/* Mobile Bottom Tab Bar */}
         <nav
           aria-label="主导航"
-          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface/92 px-2 py-1.5 backdrop-blur-md pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+          className="lg:hidden fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface/92 px-2 py-1.5 backdrop-blur-md pb-[max(0.375rem,env(safe-area-inset-bottom))]"
         >
           {[
             { id: "watchlist" as const, label: "课表", icon: BookMarked, badge: null },
@@ -743,7 +788,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => navigate(item.id)}
                 className={cn(
                   "relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-medium transition-colors",
                   active ? "text-accent" : "text-muted"
@@ -768,6 +813,7 @@ export default function App() {
       {detailCourseId !== null && (
         <LazyOverlay>
           <CourseDetailDrawer
+            key={`${connectionVersion}-${detailCourseId}`}
             courseId={detailCourseId}
             onClose={() => setDetailCourseId(null)}
             onSelectCourse={setDetailCourseId}
@@ -775,9 +821,10 @@ export default function App() {
             onCompareCourses={setCompareCourses}
             hasAiKey={activeAiConfigured}
             hasJcourseKey={hasJcourseKey}
+            onOpenKeySettings={openKeySettings}
             onOpenSettings={() => {
               setDetailCourseId(null);
-              setTab("settings");
+              navigate("settings");
             }}
           />
         </LazyOverlay>
@@ -786,6 +833,7 @@ export default function App() {
       {teacherTarget && (
         <LazyOverlay>
           <TeacherProfileModal
+            key={`${connectionVersion}-${teacherTarget.teacherId ?? teacherTarget.name}`}
             target={teacherTarget}
             hasJcourseKey={hasJcourseKey}
             onClose={() => setTeacherTarget(null)}
@@ -793,10 +841,7 @@ export default function App() {
               setTeacherTarget(null);
               setDetailCourseId(id);
             }}
-            onOpenSettings={() => {
-              setTeacherTarget(null);
-              setTab("settings");
-            }}
+            onOpenSettings={openKeySettings}
           />
         </LazyOverlay>
       )}

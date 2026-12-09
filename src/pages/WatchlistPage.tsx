@@ -1,6 +1,6 @@
 import React from "react";
 import { CommunityKeyGuide } from "@/components/CommunityKeyGuide";
-import { LazyOverlay } from "@/components/LazyOverlay";
+import { LazyOverlay, LazyRegion } from "@/components/LazyOverlay";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
@@ -34,10 +34,12 @@ import {
 } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 import { TimetableExportButtons } from "@/components/TimetableExportButtons";
-import { WeeklyTimetable } from "@/components/WeeklyTimetable";
 import type { ImportTab } from "@/components/ImportWatchlistDialog";
 import type { ScheduleToolTab } from "@/components/ScheduleToolsModal";
 
+const WeeklyTimetable = React.lazy(() =>
+  import("@/components/WeeklyTimetable").then(m => ({ default: m.WeeklyTimetable }))
+);
 const ImportWatchlistDialog = React.lazy(() =>
   import("@/components/ImportWatchlistDialog").then(m => ({ default: m.ImportWatchlistDialog }))
 );
@@ -96,6 +98,9 @@ export function WatchlistPage({
   const [initialBuddyToken, setInitialBuddyToken] = React.useState("");
   const [showKeyGuide, setShowKeyGuide] = React.useState(false);
   const [busySync, setBusySync] = React.useState(false);
+
+  const syncRequest = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => syncRequest.current?.abort(), [activeWatchlistId]);
 
   // Auto-open buddy matcher when user opens a #buddy=YK1:... share link
   React.useEffect(() => {
@@ -229,7 +234,10 @@ export function WatchlistPage({
     setBusySync(true);
     setBanner(null);
     try {
-      const res = await api.syncWatchlistCodes(activeWatchlistId, codes, forceRefresh);
+      const controller = new AbortController();
+      syncRequest.current = controller;
+      const res = await api.syncWatchlistCodes(activeWatchlistId, codes, forceRefresh, controller.signal, false);
+      if (controller.signal.aborted) return;
       await refreshAll();
       if (res.pausedByRateLimit) {
         setBanner({
@@ -265,7 +273,10 @@ export function WatchlistPage({
     setBusySync(true);
     setBanner(null);
     try {
-      const res = await api.fetchReviewsForCourses(courseIds, false);
+      const controller = new AbortController();
+      syncRequest.current = controller;
+      const res = await api.fetchReviewsForCourses(courseIds, false, controller.signal);
+      if (controller.signal.aborted) return;
       await refreshAll();
       setBanner({
         tone: res.pausedByRateLimit || res.errorMessage ? "warn" : "ok",
@@ -437,7 +448,7 @@ export function WatchlistPage({
             key={`${activeWatchlistId}-${schedule?.termId ?? ""}`}
             plan={detail?.name || "选课方案"}
             schedule={schedule ?? null}
-            canExportExcel={allCourseIds.length > 0}
+            canExportExcel={desktop ? allCourseIds.length > 0 : !!detail?.totalCodes}
             onOpenExcel={() => {
               setExportInitialTab("excel");
               setExportOpen(true);
@@ -478,10 +489,18 @@ export function WatchlistPage({
         </Card>
       )}
 
+      {detailQuery.isError && (
+        <Card className="p-4 text-sm text-secondary">
+          {extractErrorMessage(detailQuery.error)}
+          <Button variant="ghost" size="sm" onClick={() => detailQuery.refetch()}>重新读取方案</Button>
+        </Card>
+      )}
+
       {/* Status banner */}
       {catalogQuery.isError && !schedule?.catalogSynced && (
         <div className="rounded-xl border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
           暂时无法载入本学期开课目录。{extractErrorMessage(catalogQuery.error)}
+          <Button variant="ghost" size="sm" onClick={() => catalogQuery.refetch()}>重新载入</Button>
         </div>
       )}
       {banner && (
@@ -585,22 +604,24 @@ export function WatchlistPage({
       {detail && detail.totalCodes > 0 && viewMode === "grid" && (
         <div key="view-grid" className="view-enter">
           {schedule ? (
-            <WeeklyTimetable
-              key={detail.id}
-              schedule={schedule}
-              onPickClass={handlePickClass}
-              onToggleStar={handleToggleStar}
-              onOpenCourse={onOpenCourse}
-              onOpenTeacher={onOpenTeacher}
-              onBrowseSlot={(day, period) => {
-                setToolsTab("smart_pick");
-                setToolsCategory("");
-                setToolsSlotFilter({ day, period });
-                setToolsOpen(true);
-              }}
-              onCompareCourses={onCompareCourses}
-              onRemoveCode={(code) => handleRemoveCode(code)}
-            />
+            <LazyRegion fallback={<p role="status" className="text-sm text-muted">正在打开周课表…</p>}>
+              <WeeklyTimetable
+                key={detail.id}
+                schedule={schedule}
+                onPickClass={handlePickClass}
+                onToggleStar={handleToggleStar}
+                onOpenCourse={onOpenCourse}
+                onOpenTeacher={onOpenTeacher}
+                onBrowseSlot={(day, period) => {
+                  setToolsTab("smart_pick");
+                  setToolsCategory("");
+                  setToolsSlotFilter({ day, period });
+                  setToolsOpen(true);
+                }}
+                onCompareCourses={onCompareCourses}
+                onRemoveCode={(code) => handleRemoveCode(code)}
+              />
+            </LazyRegion>
           ) : (
             <Card className="flex h-56 items-center justify-center gap-2 text-xs text-muted">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
@@ -1066,7 +1087,7 @@ export function WatchlistPage({
                 selectedCourseIds={selectedCourses.map((c) => c.id)}
                 allCourseIds={allCourseIds}
                 selectedCourseCodeCount={selectedCourseCodeCount}
-                allCourseCodeCount={allCourseCodeCount}
+                allCourseCodeCount={desktop ? allCourseCodeCount : detail.totalCodes}
                 initialTab={exportInitialTab}
               />
             </LazyOverlay>

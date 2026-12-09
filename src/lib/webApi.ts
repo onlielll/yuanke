@@ -69,18 +69,51 @@ interface StoredJcourseKey {
 
 const MISSING_JCOURSE_KEY_MSG = "请先在偏好设置中填写你的选课社区 API Key。";
 
-function communityOrigin(): string {
-  const base = getWebReviewApiBaseUrl() || getWebWorkerBaseUrl();
-  if (!base) {
-    return typeof window !== "undefined" && window.location?.origin
-      ? window.location.origin
-      : "same-origin";
-  }
+function serviceUrl(path: string) {
   try {
-    return new URL(base, "https://same-origin.local").origin;
+    const url = new URL(path, globalThis.location?.href ?? "https://same-origin.local");
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) throw new Error();
+    return url;
   } catch {
-    return base.replace(/\/+$/, "").toLowerCase();
+    throw new Error("服务地址无效，请填写完整的网址。");
   }
+}
+
+export function validateServiceBase(base: string) {
+  if (!base.trim()) return;
+  const url = serviceUrl(base.trim());
+  if (url.search || !/^(https?:\/\/|\/(?!\/))/i.test(base.trim())) {
+    throw new Error("请填写服务网址，例如 https://example.com，也可以留空使用默认地址。");
+  }
+}
+
+function communityOrigin() {
+  try { return serviceUrl(reviewApiUrl("/api/jcourse/me")).origin; }
+  catch { return ""; } // Older installations can contain an invalid, editable address.
+}
+
+let communitySession = new AbortController();
+let validationAttempt = 0;
+const connectionListeners = new Set<() => void>();
+
+function connectionChanged() {
+  validationAttempt++;
+  communitySession.abort();
+  communitySession = new AbortController();
+  for (const notify of connectionListeners) notify();
+}
+
+export function onWebConnectionChange(notify: () => void) {
+  connectionListeners.add(notify);
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea === localStorage && (event.key === null ||
+        [LS_JCOURSE_KEY, LS_WORKER_BASE, LS_REVIEW_BASE].includes(event.key))) connectionChanged();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    connectionListeners.delete(notify);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 function keyFingerprint(rawKey: string): string {
@@ -89,7 +122,7 @@ function keyFingerprint(rawKey: string): string {
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 }
 
-function loadStoredJcourseKey(): StoredJcourseKey | null {
+function loadStoredJcourseKey(origin = communityOrigin()): StoredJcourseKey | null {
   try {
     const raw = localStorage.getItem(LS_JCOURSE_KEY);
     if (!raw) return null;
@@ -97,7 +130,7 @@ function loadStoredJcourseKey(): StoredJcourseKey | null {
     if (typeof parsed?.key !== "string" || !parsed.key.trim() || typeof parsed.origin !== "string") {
       return null;
     }
-    if (parsed.origin !== communityOrigin()) return null;
+    if (!origin || parsed.origin !== origin) return null;
     return {
       key: parsed.key.trim(),
       origin: parsed.origin,
@@ -200,9 +233,11 @@ export function getWebWorkerBaseUrl(): string {
 }
 
 export function setWebWorkerBaseUrl(url: string): void {
+  const previous = communityOrigin();
   const cleaned = url.trim();
   if (cleaned) localStorage.setItem(LS_WORKER_BASE, cleaned);
   else localStorage.removeItem(LS_WORKER_BASE);
+  if (previous !== communityOrigin()) connectionChanged();
 }
 
 export function getWebReviewApiBaseUrl(): string {
@@ -217,9 +252,11 @@ export function getWebReviewApiBaseUrl(): string {
 }
 
 export function setWebReviewApiBaseUrl(url: string): void {
+  const previous = communityOrigin();
   const cleaned = url.trim().replace(/\/+$/, "");
   if (cleaned) localStorage.setItem(LS_REVIEW_BASE, cleaned);
   else localStorage.removeItem(LS_REVIEW_BASE);
+  if (previous !== communityOrigin()) connectionChanged();
 }
 
 function joinApiPath(base: string, path: string): string {
@@ -263,16 +300,20 @@ function openIdb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(STORE_REVIEWS)) db.createObjectStore(STORE_REVIEWS);
         if (!db.objectStoreNames.contains(STORE_AI)) db.createObjectStore(STORE_AI);
       };
+      let blocked = false;
       req.onblocked = () => {
+        blocked = true;
+        dbPromise = null;
         reject(new Error("请关闭其他打开的源课网页，然后刷新此页以继续读取选课数据。"));
       };
       req.onsuccess = () => {
         const db = req.result;
+        if (blocked) { db.close(); return; }
         db.onversionchange = () => { db.close(); dbPromise = null; };
         resolve(db);
       };
       req.onerror = () => {
-        dbPromise = null;
+        if (!blocked) dbPromise = null;
         reject(new Error("无法读取这台设备保存的选课数据，请重新打开网页后再试。"));
       };
     });
@@ -285,7 +326,8 @@ async function transact<T>(stores: string | string[], mode: IDBTransactionMode,
   const db = await openIdb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(stores, mode);
-    tx.onabort = () => reject(tx.error ?? new Error("未能完成本次读写，请稍后再试。"));
+    tx.onabort = () => reject(new Error(tx.error?.name === "QuotaExceededError"
+      ? "本机存储空间不足，请在偏好设置中清理课程缓存后重试。" : "未能完成本次读写，请稍后再试。"));
     try {
       const result = start(tx);
       tx.oncomplete = () => resolve(result());
@@ -657,8 +699,14 @@ async function fetchJson<T>(
     });
     const json = res.headers.get("content-type")?.includes("application/json");
     if (!res.ok) {
-      const body = json ? await res.json().catch(() => null) : null;
-      throw new JsonResponseError(String(body?.error || `请求失败 (${res.status})`), res);
+      const retry = res.headers.get("Retry-After");
+      const messages: Record<number, string> = {
+        401: extra?.headers ? "个人 Key 无效或已过期，请从选课社区重新复制。" : "暂时无法访问开课目录，请检查目录地址。",
+        403: "当前连接没有访问权限，请检查个人 Key 和服务地址。",
+        429: retry && /^\d{1,5}$/.test(retry) ? `访问较频繁，请在 ${retry} 秒后再试。` : "访问较频繁，请稍后再试。",
+        504: "服务响应较慢，请稍后再试。",
+      };
+      throw new JsonResponseError(messages[res.status] ?? "服务暂时不可用，请稍后再试。", res);
     }
     if (!json) throw new JsonResponseError("暂时无法读取数据，请稍后再试。", res);
     return await res.json() as T;
@@ -675,14 +723,21 @@ async function fetchJson<T>(
 async function fetchJcourseJson<T>(
   path: string,
   signal?: AbortSignal,
-  overrideKey?: string
+  overrideKey?: { key: string; origin: string }
 ): Promise<T> {
-  const key = (overrideKey ?? requireWebJcourseKey()).trim();
+  const url = reviewApiUrl(path);
+  const target = serviceUrl(url);
+  if (overrideKey && overrideKey.origin !== target.origin) throw new Error("服务地址已更改，请重新验证。");
+  const key = (overrideKey?.key ?? loadStoredJcourseKey(target.origin)?.key)?.trim();
   if (!key) throw new Error(MISSING_JCOURSE_KEY_MSG);
-  return fetchJson<T>(reviewApiUrl(path), signal, "no-store", {
+  if ([...target.searchParams.values()].some(value => value.includes(key))) throw new Error("请勿在地址或搜索内容中填写个人 Key。");
+  const session = communitySession.signal;
+  const result = await fetchJson<T>(url, signal ? AbortSignal.any([session, signal]) : session, "no-store", {
     headers: { "X-Jcourse-Key": key },
     redirect: "error",
   });
+  if (JSON.stringify(result).includes(key)) throw new Error("评分服务返回了异常内容，请检查服务地址后重试。");
+  return result;
 }
 
 function normalizeTrendPoints(raw: unknown): TrendPoint[] {
@@ -712,21 +767,30 @@ function normalizeTrendPoints(raw: unknown): TrendPoint[] {
   return points;
 }
 
-function storeCourseSummary(raw: any, stars: Set<number>): Promise<CourseItem> {
+function storeCourseSummaries(rows: any[], stars: Set<number>, signal?: AbortSignal): Promise<CourseItem[]> {
+  if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(Number(row?.id)) || Number(row.id) <= 0)) {
+    throw new Error("暂时无法读取课程列表，请稍后再试。");
+  }
   return transact(STORE_COURSES, "readwrite", tx => {
+    signal?.throwIfAborted();
     const store = tx.objectStore(STORE_COURSES);
-    const read = store.get(Number(raw.id));
-    let course: CourseItem;
-    read.onsuccess = () => {
-      course = normalizeCourseItem(raw, read.result ?? null, stars);
-      store.put(course, course.id);
-    };
-    return () => course;
+    const courses: CourseItem[] = [];
+    for (const raw of rows) {
+      const read = store.get(Number(raw.id));
+      read.onsuccess = () => {
+        if (signal?.aborted) { tx.abort(); return; }
+        const course = normalizeCourseItem(raw, read.result ?? null, stars);
+        store.put(course, course.id);
+        courses.push(course);
+      };
+    }
+    return () => courses;
   });
 }
 
-async function getAllCachedCourses(savedStars?: Set<number>): Promise<CourseItem[]> {
-  const stars = savedStars ?? await loadStars();
+async function getAllCachedCourses(): Promise<CourseItem[]> {
+  if (!hasWebJcourseKey()) return [];
+  const stars = await loadStars();
   const list = await idbGetAll<CourseItem>(STORE_COURSES);
   return list.map((c) => ({
     ...c,
@@ -830,19 +894,58 @@ function cachedIndex(stored: string | null, remote: string): CatalogIndex | unde
   }
 }
 
-async function fetchIndex(url: string): Promise<CatalogIndex> {
-  const rows = await fetchJson<IndexTerm[]>(url, undefined, "no-cache");
+async function fetchIndex(url: string, signal: AbortSignal): Promise<CatalogIndex> {
+  const rows = await fetchJson<IndexTerm[]>(url, signal, "no-cache");
   if (!validIndex(rows)) throw new Error("暂时无法读取学期目录，请稍后再试。");
   return { url, rows, checkedAt: Date.now() };
 }
 
-let indexRequest: Promise<CatalogIndex> | null = null;
-function catalogIndex(force: boolean): Promise<CatalogIndex> {
-  if (indexRequest) {
-    return force ? indexRequest.catch(() => null).then(() => catalogIndex(true)) : indexRequest;
+interface CatalogRequest<T> {
+  controller: AbortController;
+  promise: Promise<T>;
+  readers: number;
+}
+
+// Each reader can leave independently. Abort the underlying download only when
+// the last reader leaves, including when StrictMode immediately mounts it again.
+function shareCatalog<T>(pending: Map<string, CatalogRequest<T>>, key: string, force: boolean,
+  signal: AbortSignal | undefined, load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const refreshKey = key + ":refresh";
+  const requestKey = force || pending.has(refreshKey) ? refreshKey : key;
+  let request = pending.get(requestKey);
+  if (!request) {
+    const previous = force ? pending.get(key)?.promise : undefined;
+    const controller = new AbortController();
+    const promise = (async () => {
+      if (previous) await previous.catch(() => {});
+      controller.signal.throwIfAborted();
+      return load(controller.signal);
+    })().finally(() => {
+      if (pending.get(requestKey)?.controller === controller) pending.delete(requestKey);
+    });
+    request = { controller, promise, readers: 0 };
+    pending.set(requestKey, request);
   }
-  indexRequest = (async () => {
-    const remote = apiUrl("/api/catalog/index");
+  const shared = request;
+  shared.readers++;
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      if (--shared.readers === 0) {
+        if (pending.get(requestKey) === shared) pending.delete(requestKey);
+        shared.controller.abort();
+      }
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    shared.promise.then(resolve, reject).finally(() => signal?.removeEventListener("abort", abort));
+  });
+}
+
+const pendingIndexes = new Map<string, CatalogRequest<CatalogIndex>>();
+function catalogIndex(force: boolean, caller?: AbortSignal): Promise<CatalogIndex> {
+  const remote = apiUrl("/api/catalog/index");
+  return shareCatalog(pendingIndexes, remote, force, caller, async signal => {
     const isDefault = remote === "/api/catalog/index";
     const stored = localStorage.getItem(INDEX_KEY);
     const cached = cachedIndex(stored, remote);
@@ -850,25 +953,26 @@ function catalogIndex(force: boolean): Promise<CatalogIndex> {
     const firstStatic = isDefault && !force && stored === null;
     let index;
     try {
-      index = await fetchIndex(firstStatic ? STATIC_INDEX : remote);
+      index = await fetchIndex(firstStatic ? STATIC_INDEX : remote, signal);
     } catch (error) {
+      signal.throwIfAborted();
       if (cached) return { ...cached, offline: true };
       if (!isDefault) throw error;
-      index = await fetchIndex(firstStatic ? remote : STATIC_INDEX);
+      index = await fetchIndex(firstStatic ? remote : STATIC_INDEX, signal);
     }
+    signal.throwIfAborted();
     localStorage.setItem(INDEX_KEY, JSON.stringify(index));
     return index;
-  })().finally(() => { indexRequest = null; });
-  return indexRequest;
+  });
 }
 
-const pendingCatalogs = new Map<string, Promise<StoredCatalog>>();
+const pendingCatalogs = new Map<string, CatalogRequest<StoredCatalog>>();
 function termVersion(index: CatalogIndex | undefined, termId: string) {
   return index?.rows.find(r => `${r.year}_${r.semester}` === termId)?.updated_at;
 }
 
-async function fetchCatalogBody(url: string, version?: string) {
-  const rows = await fetchJson<Record<string, unknown>[]>(url, undefined, "no-cache");
+async function fetchCatalogBody(url: string, version: string | undefined, signal: AbortSignal) {
+  const rows = await fetchJson<Record<string, unknown>[]>(url, signal, "no-cache");
   if (!Array.isArray(rows) || !rows.length || !rows.every(row => row && typeof row === "object") ||
       !rows.some(row => String(row.kch ?? "").trim())) {
     throw new Error("暂时无法读取本学期的课程，请稍后再试。");
@@ -876,7 +980,7 @@ async function fetchCatalogBody(url: string, version?: string) {
   return { rows, version };
 }
 
-async function fetchTermBody(termId: string, index: CatalogIndex | undefined, force: boolean) {
+async function fetchTermBody(termId: string, index: CatalogIndex | undefined, force: boolean, signal: AbortSignal) {
   const term = encodeURIComponent(termId);
   const staticUrl = `/catalog/${term}.json`;
   const remote = apiUrl(`/api/catalog/term/${term}`);
@@ -884,22 +988,23 @@ async function fetchTermBody(termId: string, index: CatalogIndex | undefined, fo
   if (!force && index?.url === STATIC_INDEX) {
     if (published) {
       try {
-        return await fetchCatalogBody(staticUrl, published);
+        return await fetchCatalogBody(staticUrl, published, signal);
       } catch {
         // Historical terms may be listed without a bundled body.
       }
     }
-    index = await catalogIndex(true);
+    index = await catalogIndex(true, signal);
     published = termVersion(index, termId);
   }
   const remoteVersion = index && index.url !== STATIC_INDEX && !index.offline ? published : undefined;
-  return fetchCatalogBody(remote, remoteVersion);
+  return fetchCatalogBody(remote, remoteVersion, signal);
 }
 
-async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> {
+async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Promise<StoredCatalog> {
   const existing = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
   const current = currentCatalog(existing);
-  const index = await catalogIndex(force).catch(() => undefined);
+  const index = await catalogIndex(force, signal).catch(() => undefined);
+  signal.throwIfAborted();
   const published = termVersion(index, termId);
   const installed = existing?.lessons.length ? existing.installedUpdatedAt ?? "" : "";
   const newer = !!published && published > installed;
@@ -910,18 +1015,20 @@ async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> 
   let body = existing?.rawRows?.length ? { rows: existing.rawRows, version: existing.installedUpdatedAt } : undefined;
   if (!body || refresh) {
     try {
-      body = await fetchTermBody(termId, index, force);
+      body = await fetchTermBody(termId, index, force, signal);
     } catch (error) {
+      signal.throwIfAborted();
       if (existing?.lessons.length && (current || !body)) return existing;
       if (!body) {
         if (getWebWorkerBaseUrl()) throw error;
-        const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX);
+        const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX, signal);
         const version = termVersion(bundled, termId);
         if (!version) throw error;
-        body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version);
+        body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version, signal);
       }
     }
   }
+  signal.throwIfAborted();
   const { rows, version } = body;
   const reparsed = rows === existing?.rawRows;
   const lessons = parseCatalogRows(rows, termId);
@@ -966,14 +1073,9 @@ async function syncTerm(termId: string, force: boolean): Promise<StoredCatalog> 
   });
 }
 
-function syncCatalog(termId: string, force: boolean): Promise<StoredCatalog> {
-  const pending = pendingCatalogs.get(termId);
-  if (pending) {
-    return force ? pending.catch(() => null).then(() => syncCatalog(termId, true)) : pending;
-  }
-  const request = syncTerm(termId, force).finally(() => pendingCatalogs.delete(termId));
-  pendingCatalogs.set(termId, request);
-  return request;
+function syncCatalog(termId: string, force: boolean, signal?: AbortSignal) {
+  return shareCatalog(pendingCatalogs, apiUrl("/api/catalog/term/" + termId), force, signal,
+    sharedSignal => syncTerm(termId, force, sharedSignal));
 }
 
 async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
@@ -999,7 +1101,10 @@ export const webApi = {
     };
   },
 
-  async saveJcourseKey(apiKey: string): Promise<VerifyKeyResult> {
+  async saveJcourseKey(apiKey: string, signal?: AbortSignal): Promise<VerifyKeyResult> {
+    const attempt = ++validationAttempt;
+    const origin = communityOrigin();
+    const previousKey = localStorage.getItem(LS_JCOURSE_KEY);
     const trimmed = apiKey.trim();
     const current = loadStoredJcourseKey();
     if (!trimmed) {
@@ -1018,16 +1123,22 @@ export const webApi = {
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const me = await fetchJcourseJson<any>("/api/jcourse/me", undefined, trimmed);
+      const me = await fetchJcourseJson<any>("/api/jcourse/me", signal, { key: trimmed, origin });
+      if (signal?.aborted || attempt !== validationAttempt || origin !== communityOrigin() ||
+          previousKey !== localStorage.getItem(LS_JCOURSE_KEY)) {
+        throw new Error("连接设置已更改，请重新验证。");
+      }
+      if (!Number.isSafeInteger(me?.id) || me.id <= 0) throw new Error("未能确认社区账号，请检查服务地址后重试。");
       const saved: StoredJcourseKey = {
         key: trimmed,
-        origin: communityOrigin(),
+        origin,
         userId: typeof me?.id === "number" ? me.id : null,
         username: typeof me?.username === "string" ? me.username : null,
         role: typeof me?.role === "string" ? me.role : null,
         fingerprint: keyFingerprint(trimmed),
       };
       localStorage.setItem(LS_JCOURSE_KEY, JSON.stringify(saved));
+      if (current?.key !== trimmed || current.userId !== saved.userId) connectionChanged();
       return {
         valid: true,
         userId: saved.userId,
@@ -1038,25 +1149,31 @@ export const webApi = {
           fingerprint: saved.fingerprint,
           storageBackend: "localStorage",
         },
-        message: saved.username ? `验证成功，欢迎 ${saved.username}` : "选课社区 API Key 验证成功",
+        message: "选课社区连接成功。",
       };
     } catch (error) {
+      if (error instanceof JsonResponseError && error.status === 401 && current?.key === trimmed &&
+          previousKey === localStorage.getItem(LS_JCOURSE_KEY) && attempt === validationAttempt) {
+        await this.deleteJcourseKey();
+      }
+      const remaining = loadStoredJcourseKey();
       return {
         valid: false,
         userId: null,
         username: null,
         role: null,
         keyStatus: {
-          configured: current !== null,
-          fingerprint: current?.fingerprint ?? null,
-          storageBackend: current ? "localStorage" : "none",
+          configured: remaining !== null,
+          fingerprint: remaining?.fingerprint ?? null,
+          storageBackend: remaining ? "localStorage" : "none",
         },
-        message: error instanceof Error ? error.message : "选课社区 API Key 验证失败，请检查后重试。",
+        message: error instanceof Error && !(error instanceof DOMException) && !error.message.includes(trimmed)
+          ? error.message : "未能保存个人 Key，请检查浏览器存储设置后再试。",
       };
     }
   },
 
-  async verifyJcourseKey(): Promise<VerifyKeyResult> {
+  async verifyJcourseKey(signal?: AbortSignal): Promise<VerifyKeyResult> {
     const stored = loadStoredJcourseKey();
     if (!stored) {
       return {
@@ -1072,11 +1189,12 @@ export const webApi = {
         message: MISSING_JCOURSE_KEY_MSG,
       };
     }
-    return this.saveJcourseKey(stored.key);
+    return this.saveJcourseKey(stored.key, signal);
   },
 
   async deleteJcourseKey(): Promise<void> {
     localStorage.removeItem(LS_JCOURSE_KEY);
+    connectionChanged();
   },
 
   async getAiConfig(): Promise<AiConfigView> {
@@ -1131,6 +1249,16 @@ export const webApi = {
   },
 
   async clearCache(scope: "reviews" | "ai" | "all"): Promise<CacheStats> {
+    if (scope !== "ai") {
+      communitySession.abort();
+      communitySession = new AbortController();
+    }
+    if (scope === "all") {
+      for (const pending of [pendingIndexes, pendingCatalogs]) {
+        for (const request of pending.values()) request.controller.abort();
+        pending.clear();
+      }
+    }
     const stores = scope === "all" ? [STORE_AI, STORE_COURSES, STORE_REVIEWS, STORE_CATALOG]
       : scope === "reviews" ? [STORE_REVIEWS, STORE_COURSES] : [STORE_AI];
     await transact(stores, "readwrite", tx => {
@@ -1225,7 +1353,8 @@ export const webApi = {
 
   async getWatchlistDetail(watchlistId: string): Promise<WatchlistDetail> {
     const list = await loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId) ?? list[0];
+    const found = list.find((w) => w.id === watchlistId);
+    if (!found) throw new Error("这个方案已移除，请重新选择课表。");
     return buildWatchlistDetail(found);
   },
 
@@ -1240,7 +1369,8 @@ export const webApi = {
     watchlistId: string,
     codes: string[] | null,
     forceRefresh: boolean,
-    backgroundSignal?: AbortSignal
+    caller?: AbortSignal,
+    background = !!caller
   ): Promise<SyncSummary> {
     requireWebJcourseKey();
     const list = await loadWatchlists();
@@ -1255,10 +1385,11 @@ export const webApi = {
     }
     const jobId = crypto.randomUUID();
     const job = new AbortController();
-    const signal = backgroundSignal ?? job.signal;
-    if (!backgroundSignal) activeSyncs.set(jobId, job);
+    const signal = AbortSignal.any([communitySession.signal, job.signal, ...(caller ? [caller] : [])]);
+    if (!background) activeSyncs.set(jobId, job);
     const dayMs = 24 * 3600 * 1000;
 
+    let pausedByRateLimit = false;
     let processed = 0;
     let skippedCached = 0;
     let failed = 0;
@@ -1267,7 +1398,7 @@ export const webApi = {
     for (let i = 0; i < targetCodes.length; i++) {
       if (signal.aborted) break;
       const code = targetCodes[i];
-      if (!backgroundSignal) syncListeners.forEach((cb) =>
+      if (!background) syncListeners.forEach((cb) =>
         cb({
           jobId,
           phase: "codes",
@@ -1289,7 +1420,7 @@ export const webApi = {
           try {
             return await this.searchCourses({ query: code, page, pageSize: 100 }, signal);
           } catch (error) {
-            if (backgroundSignal) throw error;
+            if (background || (error instanceof JsonResponseError && error.status < 500)) throw error;
             signal.throwIfAborted();
             await new Promise((r) => setTimeout(r, 350));
             return await this.searchCourses({ query: code, page, pageSize: 100 }, signal);
@@ -1316,14 +1447,15 @@ export const webApi = {
         if (signal.aborted) break;
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
-        if (backgroundSignal) break;
+        pausedByRateLimit = e instanceof JsonResponseError && e.status === 429;
+        if (background || (e instanceof JsonResponseError && [401, 403, 429].includes(e.status))) break;
       }
     }
-    if (failed > 0 && processed > 0) {
+    if (failed > 0 && processed > 0 && !pausedByRateLimit) {
       errorMessage = `已更新 ${processed} 门课评分，另有 ${failed} 门因网络波动失败，可点击「同步评分」重试。`;
     }
 
-    if (!backgroundSignal) syncListeners.forEach((cb) =>
+    if (!background) syncListeners.forEach((cb) =>
       cb({
         jobId,
         phase: "codes",
@@ -1343,26 +1475,29 @@ export const webApi = {
       skippedCached,
       failed,
       cancelled: signal.aborted,
-      pausedByRateLimit: false,
+      pausedByRateLimit,
       errorMessage,
     };
   },
 
   async fetchReviewsForCourses(
     courseIds: number[],
-    forceRefresh: boolean
+    forceRefresh: boolean,
+    caller?: AbortSignal
   ): Promise<SyncSummary> {
     requireWebJcourseKey();
     const jobId = crypto.randomUUID();
     const job = new AbortController();
+    const signal = AbortSignal.any([communitySession.signal, job.signal, ...(caller ? [caller] : [])]);
     activeSyncs.set(jobId, job);
     let processed = 0;
     let skippedCached = 0;
     let failed = 0;
+    let pausedByRateLimit = false;
     let errorMessage: string | null = null;
 
     for (let i = 0; i < courseIds.length; i++) {
-      if (job.signal.aborted) break;
+      if (signal.aborted) break;
       const id = courseIds[i];
       syncListeners.forEach(cb => cb({ jobId, phase: "reviews", current: i + 1, total: courseIds.length,
         label: `正在获取第 ${i + 1} 门课的评价`, status: "running", message: null }));
@@ -1372,18 +1507,20 @@ export const webApi = {
           skippedCached++;
           continue;
         }
-        const detail = await this.getCourseDetail(id, forceRefresh, job.signal);
+        const detail = await this.getCourseDetail(id, forceRefresh, signal, true);
         if (detail.reviewError) throw new Error(detail.reviewError);
         processed += 1;
       } catch (e) {
-        if (job.signal.aborted) break;
+        if (signal.aborted) break;
         failed += 1;
         errorMessage = e instanceof Error ? e.message : String(e);
+        pausedByRateLimit = e instanceof JsonResponseError && e.status === 429;
+        if (e instanceof JsonResponseError && [401, 403, 429].includes(e.status)) break;
       }
     }
 
     syncListeners.forEach(cb => cb({ jobId, phase: "reviews", current: processed + skippedCached + failed,
-      total: courseIds.length, label: "同步结束", status: job.signal.aborted ? "cancelled" : failed ? "error" : "done",
+      total: courseIds.length, label: "同步结束", status: signal.aborted ? "cancelled" : failed ? "error" : "done",
       message: errorMessage }));
     activeSyncs.delete(jobId);
     return {
@@ -1392,8 +1529,8 @@ export const webApi = {
       total: courseIds.length,
       skippedCached,
       failed,
-      cancelled: job.signal.aborted,
-      pausedByRateLimit: false,
+      cancelled: signal.aborted,
+      pausedByRateLimit,
       errorMessage,
     };
   },
@@ -1403,8 +1540,9 @@ export const webApi = {
     else if (activeSyncs.size === 1) activeSyncs.values().next().value?.abort();
   },
 
-  async getCourseDetail(courseId: number, forceRefresh = false, signal?: AbortSignal): Promise<CourseDetailPayload> {
+  async getCourseDetail(courseId: number, forceRefresh = false, signal?: AbortSignal, requireReviews = false): Promise<CourseDetailPayload> {
     requireWebJcourseKey();
+    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
     const stars = await loadStars();
     const cached = await cachedSample(courseId);
     let course = cached.course;
@@ -1419,7 +1557,7 @@ export const webApi = {
         raw = await fetchJcourseJson<any>(path, signal);
       } catch (error) {
         signal?.throwIfAborted();
-        if (forceRefresh || !course) throw error;
+        if (forceRefresh || !course || (error instanceof JsonResponseError && [401, 403, 429].includes(error.status))) throw error;
       }
       if (raw) {
         if (Number(raw.id) !== courseId) throw new Error("暂时无法读取这门课的详情，请稍后再试。");
@@ -1448,7 +1586,7 @@ export const webApi = {
         reviews = rows.map(row => normalizeReviewItem(row, courseId));
       } catch (error) {
         signal?.throwIfAborted();
-        if (forceRefresh) throw error;
+        if (forceRefresh || requireReviews) throw error;
         reviewError = error instanceof Error ? error.message : "暂时无法加载课程评价，请稍后再试。";
       }
       if (reviews) {
@@ -1500,6 +1638,7 @@ export const webApi = {
     page?: number | null;
     pageSize?: number | null;
   }, signal?: AbortSignal): Promise<SearchCoursesResult> {
+    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
     const qs = new URLSearchParams();
     if (params.query.trim()) qs.set("q", params.query.trim());
     if (params.department) qs.set("department", params.department);
@@ -1519,12 +1658,7 @@ export const webApi = {
     );
     const stars = await loadStars();
     const rows = raw.items ?? raw.results ?? [];
-    const items: CourseItem[] = [];
-    for (const r of rows) {
-      signal?.throwIfAborted();
-      const item = await storeCourseSummary(r, stars);
-      items.push(item);
-    }
+    const items = await storeCourseSummaries(rows, stars, signal);
     return {
       items,
       total: Number(raw.total ?? raw.count ?? items.length),
@@ -1533,7 +1667,7 @@ export const webApi = {
     };
   },
 
-  async searchTeachers(query: string, page = 1): Promise<SearchTeachersResult> {
+  async searchTeachers(query: string, page = 1, signal?: AbortSignal): Promise<SearchTeachersResult> {
     const qs = new URLSearchParams({
       q: query.trim(),
       page: String(page),
@@ -1541,7 +1675,7 @@ export const webApi = {
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const raw = await fetchJcourseJson<{ items?: any[]; results?: any[]; count?: number }>(
-      `/api/jcourse/teachers?${qs.toString()}`
+      `/api/jcourse/teachers?${qs.toString()}`, signal
     );
     const rows = raw.items ?? raw.results ?? [];
     const items: TeacherInfo[] = rows.map((t) => ({
@@ -1559,9 +1693,10 @@ export const webApi = {
     };
   },
 
-  async getTeacherCourses(teacherId: number): Promise<TeacherCoursesPayload> {
+  async getTeacherCourses(teacherId: number, signal?: AbortSignal): Promise<TeacherCoursesPayload> {
+    signal = signal ? AbortSignal.any([communitySession.signal, signal]) : communitySession.signal;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}`);
+    const raw = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}`, signal);
     const stars = await loadStars();
     const teacher: TeacherInfo = {
       id: Number(raw.id ?? teacherId),
@@ -1574,25 +1709,11 @@ export const webApi = {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let rows: any[] = Array.isArray(raw.courses) ? raw.courses : [];
     if (rows.length === 0) {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const listRes = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}/courses`);
-        rows = Array.isArray(listRes)
-          ? listRes
-          : Array.isArray(listRes?.items)
-            ? listRes.items
-            : Array.isArray(listRes?.results)
-              ? listRes.results
-              : [];
-      } catch {
-        // fallback to empty if endpoint unavailable
-      }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const listRes = await fetchJcourseJson<any>(`/api/jcourse/teacher/${teacherId}/courses`, signal);
+      rows = Array.isArray(listRes) ? listRes : listRes?.items ?? listRes?.results ?? [];
     }
-    const courses: CourseItem[] = [];
-    for (const r of rows) {
-      const item = await storeCourseSummary(r, stars);
-      courses.push(item);
-    }
+    const courses = await storeCourseSummaries(rows, stars, signal);
     return { teacher, courses };
   },
 
@@ -1601,7 +1722,8 @@ export const webApi = {
     title?: string | null;
     userPreference?: string | null;
     ensureReviews: boolean;
-  }, versions: string[] = []): Promise<AiChatPackResult> {
+  }, signal?: AbortSignal, versions: string[] = []): Promise<AiChatPackResult> {
+    signal = signal ? AbortSignal.any([signal, communitySession.signal]) : communitySession.signal;
     let courseCount = 0;
     const lines: string[] = [];
     const missing: number[] = [];
@@ -1616,11 +1738,13 @@ export const webApi = {
     );
 
     for (const id of new Set(params.courseIds)) {
+      signal.throwIfAborted();
       const cached = await cachedSample(id);
       let course = cached.course;
       let reviews = cached.sample?.reviews ?? [];
       if (params.ensureReviews && (!course || !cached.sample || !reviewsFresh(course.reviewsFetchedAt))) {
-        const detail = await this.getCourseDetail(id).catch(() => null);
+        const detail = await this.getCourseDetail(id, false, signal).catch(() => null);
+        signal.throwIfAborted();
         if (detail) {
           course = detail.course;
           reviews = detail.reviews;
@@ -1670,7 +1794,7 @@ export const webApi = {
   async summarizeCourseAi(
     requestId: string,
     courseId: number,
-    forceRefresh = false
+    forceRefresh = false, signal?: AbortSignal
   ): Promise<AiSummaryRecord> {
     const versions: string[] = [];
     const pack = await this.generateAiChatPack({
@@ -1678,14 +1802,14 @@ export const webApi = {
       title: "单门课程深度总结",
       userPreference: "请简明分点总结给分、作业量、点名考勤、考核方式与避坑建议",
       ensureReviews: true,
-    }, versions);
-    return summarizePack("course", versions, pack, requestId, forceRefresh);
+    }, signal, versions);
+    return summarizePack("course", versions, pack, requestId, forceRefresh, signal);
   },
 
   async compareCoursesAi(
     requestId: string,
     courseIds: number[],
-    forceRefresh = false
+    forceRefresh = false, signal?: AbortSignal
   ): Promise<AiSummaryRecord> {
     const versions: string[] = [];
     const pack = await this.generateAiChatPack({
@@ -1693,16 +1817,23 @@ export const webApi = {
       title: "多课程/同课老师横向对比",
       userPreference: "请制作对比表格并给出明确推荐顺序",
       ensureReviews: true,
-    }, versions);
-    return summarizePack("compare", versions, pack, requestId, forceRefresh);
+    }, signal, versions);
+    return summarizePack("compare", versions, pack, requestId, forceRefresh, signal);
   },
 
-  async exportExcel(_params: {
+  async exportExcel(params: {
     filePath: string;
     watchlistId?: string | null;
     courseIds?: number[] | null;
   }): Promise<ExportResult> {
-    throw new Error("请在桌面端导出 Excel 工作簿。");
+    const { planWorkbook, planRows, selectedRows } = await import("./planWorkbook.ts");
+    const ids = new Set(params.courseIds);
+    const rows = ids.size ? selectedRows((await getAllCachedCourses()).filter(c => ids.has(c.id)))
+      : params.watchlistId ? planRows(await this.getWatchlistSchedule(params.watchlistId)) : [];
+    if (!rows.length) throw new Error("请先在方案中添加课程。");
+    const filename = params.filePath.endsWith(".xlsx") ? params.filePath : params.filePath + ".xlsx";
+    downloadBlob(filename, planWorkbook(rows));
+    return { filePath: filename, rowCount: rows.length, format: "xlsx" };
   },
 
   async exportCsv(params: {
@@ -1748,10 +1879,11 @@ export const webApi = {
 
   // ---------- Course+ Catalog ----------
 
-  async listCatalogSemesters(forceRefresh = false): Promise<CatalogSemester[]> {
+  async listCatalogSemesters(forceRefresh = false, signal?: AbortSignal): Promise<CatalogSemester[]> {
     const local = await idbGetAll<StoredCatalog>(STORE_CATALOG);
     const byTerm = new Map(local.map(term => [term.termId, term]));
-    const rows = await catalogIndex(forceRefresh).then(index => index.rows).catch(error => {
+    const rows = await catalogIndex(forceRefresh, signal).then(index => index.rows).catch(error => {
+      signal?.throwIfAborted();
       if (!local.length || forceRefresh) throw error;
       return [] as IndexTerm[];
     });
@@ -1772,8 +1904,8 @@ export const webApi = {
     }).sort((a, b) => b.termId.localeCompare(a.termId));
   },
 
-  async syncCatalogSemester(termId: string, forceRefresh = false): Promise<CatalogSyncResult> {
-    const term = await syncCatalog(termId, forceRefresh);
+  async syncCatalogSemester(termId: string, forceRefresh = false, signal?: AbortSignal): Promise<CatalogSyncResult> {
+    const term = await syncCatalog(termId, forceRefresh, signal);
     return {
       termId, lessonCount: term.lessons.length,
       courseCodeCount: new Set(term.lessons.map(l => l.code)).size,
@@ -1891,7 +2023,8 @@ export const webApi = {
     termId?: string | null
   ): Promise<WatchlistSchedulePayload> {
     const list = await loadWatchlists();
-    const found = list.find((w) => w.id === watchlistId) ?? list[0];
+    const found = list.find((w) => w.id === watchlistId);
+    if (!found) throw new Error("这个方案已移除，请重新选择课表。");
     const targetTerm = termId || found.termId || "";
     const catalogData = targetTerm ? await getCachedCatalog(targetTerm) : null;
     const allCourses = await getAllCachedCourses();
@@ -2088,19 +2221,32 @@ export const webApi = {
     // desktop only
   },
 
+  async loadStarredSummary(id: number, caller: AbortSignal): Promise<CourseItem> {
+    const signal = AbortSignal.any([caller, communitySession.signal]);
+    const raw = await fetchJcourseJson<CourseItem>(`/api/jcourse/course/${id}`, signal);
+    if (raw?.id !== id || !raw.code) throw new Error("暂时无法读取这门星标课程。");
+    const [course] = await storeCourseSummaries([raw], await loadStars(), signal);
+    return course;
+  },
+
   async listStarredCourses(): Promise<CourseItem[]> {
     const stars = await loadStars();
-    const courses = await getAllCachedCourses(stars);
-    const byId = new Map(courses.map(course => [course.id, course]));
-    return [...stars].map(id => {
-      const course = byId.get(id);
-      return course ? { ...course, starred: true } : {
+    if (!stars.size) return [];
+    const ids = [...stars];
+    const courses = hasWebJcourseKey() ? await transact(STORE_COURSES, "readonly", tx => {
+      const store = tx.objectStore(STORE_COURSES);
+      const reads = ids.map(id => store.get(id));
+      return () => reads.map(read => read.result as CourseItem | undefined);
+    }) : [];
+    return ids.map((id, index) => {
+      const course = courses[index];
+      return course ? { ...course, mainTeacher: course.mainTeacher && { ...course.mainTeacher, name: repairTeacherName(course.mainTeacher.name) }, starred: true } : {
         ...normalizeCourseItem({ id }, null, stars), summaryFetchedAt: null,
       };
     });
   },
 
-  async testAiConnection(input: TestAiConnectionInput): Promise<TestAiConnectionResult> {
+  async testAiConnection(input: TestAiConnectionInput, signal?: AbortSignal): Promise<TestAiConnectionResult> {
     const cfg = loadAiConfig();
     const stored = cfg.providers[input.provider];
     let url: URL;
@@ -2124,6 +2270,7 @@ export const webApi = {
     const t0 = Date.now();
     try {
       const res = await fetch(url, {
+        signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
         redirect: "error",
         method: "POST",
         headers: {
@@ -2179,7 +2326,7 @@ async function summaryKey(scope: string, versions: string[], cfg: StoredAiConfig
   return scope + ":" + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function summarizePack(scope: string, versions: string[], pack: AiChatPackResult, requestId: string, force: boolean) {
+async function summarizePack(scope: string, versions: string[], pack: AiChatPackResult, requestId: string, force: boolean, signal?: AbortSignal) {
   if (!pack.reviewCount) throw new Error("这些课程还没有可供总结的评价。");
   const cfg = loadAiConfig();
   const key = await summaryKey(scope, versions, cfg);
@@ -2187,7 +2334,7 @@ async function summarizePack(scope: string, versions: string[], pack: AiChatPack
     const cached = await idbGet<AiSummaryRecord>(STORE_AI, key);
     if (cached) return { ...cached, fromCache: true };
   }
-  const rec = await runBrowserOpenAiStream(requestId, key, pack.markdown, pack.reviewCount, cfg);
+  const rec = await runBrowserOpenAiStream(requestId, key, pack.markdown, pack.reviewCount, cfg, signal);
   await idbPut(STORE_AI, key, rec);
   return rec;
 }
@@ -2197,7 +2344,7 @@ async function runBrowserOpenAiStream(
   cacheKey: string,
   prompt: string,
   sampleCount: number,
-  cfg: StoredAiConfig
+  cfg: StoredAiConfig, signal?: AbortSignal
 ): Promise<AiSummaryRecord> {
   if (!cfg.aiPrivacyAccepted) {
     throw new Error("请先在「偏好设置 → AI 评价分析」中勾选允许将公开评价发送至 AI 服务商。");
@@ -2211,6 +2358,7 @@ async function runBrowserOpenAiStream(
     throw new Error("请在偏好设置中重新填写密钥，以确认使用该密钥的 AI 服务地址。");
   }
   const res = await fetch(url, {
+    signal: AbortSignal.any([AbortSignal.timeout(60000), communitySession.signal, ...(signal ? [signal] : [])]),
     redirect: "error",
     method: "POST",
     headers: {
