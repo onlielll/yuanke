@@ -522,3 +522,62 @@ test("搜索中误贴个人 Key 不会发往 URL，自定义服务回显凭证�
   await assert.rejects(webApi.searchCourses({ query: "CS1000" }), /异常内容/);
   assert.equal(db.stores.get("courses").has(997), false);
 });
+
+test("旧学期静态页缺失时，API 503/空数组/超时不被二次静态回退掩盖且恢复后可直接重试成功", async t => {
+  const hist = "2025-2026_2";
+  const rows = [
+    { year: "2026-2027", semester: "1", updated_at: "2026-09-06" },
+    { year: "2025-2026", semester: "2", updated_at: "2026-03-02" },
+  ];
+  const html = () => new Response("<!doctype html><html></html>", {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+  let mode = "503";
+  let requests = [];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push(url);
+    if (url === "/catalog/index.json" || url === "/api/catalog/index") return Response.json(rows);
+    if (url === `/catalog/${hist}.json`) return html();
+    if (url === `/api/catalog/term/${hist}`) {
+      if (mode === "503") return Response.json({ error: "busy" }, { status: 503 });
+      if (mode === "empty") return Response.json([]);
+      if (mode === "timeout") {
+        queueMicrotask(() => t.mock.timers.tick(8000));
+        return new Promise((_, reject) =>
+          init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+        );
+      }
+      return Response.json([{ kch: "MATH1201", kcmc: "高等数学", jxb_id: "h1", jxbzc: "2025级" }]);
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+
+  // 1) 503 error on clean session (staticTried = true -> must NOT fetch static a second time)
+  await webApi.clearCache("all");
+  requests = [];
+  mode = "503";
+  await assert.rejects(webApi.syncCatalogSemester(hist), /服务暂时不可用/);
+  assert.equal(requests.filter(u => u === `/catalog/${hist}.json`).length, 1);
+
+  // 2) 200 empty array -> preserves empty-course error instead of HTML fallback error
+  await webApi.clearCache("all");
+  requests = [];
+  mode = "empty";
+  await assert.rejects(webApi.syncCatalogSemester(hist), /暂时无法读取本学期的课程/);
+  assert.equal(requests.filter(u => u === `/catalog/${hist}.json`).length, 1);
+
+  // 3) 8s timeout -> preserves timeout error instead of HTML fallback error
+  await webApi.clearCache("all");
+  requests = [];
+  mode = "timeout";
+  await assert.rejects(webApi.syncCatalogSemester(hist), /等待时间过长/);
+  assert.equal(requests.filter(u => u === `/catalog/${hist}.json`).length, 1);
+
+  // 4) Recovery without clearing cache succeeds immediately
+  mode = "ok";
+  const recovered = await webApi.syncCatalogSemester(hist);
+  assert.equal(recovered.termId, hist);
+  assert.equal(recovered.lessonCount, 1);
+});

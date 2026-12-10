@@ -980,13 +980,20 @@ async function fetchCatalogBody(url: string, version: string | undefined, signal
   return { rows, version };
 }
 
-async function fetchTermBody(termId: string, index: CatalogIndex | undefined, force: boolean, signal: AbortSignal) {
+async function fetchTermBody(
+  termId: string,
+  index: CatalogIndex | undefined,
+  force: boolean,
+  signal: AbortSignal,
+  state: { staticTried: boolean }
+) {
   const term = encodeURIComponent(termId);
   const staticUrl = `/catalog/${term}.json`;
   const remote = apiUrl(`/api/catalog/term/${term}`);
   let published = termVersion(index, termId);
   if (!force && index?.url === STATIC_INDEX) {
     if (published) {
+      state.staticTried = true;
       try {
         return await fetchCatalogBody(staticUrl, published, signal);
       } catch {
@@ -1014,17 +1021,23 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
 
   let body = existing?.rawRows?.length ? { rows: existing.rawRows, version: existing.installedUpdatedAt } : undefined;
   if (!body || refresh) {
+    const state = { staticTried: false };
     try {
-      body = await fetchTermBody(termId, index, force, signal);
+      body = await fetchTermBody(termId, index, force, signal, state);
     } catch (error) {
       signal.throwIfAborted();
       if (existing?.lessons.length && (current || !body)) return existing;
       if (!body) {
-        if (getWebWorkerBaseUrl()) throw error;
-        const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX, signal);
-        const version = termVersion(bundled, termId);
-        if (!version) throw error;
-        body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version, signal);
+        if (state.staticTried || getWebWorkerBaseUrl()) throw error;
+        try {
+          const bundled = index?.url === STATIC_INDEX ? index : await fetchIndex(STATIC_INDEX, signal);
+          const version = termVersion(bundled, termId);
+          if (!version) throw error;
+          body = await fetchCatalogBody(`/catalog/${encodeURIComponent(termId)}.json`, version, signal);
+        } catch {
+          signal.throwIfAborted();
+          throw error;
+        }
       }
     }
   }

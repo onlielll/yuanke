@@ -6,6 +6,7 @@ import {
   Globe,
   GraduationCap,
   Loader2,
+  RefreshCw,
   School,
   Search,
   Sparkles,
@@ -83,6 +84,7 @@ export function ImportWatchlistDialog({
     setSelectedGroup(null);
   }, [open, watchlistId]);
 
+  const [refreshingSemesters, setRefreshingSemesters] = React.useState(false);
   const catalogOpen = open && tab === "catalog";
   const semestersQuery = useQuery({
     queryKey: ["catalog-semesters"],
@@ -412,6 +414,26 @@ export function ImportWatchlistDialog({
                   </option>
                 ))}
               </Select>
+              <Button
+                size="sm"
+                variant="ghost"
+                title="刷新学期列表"
+                aria-label="刷新学期列表"
+                disabled={refreshingSemesters || semestersQuery.isFetching}
+                onClick={async () => {
+                  setRefreshingSemesters(true);
+                  try {
+                    const fresh = await api.listCatalogSemesters(true);
+                    queryClient.setQueryData(["catalog-semesters"], fresh);
+                  } catch (e) {
+                    setError(extractErrorMessage(e));
+                  } finally {
+                    setRefreshingSemesters(false);
+                  }
+                }}
+              >
+                <RefreshCw className={cn("h-3.5 w-3.5", refreshingSemesters && "animate-spin")} />
+              </Button>
             </div>
             {fetchedAt && (
               <span className="text-[11.5px] text-muted">
@@ -441,8 +463,20 @@ export function ImportWatchlistDialog({
                 正在准备该学期开课目录…
               </div>
             ) : catalogError ? (
-              <div className="flex h-full items-center justify-center p-3 text-center text-xs text-bad">
-                {extractErrorMessage(catalogError)}
+              <div className="flex h-full flex-col items-center justify-center gap-2.5 p-4 text-center text-xs text-bad">
+                <span>{extractErrorMessage(catalogError)}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    if (semestersQuery.error) void semestersQuery.refetch();
+                    else if (catalogQuery.error) void catalogQuery.refetch();
+                    else void groupsQuery.refetch();
+                  }}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重试
+                </Button>
               </div>
             ) : groups.length === 0 ? (
               <div className="flex h-full items-center justify-center text-xs text-muted">
