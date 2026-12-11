@@ -22,6 +22,7 @@ import type {
 import {
   type AutoSchedulePreferences,
   type BuddySchedulePayload,
+  buildOccupancyBoard,
   collectOccupiedSlots,
   computeSharedFreeWindows,
   decodeBuddySchedule,
@@ -30,7 +31,8 @@ import {
   type GeneratedSchedulePlan,
   type AutoScheduleResult,
   isPeCourse,
-  lessonConflictsWithSlots,
+  lessonConflictsWithBoard,
+  matchesGenedModule,
   matchLessonTeacher,
 } from "@/lib/scheduleEngine";
 import { Badge, Button, Card, Input, Modal, SegmentedControl, Select } from "@/components/ui/primitives";
@@ -60,47 +62,6 @@ const GENED_FILTERS = [
   { value: "公共选修课", label: "公共选修课" },
   { value: "新生研讨课", label: "新生研讨课" },
 ];
-
-function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): boolean {
-  const code = lesson.code.toUpperCase();
-  const nature = lesson.courseNature || "";
-  const isExplicitGened = /(通识|公选|公共选修|新生研讨)/.test(nature);
-  if (/必修/.test(nature) && !isExplicitGened) {
-    return false;
-  }
-  const hay = `${nature} ${lesson.department} ${lesson.note} ${lesson.name}`;
-  if (moduleKey === "人文学科" || moduleKey === "艺术修养（2022）" || moduleKey === "中华优秀传统文化（2022）") {
-    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
-      return false;
-    }
-    return (
-      /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA)/.test(code) ||
-      /(人文|艺术|历史|哲学|文学|音乐|媒体|艺术设计|工业设计|视觉设计|服装设计|设计思维|建筑美学|影视|外语|语言|文化|审美)/.test(hay)
-    );
-  }
-  if (moduleKey === "社会科学") {
-    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
-      return false;
-    }
-    return (
-      /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
-      /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)
-    );
-  }
-  if (moduleKey === "自然科学") {
-    return (
-      /^(MATH|PHYS|CHEM|BIO|LIFE|ASTR|GEO|OCEA|STAT)/.test(code) ||
-      /(自然|物理|化学|生物|生命|天文|数学|海洋|地球|药学|医学|农生)/.test(hay)
-    );
-  }
-  if (moduleKey === "工程科学与技术") {
-    return (
-      /^(CS|EE|ME|AE|CE|SE|MSE|AI|IS|ENGR)/.test(code) ||
-      /(工程|信息|计算机|电子|机械|材料|航空|船舶|能源|环境|人工智能)/.test(hay)
-    );
-  }
-  return hay.includes(moduleKey);
-}
 
 const DAY_FILTERS = [
   { value: "0", label: "全部星期" },
@@ -297,6 +258,31 @@ export function ScheduleToolsModal({
     [schedule]
   );
 
+  const myOccupiedBoard = React.useMemo(
+    () => buildOccupancyBoard(myOccupiedSlots),
+    [myOccupiedSlots]
+  );
+
+  const indexedLessons = React.useMemo(
+    () =>
+      allLessons.map((lesson) => {
+        let dayBits = 0;
+        let hasEarly8 = false;
+        for (const s of lesson.timeSlots) {
+          if (s.day >= 1 && s.day <= 7) dayBits |= 1 << s.day;
+          if (s.startPeriod <= 2) hasEarly8 = true;
+        }
+        return {
+          lesson,
+          isPe: isPeCourse(lesson),
+          dayBits,
+          hasEarly8,
+          searchHay: `${lesson.code} ${lesson.name} ${lesson.mainTeacher} ${lesson.teachers} ${lesson.department} ${lesson.scheduleText} ${lesson.note}`.toLowerCase(),
+        };
+      }),
+    [allLessons]
+  );
+
   // Fetch official community category list when user picks a precise gen-ed module
   React.useEffect(() => {
     if (!open || tab !== "smart_pick") return;
@@ -384,13 +370,14 @@ export function ScheduleToolsModal({
       reviewCount: number;
     }> = [];
 
-    for (const l of allLessons) {
+    for (const item of indexedLessons) {
+      const l = item.lesson;
       if (genedCategory !== "__PE__" && existingCodes.has(l.code)) continue;
       if (campus && !l.campus.includes(campus)) continue;
 
       let matchedCourse: CourseItem | null = null;
       if (genedCategory === "__PE__") {
-        if (!isPeCourse(l)) continue;
+        if (!item.isPe) continue;
       } else if (OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory) && categoryCourses) {
         const candidates = communityByCode.get(l.code);
         if (!candidates || candidates.length === 0) continue;
@@ -400,11 +387,10 @@ export function ScheduleToolsModal({
       }
 
       if (targetDay > 0) {
-        const daySlots = l.timeSlots.filter((s) => s.day === targetDay);
-        if (daySlots.length === 0) continue;
+        if ((item.dayBits & (1 << targetDay)) === 0) continue;
         if (periodBand) {
-          const overlapsBand = daySlots.some(
-            (s) => s.endPeriod >= band.start && s.startPeriod <= band.end
+          const overlapsBand = l.timeSlots.some(
+            (s) => s.day === targetDay && s.endPeriod >= band.start && s.startPeriod <= band.end
           );
           if (!overlapsBand) continue;
         }
@@ -415,14 +401,11 @@ export function ScheduleToolsModal({
         if (!overlapsBand) continue;
       }
 
-      if (avoidEarly8Pick && l.timeSlots.some((s) => s.startPeriod <= 2)) {
+      if (avoidEarly8Pick && item.hasEarly8) {
         continue;
       }
-      if (onlyNonConflict && lessonConflictsWithSlots(l, myOccupiedSlots)) continue;
-      if (q) {
-        const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.scheduleText} ${l.note}`.toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
+      if (onlyNonConflict && lessonConflictsWithBoard(l, myOccupiedBoard)) continue;
+      if (q && !item.searchHay.includes(q)) continue;
 
       const exactBand =
         !periodBand ||
@@ -445,7 +428,7 @@ export function ScheduleToolsModal({
     });
     return matched.slice(0, 80);
   }, [
-    allLessons,
+    indexedLessons,
     categoryCourses,
     schedule?.entries,
     campus,
@@ -454,7 +437,7 @@ export function ScheduleToolsModal({
     periodBand,
     avoidEarly8Pick,
     onlyNonConflict,
-    myOccupiedSlots,
+    myOccupiedBoard,
     keyword,
   ]);
 
@@ -474,7 +457,7 @@ export function ScheduleToolsModal({
 
   const buddyRecommendedLessons = React.useMemo(() => {
     if (!buddyData) return [];
-    const combinedBlocked = [
+    const combinedBoard = buildOccupancyBoard([
       ...myOccupiedSlots,
       ...buddyData.slots.map((s) => ({
         day: s.d,
@@ -482,19 +465,22 @@ export function ScheduleToolsModal({
         endPeriod: s.e,
         weekMask: s.w,
       })),
-    ];
-    return allLessons
-      .filter((l) => {
-        if (l.timeSlots.length === 0) return false;
-        if (buddyFilterCat === "__PE__") {
-          if (!isPeCourse(l)) return false;
-        } else if (buddyFilterCat) {
-          if (!matchesGenedModule(l, buddyFilterCat)) return false;
-        }
-        return !lessonConflictsWithSlots(l, combinedBlocked);
-      })
-      .slice(0, 40);
-  }, [allLessons, myOccupiedSlots, buddyData, buddyFilterCat]);
+    ]);
+    const out: CatalogLesson[] = [];
+    for (const item of indexedLessons) {
+      const l = item.lesson;
+      if (l.timeSlots.length === 0) continue;
+      if (buddyFilterCat === "__PE__") {
+        if (!item.isPe) continue;
+      } else if (buddyFilterCat) {
+        if (!matchesGenedModule(l, buddyFilterCat)) continue;
+      }
+      if (lessonConflictsWithBoard(l, combinedBoard)) continue;
+      out.push(l);
+      if (out.length >= 40) break;
+    }
+    return out;
+  }, [indexedLessons, myOccupiedSlots, buddyData, buddyFilterCat]);
 
   const handleAddLessonToWatchlist = async (lesson: CatalogLesson) => {
     if (!watchlistId) return;
@@ -834,7 +820,7 @@ export function ScheduleToolsModal({
                             });
                           }}
                           className={cn(
-                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all cursor-pointer",
+                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer",
                             disabled && "opacity-40 cursor-not-allowed",
                             checked
                               ? "border-accent bg-accent-soft text-accent font-medium"

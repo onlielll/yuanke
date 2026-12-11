@@ -67,7 +67,7 @@
   --ink-3: #a89c90;
   --line: rgba(248, 243, 238, 0.11);
   --band: rgba(248, 243, 238, 0.22);
-  --accent: #d9384e;
+  --accent: #c42c42;
   --accent-soft: rgba(217, 56, 78, 0.18);
   --ok: #89d5a6;
   --ok-soft: rgba(137, 213, 166, 0.14);
@@ -254,23 +254,16 @@ body:has([aria-modal="true"]) .stable-scroll {
 .course-card-pending,
 .course-card-conflict {
   transition:
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 160ms ease,
-    opacity 160ms ease,
-    filter 150ms ease;
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
 }
 
 .course-card-picked {
-  border: 1px solid var(--c-fill);
+  border: 1px solid color-mix(in srgb, var(--c-fill) 82%, #000 18%);
   background-color: var(--c-fill);
+  background-image: linear-gradient(165deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0) 56%);
   color: var(--c-text);
-  box-shadow: var(--shadow-control);
-}
-
-.course-card-picked:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 14px -6px rgba(32, 30, 28, 0.28);
+  box-shadow: var(--shadow-control), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .course-card-pending {
@@ -279,13 +272,16 @@ body:has([aria-modal="true"]) .stable-scroll {
   color: var(--c-ink);
 }
 
-.course-card-pending:hover {
-  filter: brightness(0.97);
-  transform: translateY(-1px);
-}
+@media (hover: hover) and (pointer: fine) {
+  .course-card-picked:hover {
+    transform: translateY(-1px);
+    opacity: 0.94;
+  }
 
-.dark .course-card-pending:hover {
-  filter: brightness(1.08);
+  .course-card-pending:hover {
+    transform: translateY(-1px);
+    background-color: color-mix(in srgb, var(--c-tint) 88%, var(--c-dash) 12%);
+  }
 }
 
 .course-card-picked:active,

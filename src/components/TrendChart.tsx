@@ -1,61 +1,43 @@
 import React from "react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  LabelList,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import type { TrendPoint } from "@/types/ipc";
+import {
+  clampNum as clamp,
+  computeTrendGeometry,
+  TREND_PAD_BOTTOM as PAD_BOTTOM,
+  TREND_PAD_TOP as PAD_TOP,
+  TREND_SVG_H as SVG_H,
+  TREND_SVG_W as SVG_W,
+} from "@/lib/trendGeometry";
 
-function computeYAxis(trends: TrendPoint[]): { domain: [number, number]; ticks: number[] } {
-  const values = trends.map((t) => t.avg).filter((v) => Number.isFinite(v));
-  if (values.length === 0) return { domain: [1, 5], ticks: [1, 3, 5] };
-  const minVal = Math.min(...values);
-  let lower = 1;
-  if (minVal >= 3.8) lower = 3.5;
-  else if (minVal >= 3.3) lower = 3;
-  else if (minVal >= 2.3) lower = 2;
-  const step = lower >= 3.5 ? 0.5 : 1;
-  const ticks: number[] = [];
-  for (let v = lower; v <= 5.0001; v = Math.round((v + step) * 10) / 10) {
-    ticks.push(v);
-  }
-  return { domain: [lower, 5], ticks };
-}
+export { computeYAxis, computeTrendGeometry } from "@/lib/trendGeometry";
 
 export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampleOnly?: boolean }) {
   const gradId = React.useId().replace(/:/g, "");
-  const { domain, ticks } = React.useMemo(() => computeYAxis(trends), [trends]);
+  const [activeIdx, setActiveIdx] = React.useState<number | null>(null);
+  const geom = React.useMemo(() => computeTrendGeometry(trends), [trends]);
+  const { domain, ticks, points, linePath, areaPath, latest, delta, sparseIndices } = geom;
 
-  const { latest, delta, sparseIndices } = React.useMemo(() => {
-    if (trends.length === 0) {
-      return { latest: null as TrendPoint | null, delta: null as number | null, sparseIndices: new Set<number>() };
-    }
-    const first = trends[0];
-    const last = trends[trends.length - 1];
-    const d = trends.length >= 2 ? last.avg - first.avg : null;
-    const sparse = new Set<number>([0, trends.length - 1]);
-    if (trends.length > 7) {
-      let minIdx = 0;
-      let maxIdx = 0;
-      trends.forEach((t, idx) => {
-        if (t.avg < trends[minIdx].avg) minIdx = idx;
-        if (t.avg > trends[maxIdx].avg) maxIdx = idx;
-      });
-      sparse.add(minIdx);
-      sparse.add(maxIdx);
-    }
-    return { latest: last, delta: d, sparseIndices: sparse };
-  }, [trends]);
+  const dense = points.length > 7;
+  const displayTicks = React.useMemo(() => [...ticks].reverse(), [ticks]);
+  const activePoint = activeIdx !== null ? (points[activeIdx] ?? null) : null;
 
-  const dense = trends.length > 7;
+  // Decide which x-axis labels to show cleanly without crowding
+  const xLabelIndices = React.useMemo(() => {
+    const n = points.length;
+    if (n <= 6) return new Set(points.map((p) => p.index));
+    const step = Math.ceil((n - 1) / 4);
+    const keep = new Set<number>([0, n - 1]);
+    for (let i = step; i < n - 1; i += step) {
+      if (n - 1 - i >= Math.floor(step * 0.6)) keep.add(i);
+    }
+    return keep;
+  }, [points]);
+
+  const spanY = Math.max(0.01, domain[1] - domain[0]);
+  const plotH = SVG_H - PAD_TOP - PAD_BOTTOM;
 
   return (
-    <>
+    <div onMouseLeave={() => setActiveIdx(null)}>
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         {latest ? (
           <div className="inline-flex items-center gap-1.5 text-secondary">
@@ -85,81 +67,157 @@ export function TrendChart({ trends, sampleOnly }: { trends: TrendPoint[]; sampl
           </span>
         )}
       </div>
-      <div className="h-44 w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={trends} margin={{ top: 20, right: 16, left: -18, bottom: 4 }}>
+
+      <div className="grid grid-cols-[1.85rem_minmax(0,1fr)] gap-1.5 items-stretch select-none">
+        {/* Y-Axis ticks aligned with SVG vertical plot bounds */}
+        <div className="relative h-36 text-[10.5px] font-mono text-muted tabular-nums">
+          {displayTicks.map((tick) => {
+            const norm = clamp((tick - domain[0]) / spanY, 0, 1);
+            const yPct = ((PAD_TOP + (1 - norm) * plotH) / SVG_H) * 100;
+            return (
+              <span
+                key={tick}
+                className="absolute right-0.5 -translate-y-1/2 leading-none"
+                style={{ top: `${yPct.toFixed(2)}%` }}
+              >
+                {Number.isInteger(tick) ? String(tick) : tick.toFixed(1)}
+              </span>
+            );
+          })}
+        </div>
+
+        {/* Plot canvas: smooth vector curve + true-circle HTML points & crisp interactive tooltip */}
+        <div className="relative h-36">
+          <svg
+            className="absolute inset-0 h-full w-full block overflow-visible"
+            viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
             <defs>
               <linearGradient id={`trend-fill-${gradId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.18} />
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.2} />
                 <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
               </linearGradient>
             </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
-            <XAxis
-              dataKey="semester"
-              tick={{ fontSize: 11, fill: "var(--ink-3)" }}
-              tickLine={false}
-              axisLine={{ stroke: "var(--line)" }}
-            />
-            <YAxis
-              domain={domain}
-              ticks={ticks}
-              tickFormatter={(v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1))}
-              tick={{ fontSize: 11, fill: "var(--ink-3)" }}
-              tickLine={false}
-              axisLine={false}
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: "var(--surface)",
-                borderColor: "var(--line)",
-                borderRadius: "10px",
-                fontSize: "12px",
-                color: "var(--ink)",
-              }}
-              formatter={(value: unknown, _name: string, item: { payload?: TrendPoint }) => {
-                const count = item?.payload?.count;
-                const scoreText = `${Number(value).toFixed(2)} 分`;
-                return [count && count > 0 ? `${scoreText}（${count} 条）` : scoreText, "学期均分"];
-              }}
-              labelFormatter={(label) => `学期：${label}`}
-            />
-            <Area
-              type="monotone"
-              dataKey="avg"
-              stroke="var(--accent)"
-              strokeWidth={2.4}
-              fill={`url(#trend-fill-${gradId})`}
-              dot={{ r: 3.6, fill: "var(--surface)", stroke: "var(--accent)", strokeWidth: 2 }}
-              activeDot={{ r: 5.2, fill: "var(--accent)", stroke: "var(--surface)", strokeWidth: 1.5 }}
-            >
-              <LabelList
-                dataKey="avg"
-                position="top"
-                offset={7}
-                content={(props) => {
-                  const { x, y, value, index } = props;
-                  if (typeof x !== "number" || typeof y !== "number" || typeof value !== "number") return null;
-                  if (dense && typeof index === "number" && !sparseIndices.has(index)) return null;
-                  return (
-                    <text
-                      x={x}
-                      y={y - 7}
-                      textAnchor="middle"
-                      fill="var(--ink-2)"
-                      fontSize={10.5}
-                      fontWeight={600}
-                      style={{ fontVariantNumeric: "tabular-nums" }}
-                    >
-                      {value.toFixed(1)}
-                    </text>
-                  );
-                }}
+            {ticks.map((tick, idx) => {
+              const norm = clamp((tick - domain[0]) / spanY, 0, 1);
+              const y = PAD_TOP + (1 - norm) * plotH;
+              return (
+                <line
+                  key={tick}
+                  x1={0}
+                  y1={y}
+                  x2={SVG_W}
+                  y2={y}
+                  stroke="var(--line)"
+                  strokeWidth={1}
+                  strokeDasharray={idx === 0 ? undefined : "3 3"}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+            {areaPath && <path d={areaPath} fill={`url(#trend-fill-${gradId})`} />}
+            {linePath && (
+              <path
+                d={linePath}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth={2.4}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
               />
-            </Area>
-          </AreaChart>
-        </ResponsiveContainer>
+            )}
+          </svg>
+
+          {/* True-circle HTML data points + numeric labels + hit targets */}
+          {points.map((pt) => {
+            const isLast = pt.index === points.length - 1;
+            const isActive = activeIdx === pt.index;
+            const showLabel = isActive || !dense || sparseIndices.has(pt.index);
+            return (
+              <button
+                key={`${pt.semester}-${pt.index}`}
+                type="button"
+                aria-label={`${pt.semester} 均分 ${pt.avg.toFixed(2)} 分${pt.count > 0 ? `，${pt.count} 条评价` : ""}`}
+                onMouseEnter={() => setActiveIdx(pt.index)}
+                onFocus={() => setActiveIdx(pt.index)}
+                onClick={() => setActiveIdx((cur) => (cur === pt.index ? null : pt.index))}
+                className="group absolute -translate-x-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                style={{ left: `${pt.xPct.toFixed(2)}%`, top: `${pt.yPct.toFixed(2)}%` }}
+              >
+                {showLabel && (
+                  <span
+                    className={`pointer-events-none absolute bottom-[calc(50%+7px)] left-1/2 -translate-x-1/2 whitespace-nowrap font-mono text-[10.5px] font-semibold leading-none tabular-nums ${
+                      isLast || isActive ? "text-accent" : "text-secondary"
+                    }`}
+                  >
+                    {pt.avg.toFixed(1)}
+                  </span>
+                )}
+                <span
+                  className={`block rounded-full transition-transform duration-150 ${
+                    isActive
+                      ? "h-2.5 w-2.5 bg-accent ring-3 ring-accent/25 scale-110"
+                      : isLast
+                        ? "h-2.5 w-2.5 bg-accent border-2 border-surface ring-2 ring-accent/20"
+                        : "h-2 w-2 bg-surface border-2 border-accent"
+                  }`}
+                />
+              </button>
+            );
+          })}
+
+          {/* Crisp hover/tap tooltip clamped horizontally inside canvas */}
+          {activePoint && (
+            <div
+              role="status"
+              className="pointer-events-none absolute z-10 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-[11px] shadow-md whitespace-nowrap"
+              style={{
+                left: `${clamp(activePoint.xPct, 18, 82).toFixed(2)}%`,
+                top: activePoint.yPct > 42 ? `${Math.max(4, activePoint.yPct - 36).toFixed(2)}%` : `${Math.min(72, activePoint.yPct + 16).toFixed(2)}%`,
+                transform: "translateX(-50%)",
+              }}
+            >
+              <div className="font-medium text-foreground">学期：{activePoint.semester}</div>
+              <div className="text-secondary font-mono tabular-nums">
+                均分 <strong className="text-accent">{activePoint.avg.toFixed(2)}</strong> 分
+                {activePoint.count > 0 ? `（${activePoint.count} 条）` : ""}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-    </>
+
+      {/* X-Axis semester labels */}
+      <div className="relative ml-[2.2rem] mt-1 h-4 text-[10.5px] font-mono text-muted tabular-nums">
+        {points.map((pt) => {
+          if (!xLabelIndices.has(pt.index)) return null;
+          const isFirst = pt.index === 0;
+          const isLast = pt.index === points.length - 1;
+          const transform =
+            points.length === 1
+              ? "translateX(-50%)"
+              : isFirst
+                ? "translateX(0%)"
+                : isLast
+                  ? "translateX(-100%)"
+                  : "translateX(-50%)";
+          return (
+            <span
+              key={`x-${pt.semester}-${pt.index}`}
+              className="absolute top-0 whitespace-nowrap leading-none"
+              style={{
+                left: isFirst && points.length > 1 ? "0%" : isLast && points.length > 1 ? "100%" : `${pt.xPct.toFixed(2)}%`,
+                transform,
+              }}
+            >
+              {pt.semester}
+            </span>
+          );
+        })}
+      </div>
+    </div>
   );
 }

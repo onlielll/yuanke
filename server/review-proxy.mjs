@@ -137,6 +137,7 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
   const enqueue = upstreamQueue(integer(env.UPSTREAM_MIN_INTERVAL_MS, 250, 250), maxWaiting);
   const timeout = integer(env.REQUEST_TIMEOUT_MS, 30_000);
   const limit = integer(env.RATE_LIMIT_PER_MIN, 60);
+  const maxClients = integer(env.MAX_CLIENTS, 10_000, 64);
   const clients = new Map();
   function retryAfter(req) {
     const forwarded = env.TRUST_PROXY === '1' && req.headers['x-forwarded-for']?.split(',')[0].trim();
@@ -144,6 +145,14 @@ export function createProxyServer({ env = process.env, fetchImpl = fetch, now = 
     const time = now();
     let window = clients.get(ip);
     if (!window || window.end <= time) {
+      if (!window && clients.size >= maxClients) {
+        for (const [k, v] of clients) if (v.end <= time) clients.delete(k);
+        while (clients.size >= maxClients) {
+          const oldest = clients.keys().next().value;
+          if (oldest === undefined) break;
+          clients.delete(oldest);
+        }
+      }
       window = { count: 0, end: time + MINUTE };
       clients.set(ip, window);
     }

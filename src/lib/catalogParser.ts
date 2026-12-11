@@ -18,20 +18,33 @@ const DAY_CHAR: Record<string, number> = {
   "7": 7,
 };
 
+const weekMaskCache = new Map<string, number | null>();
+const descriptionSlotCache = new Map<string, TimeSlot[]>();
+
 function parseWeekMask(weeksText: string): number | null {
+  const cached = weekMaskCache.get(weeksText);
+  if (cached !== undefined) return cached;
   let mask = 0;
   for (const range of weeksText.replace(/\s/g, "").split(/[,，、]/)) {
     const match = range.match(/^第?(\d{1,2})周?(?:[-~至到]第?(\d{1,2})周?)?(?:\(([单双])周?\)|([单双]))?周?$/);
-    if (!match) return null;
+    if (!match) {
+      if (weekMaskCache.size < 4096) weekMaskCache.set(weeksText, null);
+      return null;
+    }
     const start = Number(match[1]);
     const end = Number(match[2] ?? match[1]);
-    if (start < 1 || end < start || end > 32) return null;
+    if (start < 1 || end < start || end > 32) {
+      if (weekMaskCache.size < 4096) weekMaskCache.set(weeksText, null);
+      return null;
+    }
     const parity = match[3] ?? match[4];
     for (let week = start; week <= end; week++) {
       if (!parity || (week % 2 === 1) === (parity === "单")) mask |= 1 << (week - 1);
     }
   }
-  return mask >>> 0;
+  const result = mask >>> 0;
+  if (weekMaskCache.size < 4096) weekMaskCache.set(weeksText, result);
+  return result;
 }
 
 const segments = /[;；\n]/;
@@ -106,6 +119,17 @@ export function repairTeacherName(name: string): string {
 
 type CatalogRow = Record<string, unknown>;
 
+function slotSignature(slots: TimeSlot[]): string {
+  if (slots.length === 0) return "";
+  let key = "";
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (i > 0) key += "|";
+    key += `${s.day},${s.startPeriod},${s.endPeriod},${s.weekMask},${s.weeksText},${s.location}`;
+  }
+  return key;
+}
+
 // sksj describes the class as a whole. Only the numeric fields identify which
 // meeting cdmc belongs to. jxdd can omit empty rooms and lose alignment.
 function classSlots(rows: CatalogRow[]): TimeSlot[] {
@@ -118,18 +142,46 @@ function classSlots(rows: CatalogRow[]): TimeSlot[] {
     const room = String(row.cdmc ?? "").trim();
     const hasMasks = !!(day && periods && (periods & 0x3fff) && weeks);
     if (hasMasks) {
-      for (const slot of parseScheduleText("", "", "", day, periods, weeks)) {
-        slot.location = room;
-        const same = exact.find(s => s.day === day && s.startPeriod === slot.startPeriod &&
-          s.endPeriod === slot.endPeriod && s.location === room);
-        if (same) same.weekMask = (same.weekMask | slot.weekMask) >>> 0;
-        else exact.push(slot);
+      let prev: TimeSlot | undefined;
+      for (let p = 1; p <= 14; p++) {
+        if (!(periods & (1 << (p - 1)))) continue;
+        if (prev && prev.endPeriod === p - 1) {
+          prev.endPeriod = p;
+        } else {
+          prev = { day, startPeriod: p, endPeriod: p, weekMask: weeks, weeksText: "", location: room };
+          exact.push(prev);
+        }
+      }
+      // Merge duplicate day/period/location records if multiple rows describe the same meeting
+      if (exact.length > 1) {
+        const merged: TimeSlot[] = [];
+        for (const slot of exact) {
+          const same = merged.find(
+            (s) => s.day === slot.day && s.startPeriod === slot.startPeriod &&
+              s.endPeriod === slot.endPeriod && s.location === slot.location
+          );
+          if (same) same.weekMask = (same.weekMask | slot.weekMask) >>> 0;
+          else merged.push(slot);
+        }
+        exact.length = 0;
+        exact.push(...merged);
       }
     }
     const description = String(row.sksj ?? "");
-    const slots = parseScheduleText(description, hasMasks ? "" : String(row.jxdd ?? ""),
-      hasMasks ? "" : room, hasMasks ? null : day, periods, weeks);
-    descriptions.set(JSON.stringify(slots), slots);
+    let slots: TimeSlot[];
+    if (hasMasks) {
+      const cacheKey = `${description}\0${weeks}`;
+      const cached = descriptionSlotCache.get(cacheKey);
+      if (cached) {
+        slots = cached;
+      } else {
+        slots = parseScheduleText(description, "", "", null, periods, weeks);
+        if (descriptionSlotCache.size < 4096) descriptionSlotCache.set(cacheKey, slots);
+      }
+    } else {
+      slots = parseScheduleText(description, String(row.jxdd ?? ""), room, day, periods, weeks);
+    }
+    descriptions.set(slotSignature(slots), slots);
   }
   // Retain any readable times that have no corresponding numeric record.
   const result = [...exact];

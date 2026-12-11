@@ -294,7 +294,7 @@ export function CourseDetailDrawer({
 
   return (
     <div
-      className="backdrop-enter fixed inset-0 z-40 flex justify-end bg-black/35 backdrop-blur-[2px]"
+      className="backdrop-enter fixed inset-0 z-40 flex justify-end bg-black/40"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -519,7 +519,7 @@ export function CourseDetailDrawer({
                             type="button"
                             onClick={() => !active && onSelectCourse(item.id)}
                             className={cn(
-                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-all cursor-pointer",
+                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer",
                               active
                                 ? "border-accent bg-accent-soft text-accent font-semibold"
                                 : "border-border bg-surface-subtle/50 text-secondary hover:border-accent/40 hover:text-foreground"

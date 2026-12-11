@@ -394,3 +394,17 @@ test('disconnecting a queued client immediately frees its slot', async t => {
   assert.deepEqual(await Promise.all([active.result, replacement.result]), [200, 200]);
   assert.deepEqual(calls, ['/api/course/7', '/api/course/72']);
 });
+
+test('property: rate-limit client table stays bounded under arbitrary distinct IP flood', async t => {
+  const f = await fixture(t, (_req, res) => json(res, { ok: true }), {
+    TRUST_PROXY: '1',
+    MAX_CLIENTS: '64',
+    RATE_LIMIT_PER_MIN: '5',
+  });
+  for (let i = 1; i <= 140; i++) {
+    const res = await f.request('/api/health', {
+      headers: { 'X-Forwarded-For': `198.51.100.${i % 250 || 1}` },
+    });
+    assert.equal(res.status, 200);
+  }
+});

@@ -72,6 +72,8 @@ cat >/etc/caddy/Caddyfile <<EOF
 
 yuanke-app.xyz {
 	bind ${ETH0_IP}
+	encode zstd gzip
+	header Cache-Control "public, max-age=300"
 	root * /var/www/yuanke-landing
 	file_server
 }
@@ -83,6 +85,7 @@ www.yuanke-app.xyz {
 
 api.yuanke-app.xyz {
 	bind ${ETH0_IP}
+	encode zstd gzip
 	reverse_proxy 127.0.0.1:8788
 }
 EOF

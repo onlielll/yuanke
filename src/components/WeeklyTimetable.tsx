@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DAYS, PERIOD_TIMES, courseColorMap, layoutDayBlocks, buildScheduleGridBlocks, focusForBlock, matchesGroupName, parityBadge, type GridBlock } from "@/lib/timetable";
+import { DAYS, PERIOD_TIMES, nextStableCourseColors, layoutDayBlocks, buildScheduleGridBlocks, focusForBlock, matchesGroupName, parityBadge, type GridBlock } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import type {
@@ -90,17 +90,11 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     map: new Map(),
   });
   const colors = React.useMemo(() => {
-    if (stableColorsRef.current.watchlistId !== schedule.watchlistId) {
-      stableColorsRef.current = {
-        watchlistId: schedule.watchlistId,
-        map: courseColorMap(schedule.entries),
-      };
-    } else {
-      const map = stableColorsRef.current.map;
-      for (const { code } of schedule.entries) {
-        if (!map.has(code)) map.set(code, map.size % 8);
-      }
-    }
+    stableColorsRef.current = nextStableCourseColors(
+      stableColorsRef.current,
+      schedule.watchlistId,
+      schedule.entries
+    );
     return stableColorsRef.current.map;
   }, [schedule.watchlistId, schedule.entries]);
 
@@ -317,7 +311,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                       type="button"
                       onClick={() => setSelectedDay(dayNum)}
                       className={cn(
-                        "flex flex-col items-center justify-center rounded-xl border py-2 text-xs transition-all",
+                        "flex flex-col items-center justify-center rounded-xl border py-2 text-xs transition-colors",
                         active
                           ? "border-accent bg-accent text-white font-semibold shadow-xs"
                           : "border-border bg-surface-subtle/60 text-foreground"
@@ -365,7 +359,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           onClick={() => focusBlock(block)}
                           style={coursePaletteStyle(colorIdx)}
                           className={cn(
-                            "flex w-full items-stretch gap-3 rounded-xl p-3 text-left transition-all cursor-pointer",
+                            "flex w-full items-stretch gap-3 rounded-xl p-3 text-left transition-colors cursor-pointer",
                             block.hasConflict
                               ? "course-card-conflict"
                               : block.slotMode === "picked"
@@ -557,11 +551,17 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           }
                           style={{ height: `${ROW_HEIGHT}px` }}
                           className={cn(
-                            "block w-full border-b border-border/50 text-left transition-colors",
+                            "group/cell relative flex w-full items-center justify-center border-b border-border/50 text-left transition-colors",
                             (onBrowseSlot || activeCode) && "hover:bg-accent-soft/35 cursor-pointer",
                             (pIdx === 3 || pIdx === 7 || pIdx === 9) && "period-band-divider"
                           )}
-                        />
+                        >
+                          {!activeCode && onBrowseSlot && (
+                            <span className="pointer-events-none select-none text-[10px] font-medium text-accent/70 opacity-0 transition-opacity duration-150 group-hover/cell:opacity-100">
+                              + 挑通识
+                            </span>
+                          )}
+                        </button>
                       ))}
 
                       {/* Course blocks (side-by-side columns when overlapping) */}
@@ -738,7 +738,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="backdrop-enter xl:hidden fixed inset-0 z-39 flex items-end bg-black/35 backdrop-blur-[2px]"
+            className="backdrop-enter xl:hidden fixed inset-0 z-39 flex items-end bg-black/40"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setActiveCode(null);
             }}

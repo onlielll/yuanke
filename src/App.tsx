@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { api, isTauriRuntime, onSyncProgress, openExternalSafe } from "@/lib/tauri";
+import { buildDisambiguatedPlanLabels } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import { onWebConnectionChange, hasWebJcourseKey } from "@/lib/webApi";
 import { refreshCommunityQueries, useWatchlistSchedule } from "@/lib/watchlistQueries";
@@ -188,16 +189,12 @@ export default function App() {
     );
   }, [watchlistsQuery.data]);
 
-  const planLabel = (plan: { id: string; name: string; termId?: string | null }) => {
-    const list = watchlistsQuery.data ?? [];
-    const sameName = list.filter((w) => w.name === plan.name);
-    if (sameName.length <= 1) return plan.name;
-    const termText = plan.termId ? plan.termId.replace("_", " 第") + "学期" : "未选学期";
-    const sameNameAndTerm = sameName.filter((w) => (w.termId || "") === (plan.termId || ""));
-    if (sameNameAndTerm.length <= 1) return `${plan.name}（${termText}）`;
-    const idx = sameNameAndTerm.findIndex((w) => w.id === plan.id) + 1;
-    return `${plan.name}（${termText} #${idx}）`;
-  };
+  const planLabels = React.useMemo(
+    () => buildDisambiguatedPlanLabels(watchlistsQuery.data ?? []),
+    [watchlistsQuery.data]
+  );
+  const planLabel = (plan: { id: string; name: string; termId?: string | null }) =>
+    planLabels.get(plan.id) ?? plan.name;
   const activeWatchlist = watchlistsQuery.data?.find((w) => w.id === activeWatchlistId) ?? null;
   React.useEffect(() => {
     try {
@@ -355,7 +352,7 @@ export default function App() {
                   onFocus={() => prefetchTab(item.id)}
                   onClick={() => navigate(item.id)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all duration-150 active:scale-[0.985] cursor-pointer",
+                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.985] cursor-pointer",
                     active
                       ? "bg-accent-soft text-accent font-semibold"
                       : "text-secondary hover:bg-black/5 dark:hover:bg-white/5 hover:text-foreground"
@@ -618,7 +615,7 @@ export default function App() {
         {/* Draggable macOS Title Bar / Mobile Header */}
         <header
           data-tauri-drag-region
-          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/75 px-3.5 lg:px-5 backdrop-blur-md"
+          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/95 px-3.5 lg:px-5"
         >
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -783,7 +780,7 @@ export default function App() {
         {/* Mobile Bottom Tab Bar */}
         <nav
           aria-label="主导航"
-          className="lg:hidden fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface/92 px-2 py-1.5 backdrop-blur-md pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+          className="lg:hidden fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-border bg-surface/96 px-2 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
         >
           {[
             { id: "watchlist" as const, label: "课表", icon: BookMarked, badge: null },

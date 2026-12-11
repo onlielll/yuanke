@@ -2,7 +2,7 @@
   "name": "sjtu-course-studio",
   "private": true,
   "version": "0.3.0",
-  "description": "开源跨平台 SJTU 选课评价桌面客户端（薄客户端 · 本地缓存 · 同课老师对比 · AI 总结与免 API 对比包）",
+  "description": "源课（YuanKe）— 上海交通大学开源跨平台选课排课与课程评价助手（Web / macOS / Windows）",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -23,7 +23,6 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.475.0",
-    "recharts": "^2.15.1",
     "tailwind-merge": "^3.0.1"
   },
   "devDependencies": {

@@ -147,9 +147,9 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <button
         ref={ref}
         className={cn(
-          "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-all duration-150 active:scale-[0.985] select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+          "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.985] select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
           variant === "primary" &&
-            "bg-accent text-white hover:brightness-110 active:brightness-95 shadow-[var(--shadow-control)]",
+            "bg-accent text-white hover:opacity-92 active:opacity-85 shadow-[var(--shadow-control),inset_0_1px_0_rgba(255,255,255,0.2)]",
           variant === "secondary" &&
             "bg-surface-subtle text-foreground hover:bg-surface-subtle/80 border border-border",
           variant === "outline" &&
@@ -216,7 +216,7 @@ export const Input = React.forwardRef<
   <input
     ref={ref}
     className={cn(
-      "h-8.5 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all disabled:opacity-50",
+      "h-8.5 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors disabled:opacity-50",
       className
     )}
     {...props}
@@ -231,7 +231,7 @@ export const Textarea = React.forwardRef<
   <textarea
     ref={ref}
     className={cn(
-      "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all disabled:opacity-50",
+      "w-full rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors disabled:opacity-50",
       className
     )}
     {...props}
@@ -247,7 +247,7 @@ export const Select = React.forwardRef<
     <select
       ref={ref}
       className={cn(
-        "h-8.5 w-full appearance-none rounded-lg border border-border bg-surface pl-3 pr-8 text-[13px] font-medium text-foreground focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-all cursor-pointer disabled:opacity-50",
+        "h-8.5 w-full appearance-none rounded-lg border border-border bg-surface pl-3 pr-8 text-[13px] font-medium text-foreground focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 transition-colors cursor-pointer disabled:opacity-50",
         className
       )}
       {...props}
@@ -347,7 +347,7 @@ export function Modal({
 
   return (
     <div
-      className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[3px] p-2 sm:p-5"
+      className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/48 p-2 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

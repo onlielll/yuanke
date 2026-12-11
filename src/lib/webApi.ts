@@ -1079,7 +1079,7 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
     fetchedAt: reparsed ? existing?.fetchedAt ?? existing?.updatedAt : nowIso(),
     installedUpdatedAt: version,
   };
-  return transact(STORE_CATALOG, "readwrite", tx => {
+  const savedCatalog = await transact(STORE_CATALOG, "readwrite", tx => {
     const store = tx.objectStore(STORE_CATALOG);
     const read = store.get(termId);
     let saved: StoredCatalog = catalog;
@@ -1094,6 +1094,8 @@ async function syncTerm(termId: string, force: boolean, signal: AbortSignal): Pr
     };
     return () => saved;
   });
+  catalogMemCache.set(termId, indexCatalog(savedCatalog, dbPromise));
+  return savedCatalog;
 }
 
 function syncCatalog(termId: string, force: boolean, signal?: AbortSignal) {
@@ -1101,9 +1103,85 @@ function syncCatalog(termId: string, force: boolean, signal?: AbortSignal) {
     sharedSignal => syncTerm(termId, force, sharedSignal));
 }
 
+interface IndexedCatalog {
+  db: Promise<IDBDatabase> | null;
+  catalog: StoredCatalog;
+  byCode: Map<string, CatalogLesson[]>;
+  byGroup: Map<string, CatalogLesson[]>;
+  groups: CatalogGroupOption[];
+  jxbToCode: Map<string, string>;
+  searchHaystacks: string[];
+}
+
+const catalogMemCache = new Map<string, IndexedCatalog>();
+
+function indexCatalog(catalog: StoredCatalog, db: Promise<IDBDatabase> | null): IndexedCatalog {
+  const byCode = new Map<string, CatalogLesson[]>();
+  const byGroup = new Map<string, CatalogLesson[]>();
+  const groupStats = new Map<string, { lessons: number; codes: Set<string> }>();
+  const jxbToCode = new Map<string, string>();
+  const searchHaystacks = new Array<string>(catalog.lessons.length);
+
+  for (let i = 0; i < catalog.lessons.length; i++) {
+    const l = catalog.lessons[i];
+    jxbToCode.set(l.jxbId, l.code);
+    const codeArr = byCode.get(l.code);
+    if (codeArr) codeArr.push(l);
+    else byCode.set(l.code, [l]);
+
+    const groupNames = catalogGroupNames(l.jxbzc);
+    for (let g = 0; g < groupNames.length; g++) {
+      const name = groupNames[g];
+      const grpArr = byGroup.get(name);
+      if (grpArr) grpArr.push(l);
+      else byGroup.set(name, [l]);
+      let st = groupStats.get(name);
+      if (!st) {
+        st = { lessons: 0, codes: new Set<string>() };
+        groupStats.set(name, st);
+      }
+      st.lessons += 1;
+      st.codes.add(l.code);
+    }
+
+    searchHaystacks[i] =
+      `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.courseNature} ${l.note}`.toLowerCase();
+  }
+
+  const groups = Array.from(groupStats.entries())
+    .map(([name, v]) => ({ name, lessonCount: v.lessons, courseCount: v.codes.size }))
+    .sort((a, b) => b.courseCount - a.courseCount);
+
+  return { db, catalog, byCode, byGroup, groups, jxbToCode, searchHaystacks };
+}
+
+async function getIndexedCatalog(termId: string): Promise<IndexedCatalog | null> {
+  const mem = catalogMemCache.get(termId);
+  if (mem && mem.db === dbPromise && currentCatalog(mem.catalog)) {
+    return mem;
+  }
+  const cached = await getCachedCatalog(termId);
+  if (!cached) {
+    catalogMemCache.delete(termId);
+    return null;
+  }
+  const indexed = indexCatalog(cached, dbPromise);
+  catalogMemCache.set(termId, indexed);
+  return indexed;
+}
+
 async function getCachedCatalog(termId: string): Promise<StoredCatalog | null> {
+  const mem = catalogMemCache.get(termId);
+  if (mem && mem.db === dbPromise && currentCatalog(mem.catalog)) {
+    return mem.catalog;
+  }
   const cached = await idbGet<StoredCatalog>(STORE_CATALOG, termId);
-  if (!cached?.rawRows || currentCatalog(cached)) return cached;
+  if (!cached?.rawRows || currentCatalog(cached)) {
+    if (cached && currentCatalog(cached)) {
+      catalogMemCache.set(termId, indexCatalog(cached, dbPromise));
+    }
+    return cached;
+  }
   return syncCatalog(termId, false);
 }
 
@@ -1299,6 +1377,7 @@ export const webApi = {
       return () => {};
     });
     if (scope === "all") {
+      catalogMemCache.clear();
       localStorage.removeItem(LS_SYNCED_CODES);
       localStorage.removeItem(INDEX_KEY);
     }
@@ -1940,47 +2019,64 @@ export const webApi = {
   },
 
   async listCatalogGroups(termId: string, query?: string | null): Promise<CatalogGroupOption[]> {
-    const data = await getCachedCatalog(termId);
-    if (!data) return [];
+    const indexed = await getIndexedCatalog(termId);
+    if (!indexed) return [];
     const q = (query || "").trim().toLowerCase();
-    const map = new Map<string, { lessons: number; codes: Set<string> }>();
-    for (const l of data.lessons) {
-      for (const name of catalogGroupNames(l.jxbzc)) {
-        if (q && !name.toLowerCase().includes(q)) continue;
-        const cur = map.get(name) ?? { lessons: 0, codes: new Set() };
-        cur.lessons += 1;
-        cur.codes.add(l.code);
-        map.set(name, cur);
+    if (!q) return indexed.groups.slice(0, 60);
+    const out: CatalogGroupOption[] = [];
+    for (let i = 0; i < indexed.groups.length; i++) {
+      const g = indexed.groups[i];
+      if (g.name.toLowerCase().includes(q)) {
+        out.push(g);
+        if (out.length >= 60) break;
       }
     }
-    return Array.from(map.entries())
-      .map(([name, v]) => ({ name, lessonCount: v.lessons, courseCount: v.codes.size }))
-      .sort((a, b) => b.courseCount - a.courseCount)
-      .slice(0, 60);
+    return out;
   },
 
   async queryCatalogLessons(input: CatalogQueryInput): Promise<CatalogQueryResult> {
-    const data = await getCachedCatalog(input.termId);
-    if (!data) return { items: [], total: 0 };
+    const indexed = await getIndexedCatalog(input.termId);
+    if (!indexed) return { items: [], total: 0 };
     const q = (input.query || "").trim().toLowerCase();
     const nat = (input.nature || "").trim();
     const grp = (input.groupName || "").trim();
     const code = (input.code || "").trim().toUpperCase();
 
-    const filtered = data.lessons.filter((l) => {
-      if (code && l.code !== code) return false;
-      if (nat && !l.courseNature.includes(nat)) return false;
-      if (grp && !catalogGroupNames(l.jxbzc).includes(grp)) return false;
-      if (input.onlyRequired && !l.courseNature.includes("必修")) return false;
-      if (q) {
-        const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.courseNature} ${l.note}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
     const offset = input.offset ?? 0;
     const limit = input.limit ?? 40;
+
+    // O(1) indexed narrow candidate pool when filtering by exact code or group
+    if (code || grp) {
+      const pool = code
+        ? (indexed.byCode.get(code) ?? [])
+        : (indexed.byGroup.get(grp) ?? []);
+      const filtered: CatalogLesson[] = [];
+      for (let i = 0; i < pool.length; i++) {
+        const l = pool[i];
+        if (code && l.code !== code) continue;
+        if (nat && !l.courseNature.includes(nat)) continue;
+        if (grp && !catalogGroupNames(l.jxbzc).includes(grp)) continue;
+        if (input.onlyRequired && !l.courseNature.includes("必修")) continue;
+        if (q) {
+          const hay = `${l.code} ${l.name} ${l.mainTeacher} ${l.teachers} ${l.department} ${l.courseNature} ${l.note}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        filtered.push(l);
+      }
+      return { items: filtered.slice(offset, offset + limit), total: filtered.length };
+    }
+
+    const lessons = indexed.catalog.lessons;
+    const hays = indexed.searchHaystacks;
+    const filtered: CatalogLesson[] = [];
+    for (let i = 0; i < lessons.length; i++) {
+      const l = lessons[i];
+      if (nat && !l.courseNature.includes(nat)) continue;
+      if (input.onlyRequired && !l.courseNature.includes("必修")) continue;
+      if (q && !hays[i].includes(q)) continue;
+      filtered.push(l);
+    }
+
     return {
       items: filtered.slice(offset, offset + limit),
       total: filtered.length,
@@ -1996,10 +2092,10 @@ export const webApi = {
   }): Promise<WatchlistDetail> {
     const previous = params.replaceExisting
       ? (await loadWatchlists()).find(plan => plan.id === params.watchlistId) : undefined;
-    const data = await getCachedCatalog(params.termId);
+    const indexed = await getIndexedCatalog(params.termId);
+    const data = indexed?.catalog ?? null;
     const codes = new Set<string>();
-    for (const l of data?.lessons ?? []) {
-      if (!catalogGroupNames(l.jxbzc).includes(params.groupName)) continue;
+    for (const l of indexed?.byGroup.get(params.groupName) ?? []) {
       if (
         l.courseNature.includes("必修") ||
         (params.includeLimitedElective && l.courseNature.includes("限选"))
@@ -2016,9 +2112,8 @@ export const webApi = {
         }
         plan.codes = plan.codes.filter(c => codes.has(c.code));
         const keptCodes = new Set(plan.codes.map(c => c.code));
-        const lessons = new Map(data!.lessons.map(l => [l.jxbId, l.code]));
         const validPicks = Object.entries(plan.picks[params.termId] ?? {}).filter(([code, id]) =>
-          keptCodes.has(code) && lessons.get(data!.legacyPickIds?.[id] ?? id) === code);
+          keptCodes.has(code) && indexed!.jxbToCode.get(data!.legacyPickIds?.[id] ?? id) === code);
         plan.picks = validPicks.length ? { [params.termId]: Object.fromEntries(validPicks) } : {};
       } else if (plan.termId && plan.termId !== params.termId) {
         throw new Error("只能追加同一学期的课程。请切换学期，或为新学期另建一个方案。");
@@ -2051,16 +2146,12 @@ export const webApi = {
     const found = list.find((w) => w.id === watchlistId);
     if (!found) throw new Error("这个方案已移除，请重新选择课表。");
     const targetTerm = termId || found.termId || "";
-    const catalogData = targetTerm ? await getCachedCatalog(targetTerm) : null;
+    const indexed = targetTerm ? await getIndexedCatalog(targetTerm) : null;
+    const catalogData = indexed?.catalog ?? null;
     const allCourses = await getAllCachedCourses();
     const planPicks = found.picks[targetTerm] ?? {};
 
-    const lessonsByCode = new Map<string, CatalogLesson[]>();
-    for (const l of catalogData?.lessons ?? []) {
-      const arr = lessonsByCode.get(l.code) ?? [];
-      arr.push(l);
-      lessonsByCode.set(l.code, arr);
-    }
+    const lessonsByCode = indexed?.byCode ?? new Map<string, CatalogLesson[]>();
 
     const coursesByCode = new Map<string, CourseItem[]>();
     for (const c of allCourses) {

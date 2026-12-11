@@ -76,7 +76,7 @@ export function RatingDistributionBars({ rating }: { rating: RatingInfo }) {
             <div className="h-2.5 overflow-hidden rounded-full bg-surface-subtle">
               <div
                 className={cn(
-                  "h-full rounded-full transition-all duration-300",
+                  "h-full rounded-full transition-[width] duration-300",
                   star >= 4 ? "bg-ok" : star === 3 ? "bg-warn" : "bg-bad"
                 )}
                 style={{ width: `${pct}%` }}

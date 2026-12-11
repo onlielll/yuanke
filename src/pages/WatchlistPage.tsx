@@ -491,7 +491,7 @@ export function WatchlistPage({
           </div>
           <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle">
             <div
-              className="h-full rounded-full bg-accent transition-all duration-200"
+              className="h-full rounded-full bg-accent transition-[width] duration-200"
               style={{
                 width: `${syncProgress.total > 0 ? Math.round((syncProgress.current / syncProgress.total) * 100) : 0}%`,
               }}
@@ -553,11 +553,14 @@ export function WatchlistPage({
             <button
               type="button"
               onClick={() => openImportDialog("catalog", true)}
-              className="flex flex-col items-start gap-1 rounded-xl border border-accent/40 bg-accent-soft/50 p-4 text-left transition-all hover:border-accent hover:bg-accent-soft/80 cursor-pointer"
+              className="group relative flex flex-col items-start gap-1 rounded-xl border border-accent/40 bg-accent-soft/45 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent hover:bg-accent-soft/75 cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-accent">
-                <GraduationCap className="h-4 w-4" />
-                按专业一键载入（推荐）
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-accent">
+                  <GraduationCap className="h-4 w-4" />
+                  按专业一键载入（推荐）
+                </div>
+                <span className="font-mono text-[10px] font-semibold text-accent/60">01</span>
               </div>
               <p className="text-[11.5px] leading-relaxed text-secondary">
                 选择你的学院与专业，查看本学期的推荐课表
@@ -568,11 +571,14 @@ export function WatchlistPage({
               <button
                 type="button"
                 onClick={() => openImportDialog("jw")}
-                className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+                className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
               >
-                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <Upload className="h-4 w-4 text-accent" />
-                  从交大教务系统读取
+                <div className="flex w-full items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <Upload className="h-4 w-4 text-accent" />
+                    从交大教务系统读取
+                  </div>
+                  <span className="font-mono text-[10px] font-semibold text-muted/60">02</span>
                 </div>
                 <p className="text-[11.5px] leading-relaxed text-muted">
                   在内置教务窗口中打开已选或推荐课表，一键读取全部课号
@@ -583,11 +589,14 @@ export function WatchlistPage({
             <button
               type="button"
               onClick={() => openImportDialog("paste")}
-              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+              className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <List className="h-4 w-4 text-accent" />
-                {desktop ? "粘贴课表文本 / 导入文件" : "粘贴课号"}
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <List className="h-4 w-4 text-accent" />
+                  {desktop ? "粘贴课表文本 / 导入文件" : "粘贴课号"}
+                </div>
+                <span className="font-mono text-[10px] font-semibold text-muted/60">{desktop ? "03" : "02"}</span>
               </div>
               <p className="text-[11.5px] leading-relaxed text-muted">
                 {desktop ? "直接粘贴整段课表文字，或导入教务导出的 .xlsx / .csv 文件" : "粘贴课号或包含课号的课表文本"}
@@ -597,11 +606,14 @@ export function WatchlistPage({
             <button
               type="button"
               onClick={onGoSearch}
-              className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-all hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
+              className="group relative flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/50 p-4 text-left transition-[background-color,border-color,transform] duration-150 hover:-translate-y-0.5 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Search className="h-4 w-4 text-accent" />
-                浏览全校开课与自由检索
+              <div className="flex w-full items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                  <Search className="h-4 w-4 text-accent" />
+                  浏览全校开课与自由检索
+                </div>
+                <span className="font-mono text-[10px] font-semibold text-muted/60">{desktop ? "04" : "03"}</span>
               </div>
               <p className="text-[11.5px] leading-relaxed text-muted">
                 按课号、课名、院系或教师搜索全校课程并逐门加入方案

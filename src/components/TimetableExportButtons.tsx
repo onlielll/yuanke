@@ -58,9 +58,17 @@ export function TimetableExportButtons({
       );
       Object.assign(menu.style, { left: `${left}px`, top: `${top}px`, width: `${width}px` });
     };
+    let raf = 0;
+    const schedulePosition = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        position();
+      });
+    };
     position();
     menu.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
-    const observer = new ResizeObserver(position);
+    const observer = new ResizeObserver(schedulePosition);
     observer.observe(menu);
     if (sidebar) observer.observe(sidebar);
     const outside = (event: PointerEvent) => {
@@ -72,14 +80,15 @@ export function TimetableExportButtons({
         closeMenu();
       }
     };
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
+    window.addEventListener("resize", schedulePosition, { passive: true });
+    window.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", keydown);
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", schedulePosition, true);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", keydown);
     };
@@ -165,7 +174,7 @@ export function TimetableExportButtons({
         aria-expanded={open}
         aria-haspopup="menu"
         className={cn(
-          "inline-flex h-8.5 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 text-[13px] font-medium transition-all duration-150 select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none",
+          "inline-flex h-8.5 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 text-[13px] font-medium transition-colors duration-150 select-none cursor-pointer disabled:opacity-40 disabled:pointer-events-none",
           open
             ? "border-accent/40 bg-accent-soft text-accent"
             : "border-border bg-surface-subtle text-foreground hover:bg-surface-subtle/80"

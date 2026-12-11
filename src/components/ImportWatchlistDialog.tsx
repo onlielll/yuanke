@@ -380,7 +380,7 @@ export function ImportWatchlistDialog({
                 setInfo(null);
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-all cursor-pointer whitespace-nowrap",
+                "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                 active
                   ? "bg-surface text-foreground shadow-xs"
                   : "text-muted hover:text-foreground"

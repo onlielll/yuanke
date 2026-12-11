@@ -175,7 +175,7 @@ export function ExportDialog({
           type="button"
           onClick={() => setTab("ai_pack")}
           className={cn(
-            "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-all",
+            "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-colors",
             tab === "ai_pack"
               ? "bg-surface text-foreground shadow-xs"
               : "text-muted hover:text-foreground"
@@ -188,7 +188,7 @@ export function ExportDialog({
           type="button"
           onClick={() => setTab("excel")}
           className={cn(
-            "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-all",
+            "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium cursor-pointer transition-colors",
             tab === "excel"
               ? "bg-surface text-foreground shadow-xs"
               : "text-muted hover:text-foreground"

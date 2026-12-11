@@ -1,5 +1,5 @@
 import type { OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "@/types/ipc";
-import { slotsOverlap } from "./scheduleEngine.ts";
+import { addSlotsToBoard, lessonConflictsWithBoard, slotsOverlap } from "./scheduleEngine.ts";
 
 export const DAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export const PERIOD_TIMES = [
@@ -115,6 +115,62 @@ export function courseColorMap(entries: ScheduleCourseEntry[]) {
   return colors;
 }
 
+export function nextStableCourseColors(
+  prev: { watchlistId: string; map: Map<string, number> },
+  watchlistId: string,
+  entries: Array<{ code: string }>
+): { watchlistId: string; map: Map<string, number> } {
+  if (prev.watchlistId !== watchlistId) {
+    const map = new Map<string, number>();
+    for (const { code } of entries) {
+      if (!map.has(code)) map.set(code, map.size % 8);
+    }
+    return { watchlistId, map };
+  }
+  const map = prev.map;
+  for (const { code } of entries) {
+    if (!map.has(code)) map.set(code, map.size % 8);
+  }
+  return prev;
+}
+
+export function buildDisambiguatedPlanLabels(
+  plans: Array<{ id: string; name: string; termId?: string | null }>
+): Map<string, string> {
+  const byName = new Map<string, number>();
+  const byNameTerm = new Map<string, Array<string>>();
+  for (const p of plans) {
+    byName.set(p.name, (byName.get(p.name) ?? 0) + 1);
+    const ntKey = `${p.name}\0${p.termId || ""}`;
+    const arr = byNameTerm.get(ntKey);
+    if (arr) arr.push(p.id);
+    else byNameTerm.set(ntKey, [p.id]);
+  }
+  const labels = new Map<string, string>();
+  const used = new Set<string>();
+  for (const p of plans) {
+    let label = p.name;
+    if ((byName.get(p.name) ?? 0) > 1) {
+      const termText = p.termId ? p.termId.replace("_", " 第") + "学期" : "未选学期";
+      const sameTerm = byNameTerm.get(`${p.name}\0${p.termId || ""}`) ?? [];
+      if (sameTerm.length <= 1) {
+        label = `${p.name}（${termText}）`;
+      } else {
+        const idx = sameTerm.indexOf(p.id) + 1;
+        label = `${p.name}（${termText} #${idx}）`;
+      }
+    }
+    if (used.has(label)) {
+      let suffix = 2;
+      while (used.has(`${label} #${suffix}`)) suffix++;
+      label = `${label} #${suffix}`;
+    }
+    used.add(label);
+    labels.set(p.id, label);
+  }
+  return labels;
+}
+
 function slotKey(s: TimeSlot): string {
   return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
 }
@@ -147,7 +203,7 @@ function pushMergedBlocks(
 ) {
   const grouped = new Map<string, GridBlock>();
   for (const slot of slots) {
-    const key = JSON.stringify([keyPrefix, slot.day, slot.startPeriod, slot.endPeriod, slot.location]);
+    const key = `${keyPrefix}\0${slot.day}\0${slot.startPeriod}\0${slot.endPeriod}\0${slot.location}`;
     const block = grouped.get(key);
     if (block) {
       block.weekMask = (block.weekMask | slot.weekMask) >>> 0;
@@ -165,7 +221,7 @@ function pushMergedBlocks(
  */
 export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, activeCode?: string | null): GridBlock[] {
   const blocks: GridBlock[] = [];
-  const occupiedSlots: TimeSlot[] = [];
+  const occupiedBoard = new Uint32Array(98);
   const multiPending: Array<{
     entry: ScheduleCourseEntry;
     candidates: OfferedClassView[];
@@ -176,7 +232,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
     const picked = entry.offeredClasses.find((c) => c.picked);
     if (picked) {
       if (!picked.lesson.timeSlots.length) continue;
-      occupiedSlots.push(...picked.lesson.timeSlots);
+      addSlotsToBoard(occupiedBoard, picked.lesson.timeSlots);
       pushMergedBlocks(blocks,
         {
           code: entry.code,
@@ -211,7 +267,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
           candidateClasses.length === 1
             ? rep.lesson.mainTeacher || rep.lesson.teachers || null
             : null;
-        occupiedSlots.push(...rep.lesson.timeSlots);
+        addSlotsToBoard(occupiedBoard, rep.lesson.timeSlots);
         pushMergedBlocks(blocks,
           {
             code: entry.code,
@@ -235,21 +291,20 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
   }
 
   for (const item of multiPending) {
-    const hasOccupiedConflict = (cls: OfferedClassView) =>
-      cls.conflictsWith.length > 0 ||
-      cls.lesson.timeSlots.some((s) => occupiedSlots.some((o) => slotsOverlap(s, o)));
-    const sorted = [...item.candidates].sort((a, b) => {
-      const aConf = hasOccupiedConflict(a) ? 1 : 0;
-      const bConf = hasOccupiedConflict(b) ? 1 : 0;
-      if (aConf !== bConf) return aConf - bConf;
-      const aScore = a.matchedCourse?.rating.score ?? 0;
-      const bScore = b.matchedCourse?.rating.score ?? 0;
-      if (bScore !== aScore) return bScore - aScore;
-      return (b.matchedCourse?.rating.count ?? 0) - (a.matchedCourse?.rating.count ?? 0);
+    const ranked = item.candidates.map((cls) => ({
+      cls,
+      conflict: cls.conflictsWith.length > 0 || lessonConflictsWithBoard(cls.lesson, occupiedBoard) ? 1 : 0,
+      score: cls.matchedCourse?.rating.score ?? 0,
+      count: cls.matchedCourse?.rating.count ?? 0,
+    }));
+    ranked.sort((a, b) => {
+      if (a.conflict !== b.conflict) return a.conflict - b.conflict;
+      if (b.score !== a.score) return b.score - a.score;
+      return b.count - a.count;
     });
-    const preview = sorted[0];
+    const preview = ranked[0]?.cls;
     if (!preview) continue;
-    occupiedSlots.push(...preview.lesson.timeSlots);
+    addSlotsToBoard(occupiedBoard, preview.lesson.timeSlots);
     const addCandidate = (candidate: OfferedClassView, isAlternative: boolean) => {
       const teacher = candidate.lesson.mainTeacher || candidate.lesson.teachers;
       const label = isAlternative ? "备选时段" : `${item.candidates.length} 个班次可选`;
@@ -272,7 +327,8 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
     addCandidate(preview, false);
     if (activeCode === item.entry.code) {
       const seen = new Set([preview.lesson.timeSlots.map(slotKey).sort().join("|")]);
-      for (const candidate of sorted.slice(1)) {
+      for (let i = 1; i < ranked.length; i++) {
+        const candidate = ranked[i].cls;
         const pattern = candidate.lesson.timeSlots.map(slotKey).sort().join("|");
         if (seen.has(pattern)) continue;
         addCandidate(candidate, true);

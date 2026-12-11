@@ -95,11 +95,113 @@ export function isUnrecognizedCourse(entry: ScheduleCourseEntry): boolean {
   return entry.offeredClasses.length === 0 && (!entry.courseName || entry.courseName === entry.code);
 }
 
+export type OccupancyBoard = Uint32Array;
+
+export function buildOccupancyBoard(
+  occupied: Array<{ day: number; startPeriod: number; endPeriod: number; weekMask: number }>
+): OccupancyBoard {
+  const board = new Uint32Array(98);
+  for (let i = 0; i < occupied.length; i++) {
+    const s = occupied[i];
+    const mask = s.weekMask >>> 0;
+    if (!mask || s.day < 1 || s.day > 7) continue;
+    const base = (s.day - 1) * 14;
+    const start = s.startPeriod < 1 ? 1 : s.startPeriod;
+    const end = s.endPeriod > 14 ? 14 : s.endPeriod;
+    for (let p = start; p <= end; p++) {
+      board[base + p - 1] = (board[base + p - 1] | mask) >>> 0;
+    }
+  }
+  return board;
+}
+
+export function addSlotsToBoard(
+  board: OccupancyBoard,
+  slots: Array<{ day: number; startPeriod: number; endPeriod: number; weekMask: number }>
+): void {
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    const mask = s.weekMask >>> 0;
+    if (!mask || s.day < 1 || s.day > 7) continue;
+    const base = (s.day - 1) * 14;
+    const start = s.startPeriod < 1 ? 1 : s.startPeriod;
+    const end = s.endPeriod > 14 ? 14 : s.endPeriod;
+    for (let p = start; p <= end; p++) {
+      board[base + p - 1] = (board[base + p - 1] | mask) >>> 0;
+    }
+  }
+}
+
+export function lessonConflictsWithBoard(lesson: CatalogLesson, board: OccupancyBoard): boolean {
+  const slots = lesson.timeSlots;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    const mask = s.weekMask >>> 0;
+    if (!mask || s.day < 1 || s.day > 7) continue;
+    const base = (s.day - 1) * 14;
+    const start = s.startPeriod < 1 ? 1 : s.startPeriod;
+    const end = s.endPeriod > 14 ? 14 : s.endPeriod;
+    for (let p = start; p <= end; p++) {
+      if ((board[base + p - 1] & mask) !== 0) return true;
+    }
+  }
+  return false;
+}
+
+export function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): boolean {
+  const code = lesson.code.toUpperCase();
+  const nature = lesson.courseNature || "";
+  const isExplicitGened = /(通识|公选|公共选修|新生研讨)/.test(nature);
+  if (/必修/.test(nature) && !isExplicitGened) {
+    return false;
+  }
+  const hay = `${nature} ${lesson.department} ${lesson.note} ${lesson.name}`;
+  if (moduleKey === "人文学科" || moduleKey === "艺术修养（2022）" || moduleKey === "中华优秀传统文化（2022）") {
+    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
+      return false;
+    }
+    return (
+      /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA)/.test(code) ||
+      /(人文|艺术|历史|哲学|文学|音乐|媒体|艺术设计|工业设计|视觉设计|服装设计|设计思维|建筑美学|影视|外语|语言|文化|审美)/.test(hay)
+    );
+  }
+  if (moduleKey === "社会科学") {
+    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
+      return false;
+    }
+    return (
+      /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
+      /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)
+    );
+  }
+  if (moduleKey === "自然科学") {
+    return (
+      /^(MATH|PHYS|CHEM|BIO|LIFE|ASTR|GEO|OCEA|STAT)/.test(code) ||
+      /(自然|物理|化学|生物|生命|天文|数学|海洋|地球|药学|医学|农生)/.test(hay)
+    );
+  }
+  if (moduleKey === "工程科学与技术") {
+    return (
+      /^(CS|EE|ME|AE|CE|SE|MSE|AI|IS|ENGR)/.test(code) ||
+      /(工程|信息|计算机|电子|机械|材料|航空|船舶|能源|环境|人工智能)/.test(hay)
+    );
+  }
+  return hay.includes(moduleKey);
+}
+
 export function lessonConflictsWithSlots(
   lesson: CatalogLesson,
   occupied: Array<{ day: number; startPeriod: number; endPeriod: number; weekMask: number }>
 ): boolean {
-  return lesson.timeSlots.some((slot) => occupied.some((other) => slotsOverlap(slot, other)));
+  const slots = lesson.timeSlots;
+  if (slots.length === 0 || occupied.length === 0) return false;
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    for (let j = 0; j < occupied.length; j++) {
+      if (slotsOverlap(slot, occupied[j])) return true;
+    }
+  }
+  return false;
 }
 
 export function collectOccupiedSlots(entries: ScheduleCourseEntry[]): TimeSlot[] {
@@ -129,8 +231,116 @@ export function collectOccupiedSlots(entries: ScheduleCourseEntry[]): TimeSlot[]
   return result;
 }
 
+interface CompiledCandidate {
+  offered: OfferedClassView;
+  cells: Uint8Array;
+  masks: Uint32Array;
+  early8: number;
+  hasUnknownTime: boolean;
+  oddAmMask: number;
+  oddPmMask: number;
+  evenAmMask: number;
+  evenPmMask: number;
+  oddDayPeriods: Uint16Array;
+  evenDayPeriods: Uint16Array;
+}
+
+function compileCandidate(offered: OfferedClassView): CompiledCandidate {
+  const cellMap = new Uint32Array(98);
+  let nonZero = 0;
+  let early8 = 0;
+  let oddAmMask = 0;
+  let oddPmMask = 0;
+  let evenAmMask = 0;
+  let evenPmMask = 0;
+  const oddDayPeriods = new Uint16Array(7);
+  const evenDayPeriods = new Uint16Array(7);
+
+  for (const s of offered.lesson.timeSlots) {
+    const mask = s.weekMask >>> 0;
+    if (s.startPeriod <= 2) early8 += 1;
+    if (s.day >= 1 && s.day <= 7) {
+      const dIdx = s.day - 1;
+      const base = dIdx * 14;
+      const start = s.startPeriod < 1 ? 1 : s.startPeriod;
+      const end = s.endPeriod > 14 ? 14 : s.endPeriod;
+      if (mask) {
+        for (let p = start; p <= end; p++) {
+          const idx = base + p - 1;
+          if (cellMap[idx] === 0) nonZero++;
+          cellMap[idx] = (cellMap[idx] | mask) >>> 0;
+        }
+      }
+      const periodBits = ((1 << (end - start + 1)) - 1) << (start - 1);
+      if (mask & 0x55555555) {
+        if (s.day <= 5) {
+          if (s.startPeriod <= 5) oddAmMask |= 1 << dIdx;
+          if (s.endPeriod >= 6 && s.startPeriod <= 10) oddPmMask |= 1 << dIdx;
+        }
+        oddDayPeriods[dIdx] |= periodBits;
+      }
+      if (mask & 0xaaaaaaaa) {
+        if (s.day <= 5) {
+          if (s.startPeriod <= 5) evenAmMask |= 1 << dIdx;
+          if (s.endPeriod >= 6 && s.startPeriod <= 10) evenPmMask |= 1 << dIdx;
+        }
+        evenDayPeriods[dIdx] |= periodBits;
+      }
+    }
+  }
+
+  const cells = new Uint8Array(nonZero);
+  const masks = new Uint32Array(nonZero);
+  let k = 0;
+  for (let i = 0; i < 98; i++) {
+    if (cellMap[i] !== 0) {
+      cells[k] = i;
+      masks[k] = cellMap[i];
+      k++;
+    }
+  }
+
+  return {
+    offered,
+    cells,
+    masks,
+    early8,
+    hasUnknownTime: offered.lesson.timeSlots.length === 0,
+    oddAmMask,
+    oddPmMask,
+    evenAmMask,
+    evenPmMask,
+    oddDayPeriods,
+    evenDayPeriods,
+  };
+}
+
+function popcount5(v: number): number {
+  let c = 0;
+  let x = v & 0x1f;
+  while (x) {
+    x &= x - 1;
+    c++;
+  }
+  return c;
+}
+
+function streakPenaltyForBits(bits: number): number {
+  let streak = 0;
+  let penalty = 0;
+  for (let p = 0; p < 14; p++) {
+    if ((bits & (1 << p)) !== 0) {
+      streak++;
+      if (streak >= 4) penalty += 0.5;
+    } else {
+      streak = 0;
+    }
+  }
+  return penalty;
+}
+
 /**
- * Automatic non-conflicting timetable generator (backtracking with pruning).
+ * Automatic non-conflicting timetable generator (L1-cache Uint32Array bitmask backtracking).
  * Generates up to `maxResults` ranked schedules.
  */
 export function generateAutoSchedules(
@@ -140,25 +350,24 @@ export function generateAutoSchedules(
   maxResults = 5,
   maxNodes = 12000
 ): AutoScheduleResult {
-  // Initialize occupied slots with already-picked classes NOT in selectedCodes so new plans never clash with kept classes
-  const kept: Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }> = [];
-  const fixedOccupiedSlots: TimeSlot[] = [];
+  // Initialize L1-cache bitmask board with already-picked classes NOT in selectedCodes
+  const kept: Array<{ entry: ScheduleCourseEntry; compiled: CompiledCandidate }> = [];
+  const board = new Uint32Array(98);
   for (const e of entries) {
     if (selectedCodes.has(e.code)) continue;
     const picked = e.offeredClasses.find((c) => c.picked);
     if (picked) {
-      if (lessonConflictsWithSlots(picked.lesson, fixedOccupiedSlots)) return { status: "conflict", plans: [] };
-      kept.push({ entry: e, offered: picked });
-      fixedOccupiedSlots.push(...picked.lesson.timeSlots);
+      if (lessonConflictsWithBoard(picked.lesson, board)) return { status: "conflict", plans: [] };
+      kept.push({ entry: e, compiled: compileCandidate(picked) });
+      addSlotsToBoard(board, picked.lesson.timeSlots);
     }
   }
 
   const activeEntries = entries
     .filter((e) => selectedCodes.has(e.code) && e.offeredClasses.length > 0)
     .map((e) => {
-      // Keep only classes compatible with the retained picks.
       const viable = e.offeredClasses.filter(
-        (c) => !lessonConflictsWithSlots(c.lesson, fixedOccupiedSlots)
+        (c) => !lessonConflictsWithBoard(c.lesson, board)
       );
       const sorted = [...viable].sort((a, b) => {
         if (a.picked !== b.picked) return a.picked ? -1 : 1;
@@ -168,7 +377,7 @@ export function generateAutoSchedules(
         return (b.matchedCourse?.rating.count ?? 0) - (a.matchedCourse?.rating.count ?? 0);
       });
       // Deduplicate identical time-slot patterns, keeping highest-rated teacher per slot pattern
-      const byPattern = new Map<string, OfferedClassView>();
+      const byPattern = new Map<string, CompiledCandidate>();
       for (const c of sorted) {
         const key =
           c.lesson.timeSlots
@@ -176,7 +385,7 @@ export function generateAutoSchedules(
             .sort()
             .join("|") || c.lesson.jxbId;
         if (!byPattern.has(key)) {
-          byPattern.set(key, c);
+          byPattern.set(key, compileCandidate(c));
         }
       }
       return {
@@ -184,7 +393,6 @@ export function generateAutoSchedules(
         candidates: Array.from(byPattern.values()),
       };
     })
-    // Order by fewest candidates first for fast backtracking pruning
     .sort((a, b) => a.candidates.length - b.candidates.length);
 
   if (!selectedCodes.size || activeEntries.length !== selectedCodes.size) {
@@ -194,9 +402,8 @@ export function generateAutoSchedules(
     return { status: "conflict", plans: [] };
   }
 
-  const solutions: Array<Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }>> = [];
-  const chosen: Array<{ entry: ScheduleCourseEntry; offered: OfferedClassView }> = [];
-  const occupiedSlots: TimeSlot[] = [...fixedOccupiedSlots];
+  const solutions: Array<Array<{ entry: ScheduleCourseEntry; compiled: CompiledCandidate }>> = [];
+  const chosen: Array<{ entry: ScheduleCourseEntry; compiled: CompiledCandidate }> = [];
   let exploredNodes = 0;
   let budgetReached = false;
   const MAX_RAW_SOLUTIONS = 80;
@@ -207,69 +414,118 @@ export function generateAutoSchedules(
       return;
     }
     const { entry, candidates } = activeEntries[idx];
-    for (const cand of candidates) {
+    for (let ci = 0; ci < candidates.length; ci++) {
       if (solutions.length >= MAX_RAW_SOLUTIONS) return;
       if (exploredNodes >= maxNodes) { budgetReached = true; return; }
       exploredNodes += 1;
 
-      if (lessonConflictsWithSlots(cand.lesson, occupiedSlots)) continue;
+      const cand = candidates[ci];
+      const cells = cand.cells;
+      const masks = cand.masks;
+      const len = cells.length;
+      let clash = false;
+      for (let i = 0; i < len; i++) {
+        if ((board[cells[i]] & masks[i]) !== 0) {
+          clash = true;
+          break;
+        }
+      }
+      if (clash) continue;
 
-      chosen.push({ entry, offered: cand });
-      const prevLen = occupiedSlots.length;
-      occupiedSlots.push(...cand.lesson.timeSlots);
+      for (let i = 0; i < len; i++) {
+        board[cells[i]] = (board[cells[i]] | masks[i]) >>> 0;
+      }
+      chosen.push({ entry, compiled: cand });
       dfs(idx + 1);
-      occupiedSlots.length = prevLen;
       chosen.pop();
+      for (let i = 0; i < len; i++) {
+        board[cells[i]] = (board[cells[i]] ^ masks[i]) >>> 0;
+      }
     }
   }
 
   dfs(0);
 
+  // Precompute kept baseline stats once
+  let baseEarly8 = 0;
+  let baseCredits = 0;
+  let baseScoreSum = 0;
+  let baseScoredCount = 0;
+  let baseUnknownTime = false;
+  let baseOddAm = 0;
+  let baseOddPm = 0;
+  let baseEvenAm = 0;
+  let baseEvenPm = 0;
+  const baseOddDay = new Uint16Array(7);
+  const baseEvenDay = new Uint16Array(7);
+
+  for (const item of kept) {
+    const c = item.compiled;
+    baseCredits += item.entry.credit || c.offered.lesson.credit || 0;
+    const sc = c.offered.matchedCourse?.rating.score ?? 0;
+    const cnt = c.offered.matchedCourse?.rating.count ?? 0;
+    if (cnt > 0 && sc > 0) {
+      baseScoreSum += sc;
+      baseScoredCount += 1;
+    }
+    baseEarly8 += c.early8;
+    if (c.hasUnknownTime) baseUnknownTime = true;
+    baseOddAm |= c.oddAmMask;
+    baseOddPm |= c.oddPmMask;
+    baseEvenAm |= c.evenAmMask;
+    baseEvenPm |= c.evenPmMask;
+    for (let d = 0; d < 7; d++) {
+      baseOddDay[d] |= c.oddDayPeriods[d];
+      baseEvenDay[d] |= c.evenDayPeriods[d];
+    }
+  }
+
+  const oddDay = new Uint16Array(7);
+  const evenDay = new Uint16Array(7);
+
   const scored: GeneratedSchedulePlan[] = solutions.map((sol, idx) => {
-    let early8Count = 0;
-    let totalCredits = 0;
-    let scoreSum = 0;
-    let scoredCount = 0;
-    let longStreakPenalty = 0;
+    let early8Count = baseEarly8;
+    let totalCredits = baseCredits;
+    let scoreSum = baseScoreSum;
+    let scoredCount = baseScoredCount;
+    let hasUnknownTime = baseUnknownTime;
+    let oddAm = baseOddAm;
+    let oddPm = baseOddPm;
+    let evenAm = baseEvenAm;
+    let evenPm = baseEvenPm;
+    oddDay.set(baseOddDay);
+    evenDay.set(baseEvenDay);
 
-    // Track morning (1-5) and afternoon (6-10) occupancy Mon..Fri
-    const halfDayBusy = new Set<string>();
-    const dayPeriods = new Map<string, Set<number>>();
-
-    const all = [...kept, ...sol];
-    for (const item of all) {
-      totalCredits += item.entry.credit || item.offered.lesson.credit || 0;
-      const sc = item.offered.matchedCourse?.rating.score ?? 0;
-      const cnt = item.offered.matchedCourse?.rating.count ?? 0;
+    for (let i = 0; i < sol.length; i++) {
+      const item = sol[i];
+      const c = item.compiled;
+      totalCredits += item.entry.credit || c.offered.lesson.credit || 0;
+      const sc = c.offered.matchedCourse?.rating.score ?? 0;
+      const cnt = c.offered.matchedCourse?.rating.count ?? 0;
       if (cnt > 0 && sc > 0) {
         scoreSum += sc;
         scoredCount += 1;
       }
-      for (const s of item.offered.lesson.timeSlots) {
-        if (s.startPeriod <= 2) early8Count += 1;
-        for (const parity of [0x55555555, 0xaaaaaaaa]) {
-          if (!(s.weekMask & parity)) continue;
-          const day = `${parity}-${s.day}`;
-          if (s.day <= 5) {
-            if (s.startPeriod <= 5) halfDayBusy.add(day + "-am");
-            if (s.endPeriod >= 6 && s.startPeriod <= 10) halfDayBusy.add(day + "-pm");
-          }
-          const periods = dayPeriods.get(day) ?? new Set<number>();
-          for (let p = s.startPeriod; p <= s.endPeriod; p++) periods.add(p);
-          dayPeriods.set(day, periods);
-        }
+      early8Count += c.early8;
+      if (c.hasUnknownTime) hasUnknownTime = true;
+      oddAm |= c.oddAmMask;
+      oddPm |= c.oddPmMask;
+      evenAm |= c.evenAmMask;
+      evenPm |= c.evenPmMask;
+      for (let d = 0; d < 7; d++) {
+        oddDay[d] |= c.oddDayPeriods[d];
+        evenDay[d] |= c.evenDayPeriods[d];
       }
     }
 
-    for (const periods of dayPeriods.values()) {
-      let streak = 0;
-      for (let p = 1; p <= 14; p++) {
-        streak = periods.has(p) ? streak + 1 : 0;
-        if (streak >= 4) longStreakPenalty += 0.5;
-      }
+    let longStreakPenalty = 0;
+    for (let d = 0; d < 7; d++) {
+      if (oddDay[d]) longStreakPenalty += streakPenaltyForBits(oddDay[d]);
+      if (evenDay[d]) longStreakPenalty += streakPenaltyForBits(evenDay[d]);
     }
 
-    const freeHalfDays = 10 - halfDayBusy.size / 2;
+    const busyHalfDays = popcount5(oddAm) + popcount5(oddPm) + popcount5(evenAm) + popcount5(evenPm);
+    const freeHalfDays = 10 - busyHalfDays / 2;
     const avgScore = scoredCount > 0 ? scoreSum / scoredCount : null;
 
     let rank = 100;
@@ -279,13 +535,13 @@ export function generateAutoSchedules(
     if (prefs.avoidLongStreak) rank -= longStreakPenalty * 8;
 
     return {
-      id: `plan-${idx}-${sol.map((s) => s.offered.lesson.jxbId).join("_")}`,
-      hasUnknownTime: all.some(item => !item.offered.lesson.timeSlots.length),
+      id: `plan-${idx}-${sol.map((s) => s.compiled.offered.lesson.jxbId).join("_")}`,
+      hasUnknownTime,
       picks: sol.map((s) => ({
         code: s.entry.code,
         courseName: s.entry.courseName || s.entry.code,
-        credit: s.entry.credit || s.offered.lesson.credit || 0,
-        offered: s.offered,
+        credit: s.entry.credit || s.compiled.offered.lesson.credit || 0,
+        offered: s.compiled.offered,
       })),
       totalCredits,
       early8Count,
@@ -409,30 +665,31 @@ export function computeSharedFreeWindows(
   mySlots: TimeSlot[],
   buddySlots: CompactSlot[]
 ): FreeWindowBlock[] {
-  const combined = [
-    ...mySlots.map((s) => ({
-      day: s.day,
-      startPeriod: s.startPeriod,
-      endPeriod: s.endPeriod,
-      weekMask: s.weekMask,
-    })),
-    ...buddySlots.map((s) => ({
-      day: s.d,
-      startPeriod: s.s,
-      endPeriod: s.e,
-      weekMask: s.w,
-    })),
-  ];
+  const board = buildOccupancyBoard(mySlots);
+  for (let i = 0; i < buddySlots.length; i++) {
+    const s = buddySlots[i];
+    const mask = s.w >>> 0;
+    if (!mask || s.d < 1 || s.d > 7) continue;
+    const base = (s.d - 1) * 14;
+    const start = s.s < 1 ? 1 : s.s;
+    const end = s.e > 14 ? 14 : s.e;
+    for (let p = start; p <= end; p++) {
+      board[base + p - 1] = (board[base + p - 1] | mask) >>> 0;
+    }
+  }
 
   const free: FreeWindowBlock[] = [];
   for (let day = 1; day <= 5; day++) {
-    for (const w of TIME_WINDOWS) {
-      const busy = combined.some((occ) =>
-        slotsOverlap(
-          { day, startPeriod: w.startPeriod, endPeriod: w.endPeriod, weekMask: 0xffffff },
-          occ
-        )
-      );
+    const base = (day - 1) * 14;
+    for (let wi = 0; wi < TIME_WINDOWS.length; wi++) {
+      const w = TIME_WINDOWS[wi];
+      let busy = false;
+      for (let p = w.startPeriod; p <= w.endPeriod; p++) {
+        if ((board[base + p - 1] & 0xffffff) !== 0) {
+          busy = true;
+          break;
+        }
+      }
       if (!busy) {
         free.push({
           day,

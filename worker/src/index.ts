@@ -36,9 +36,11 @@ function originHeader(request: Request, env: Env): string | null {
   return origin && allowed.split(",").some((entry) => entry.trim() === origin) ? origin : null;
 }
 
-function withCors(response: Response, origin: string | null): Response {
+function withCors(response: Response, origin: string | null, allowPublicCache = false): Response {
   const headers = new Headers(response.headers);
-  headers.set("Cache-Control", "no-store");
+  if (!allowPublicCache || response.status !== 200 || !headers.get("Cache-Control")?.startsWith("public")) {
+    headers.set("Cache-Control", "no-store");
+  }
   headers.set("Vary", "Origin");
   headers.set("Access-Control-Allow-Methods", "GET, OPTIONS");
   headers.set("Access-Control-Allow-Headers", "Content-Type, X-Jcourse-Key");
@@ -153,23 +155,29 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
   if (url.search) return error(400, "查询参数无效");
   const id = term ? term[1] + "_" + term[2] : "index";
   const resource = isIndex ? "index" : "term";
-  try {
-    const snapshot = await env.YUANKE_SNAPSHOT?.get(isIndex ? "catalog:index" : "catalog:term:" + id, "text");
-    if (typeof snapshot === "string") {
-      return Response.json(publicFields(resource, JSON.parse(snapshot)), { headers: { "X-Cache": "KV-HIT" } });
-    }
-  } catch { /* Fetch the public catalog if the snapshot is unavailable. */ }
-
-  const edge = (caches as CacheStorage & { default: Cache }).default;
+  const edge = typeof caches !== "undefined" ? (caches as CacheStorage & { default?: Cache }).default : undefined;
   const cacheUrl = new URL(url);
-  cacheUrl.searchParams.set("__proxy_version", "4");
+  cacheUrl.searchParams.set("__proxy_version", "5");
   const cacheKey = new Request(cacheUrl);
-  const cached = await edge.match(cacheKey).catch(() => undefined);
+  const cached = await edge?.match(cacheKey).catch(() => undefined);
   if (cached) {
     const response = new Response(cached.body, cached);
     response.headers.set("X-Cache", "HIT");
     return response;
   }
+  try {
+    const snapshot = await env.YUANKE_SNAPSHOT?.get(isIndex ? "catalog:index" : "catalog:term:" + id, "text");
+    if (typeof snapshot === "string") {
+      const response = Response.json(publicFields(resource, JSON.parse(snapshot)), {
+        headers: { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400", "X-Cache": "KV-HIT" },
+      });
+      if (edge && typeof ctx?.waitUntil === "function") {
+        ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
+      }
+      return response;
+    }
+  } catch { /* Fetch the public catalog if the snapshot is unavailable. */ }
+
   try {
     const upstream = await fetch(new URL(`lessonData_${id}.json`, CATALOG), {
       headers: { Accept: "application/json" }, redirect: "manual", signal,
@@ -181,7 +189,9 @@ async function catalog(url: URL, env: Env, ctx: ExecutionContext, signal: AbortS
     const response = Response.json(publicFields(resource, await upstream.json()), {
       headers: { "Cache-Control": "public, max-age=21600", "X-Cache": "MISS" },
     });
-    ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
+    if (edge && typeof ctx?.waitUntil === "function") {
+      ctx.waitUntil(edge.put(cacheKey, response.clone()).catch(() => undefined));
+    }
     return response;
   } catch (cause) {
     if (signal.aborted) return error(504, "服务响应较慢，请稍后再试");
@@ -232,6 +242,7 @@ export default {
     const response = !origin && request.headers.has("Origin")
       ? error(403, "此来源不在允许列表中")
       : await handle(request, env, ctx);
-    return withCors(response, origin);
+    const isPublicCatalog = request.method === "GET" && url.pathname.startsWith("/api/catalog/");
+    return withCors(response, origin, isPublicCatalog);
   },
 };
