@@ -322,6 +322,7 @@ export default function App() {
       <aside
         data-plan-sidebar
         aria-hidden={sidebarCollapsed}
+        inert={sidebarCollapsed}
         className={cn(
           "hidden lg:flex sticky top-0 h-dvh shrink-0 flex-col border-r bg-sidebar select-none overflow-hidden transition-[width,border-color] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
           sidebarCollapsed ? "w-0 border-transparent pointer-events-none" : "w-58 border-border"
@@ -613,7 +614,7 @@ export default function App() {
                 {ratingStatus}
               </span>
             </span>
-            <span className="font-mono text-[10.5px] text-muted">v0.3.0</span>
+            <span className="font-mono text-[10.5px] text-muted">v{__APP_VERSION__}</span>
           </button>
 
           <button

@@ -542,6 +542,14 @@ test("property: project red-lines, landing zero-blur/circular-dots, Rust release
       }
     }
   }
+
+  // 8. Collapsed sidebar inert focus-trap protection & cross-manifest version lockstep
+  const appTsx = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
+  assert.match(appTsx, /data-plan-sidebar[\s\S]{0,120}inert=\{sidebarCollapsed\}/);
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(ROOT, "src-tauri/tauri.conf.json"), "utf8"));
+  const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+  assert.equal(tauriConf.version, pkg.version, "tauri.conf.json version must match package.json");
+  assert.equal(cargoVersion, pkg.version, "Cargo.toml version must match package.json");
 });
 
 // =============================================================================

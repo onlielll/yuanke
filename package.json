@@ -1,7 +1,7 @@
 {
   "name": "sjtu-course-studio",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "源课（YuanKe）— 上海交通大学开源跨平台选课排课与课程评价助手（Web / macOS / Windows）",
   "license": "MIT",
   "type": "module",
