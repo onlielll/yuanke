@@ -9,7 +9,7 @@ if [ -z "$ETH0_IP" ]; then
 fi
 
 BASE="https://cdn.jsdelivr.net/gh/onlielll/yuanke@${REF}"
-echo "==> 使用 eth0=${ETH0_IP}，从 ${BASE} 部署源课代理与备案主页..."
+echo "==> Deploying YuanKe proxy & landing page (eth0=${ETH0_IP}, ref=${REF})..."
 
 getent passwd yuanke-api >/dev/null || useradd --system --user-group \
   --home-dir /var/lib/yuanke-api --no-create-home --shell /usr/sbin/nologin yuanke-api
@@ -42,9 +42,21 @@ systemctl daemon-reload
 systemctl enable --now yuanke-review-proxy
 systemctl restart yuanke-review-proxy
 
-echo "==> 本地代理健康检查："
-curl -fsS http://127.0.0.1:8788/api/health
-echo ""
+echo "==> Waiting for local proxy health check..."
+HEALTH_OK=0
+for i in 1 2 3 4 5 6 7 8; do
+  if curl -fsS http://127.0.0.1:8788/api/health; then
+    echo ""
+    HEALTH_OK=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$HEALTH_OK" != "1" ]; then
+  echo "ERROR: yuanke-review-proxy did not answer on 127.0.0.1:8788" >&2
+  journalctl -u yuanke-review-proxy -n 20 --no-pager >&2 || true
+  exit 1
+fi
 
 cat >/etc/caddy/Caddyfile <<EOF
 {
@@ -79,6 +91,6 @@ caddy validate --config /etc/caddy/Caddyfile
 systemctl enable --now caddy
 systemctl restart caddy
 
-echo "==> 端口监听状态："
+echo "==> Listening ports:"
 ss -tlnp | grep -E ':80|:443|:8788' || true
-echo "==> 部署完成！"
+echo "==> DONE!"
