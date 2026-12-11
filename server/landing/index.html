@@ -3,45 +3,405 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="源课 YuanKe 是为上海交通大学同学编写的个人开源学习与选课排课工具。">
+  <meta name="description" content="源课 YuanKe 是为上海交通大学同学打造的开源跨平台选课排课工具，支持网页版与 macOS / Windows 客户端。">
   <title>源课 YuanKe · 个人选课与排课工具</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23F7F4EF'/%3E%3Crect x='9' y='9' width='16.5' height='46' rx='5' fill='%234A5982'/%3E%3Crect x='29.5' y='9' width='25.5' height='26.5' rx='6' fill='%23C01F37'/%3E%3Cpath d='M36.2 22.4L40.3 26.6L48.8 17.6' stroke='%23fff' stroke-width='3.8' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3Crect x='29.5' y='39.5' width='25.5' height='15.5' rx='5' fill='%2339685E'/%3E%3C/svg%3E">
   <style>
-    :root { color-scheme: light dark; --paper: #f6f4f1; --ink: #292521; --muted: #665f58; --rule: #d7d1ca; --accent: #ab253a; }
+    :root {
+      color-scheme: light dark;
+      --paper: #f6f4f1;
+      --surface: #fffefb;
+      --surface-soft: #f0ece6;
+      --ink: #231f1c;
+      --secondary: #58524c;
+      --muted: #7a736c;
+      --rule: rgba(35, 31, 28, .10);
+      --accent: #b81d33;
+      --accent-hover: #9b1629;
+      --accent-soft: rgba(184, 29, 51, .09);
+      --shadow: 0 18px 46px rgba(35, 31, 28, .07), 0 2px 6px rgba(35, 31, 28, .04);
+      --m-indigo-bg: #47557a;
+      --m-pine-bg: #3b6960;
+      --m-clay-bg: #7c5848;
+      --m-plum-bg: #6b5362;
+      --m-sand-bg: #ede6da;
+      --m-sand-ink: #4d4337;
+    }
     @media (prefers-color-scheme: dark) {
-      :root { --paper: #201e1c; --ink: #f7f2ec; --muted: #c1b8af; --rule: #4d4640; --accent: #faabb5; }
+      :root {
+        --paper: #191716;
+        --surface: #23201e;
+        --surface-soft: #2b2725;
+        --ink: #f5f0ea;
+        --secondary: #c9c1b8;
+        --muted: #988f86;
+        --rule: rgba(245, 240, 234, .11);
+        --accent: #d9465b;
+        --accent-hover: #e55b6f;
+        --accent-soft: rgba(217, 70, 91, .16);
+        --shadow: 0 22px 54px rgba(0, 0, 0, .42), 0 2px 8px rgba(0, 0, 0, .24);
+        --m-sand-bg: #363029;
+        --m-sand-ink: #e4d9cb;
+      }
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--paper); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
-    .page { max-width: 52rem; min-height: 100vh; min-height: 100svh; margin: auto; padding: 0 clamp(1.5rem,6vw,4rem); display: flex; flex-direction: column; }
-    main { margin: auto 0; padding: 4rem 0; }
-    h1 { margin: 0 0 1.5rem; font-size: clamp(2.8rem,9vw,5rem); line-height: 1.15; letter-spacing: -.05em; }
-    h1 span { color: var(--accent); font-weight: 450; font-size: .58em; }
-    p { margin: .75rem 0; line-height: 1.85; max-width: 33em; }
-    .about { color: var(--muted); font-size: .94rem; }
-    nav, footer { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.35rem; }
-    nav { margin-top: 2rem; }
-    a { color: inherit; text-underline-offset: .25em; }
-    nav a:first-child { background: var(--ink); color: var(--paper); border-radius: .65rem; padding: .7rem 1.2rem; text-decoration: none; }
-    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-    footer { border-top: 1px solid var(--rule); padding: 1.2rem 0 2rem; font-size: .79rem; color: var(--muted); }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(60rem 36rem at 88% -8%, var(--accent-soft), transparent 62%),
+        var(--paper);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .page {
+      max-width: 66rem;
+      min-height: 100vh;
+      min-height: 100dvh;
+      margin: 0 auto;
+      padding: 0 clamp(1.25rem, 5vw, 3rem);
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1.5rem 0 1rem;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: .75rem;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand-name {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+    }
+    .brand-name strong {
+      font-size: 1.05rem;
+      font-weight: 650;
+      letter-spacing: -.01em;
+    }
+    .brand-name span {
+      font-size: .72rem;
+      letter-spacing: .08em;
+      color: var(--muted);
+      margin-top: .12rem;
+    }
+    .top-link {
+      display: inline-flex;
+      align-items: center;
+      gap: .4rem;
+      font-size: .84rem;
+      color: var(--secondary);
+      text-decoration: none;
+      padding: .42rem .75rem;
+      border-radius: .6rem;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      transition: border-color .16s ease, color .16s ease;
+    }
+    .top-link:hover { color: var(--ink); border-color: rgba(184, 29, 51, .32); }
+
+    main {
+      margin: auto 0;
+      padding: clamp(1.5rem, 5vh, 3.5rem) 0 clamp(2rem, 6vh, 4rem);
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, .95fr);
+      align-items: center;
+      gap: clamp(2rem, 5vw, 4rem);
+    }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: .45rem;
+      font-size: .78rem;
+      font-weight: 550;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: .3rem .72rem;
+      border-radius: 999px;
+      margin-bottom: 1.1rem;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(2.15rem, 5vw, 3.25rem);
+      font-weight: 700;
+      line-height: 1.14;
+      letter-spacing: -.035em;
+    }
+    .lead {
+      margin: 1.1rem 0 0;
+      font-size: 1.02rem;
+      line-height: 1.8;
+      color: var(--secondary);
+      max-width: 32em;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: .75rem;
+      margin-top: 1.85rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: .45rem;
+      padding: .72rem 1.28rem;
+      border-radius: .75rem;
+      font-size: .92rem;
+      font-weight: 560;
+      text-decoration: none;
+      transition: transform .14s ease, background-color .16s ease, border-color .16s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 8px 20px rgba(184, 29, 51, .22);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--rule);
+    }
+    .btn-secondary:hover { border-color: rgba(184, 29, 51, .32); }
+
+    .points {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: .85rem;
+      margin-top: 2rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--rule);
+    }
+    @media (max-width: 560px) {
+      .points { grid-template-columns: 1fr; }
+    }
+    .point strong {
+      display: block;
+      font-size: .86rem;
+      font-weight: 600;
+      margin-bottom: .25rem;
+    }
+    .point span {
+      display: block;
+      font-size: .79rem;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    /* Minimalist Morandi Timetable Preview */
+    .preview {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 1.15rem;
+      padding: 1.05rem;
+      box-shadow: var(--shadow);
+    }
+    .preview-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: .85rem;
+      padding-bottom: .7rem;
+      border-bottom: 1px solid var(--rule);
+      font-size: .76rem;
+      color: var(--muted);
+    }
+    .dots { display: inline-flex; gap: .36rem; }
+    .dots i { width: .54rem; height: .54rem; border-radius: 999px; background: var(--rule); display: block; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-rows: auto repeat(4, 2.55rem);
+      gap: .38rem;
+    }
+    .day {
+      text-align: center;
+      font-size: .7rem;
+      color: var(--muted);
+      padding-bottom: .25rem;
+    }
+    .cell {
+      border-radius: .55rem;
+      background: var(--surface-soft);
+      opacity: .55;
+    }
+    .course {
+      border-radius: .6rem;
+      padding: .42rem .48rem;
+      color: #fff;
+      font-size: .7rem;
+      line-height: 1.3;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+    }
+    .course b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .course small { font-size: .64rem; opacity: .82; }
+    .c-indigo { background: var(--m-indigo-bg); }
+    .c-pine { background: var(--m-pine-bg); }
+    .c-clay { background: var(--m-clay-bg); }
+    .c-plum { background: var(--m-plum-bg); }
+    .c-sand { background: var(--m-sand-bg); color: var(--m-sand-ink); border: 1px dashed var(--rule); }
+    .preview-foot {
+      margin-top: .8rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: .73rem;
+      color: var(--muted);
+    }
+    .badge-ok {
+      color: var(--m-pine-bg);
+      font-weight: 560;
+    }
+    @media (prefers-color-scheme: dark) {
+      .badge-ok { color: #7bc4b4; }
+    }
+
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    footer {
+      border-top: 1px solid var(--rule);
+      padding: 1.15rem 0 1.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: .65rem 1.5rem;
+      font-size: .78rem;
+      color: var(--muted);
+    }
+    footer a {
+      color: inherit;
+      text-decoration: none;
+    }
+    footer a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: .25em; }
+    .icp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.2rem; }
   </style>
 </head>
 <body>
   <div class="page">
+    <header>
+      <a class="brand" href="/">
+        <svg width="36" height="36" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="yk-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FFFEFC"/>
+              <stop offset="100%" stop-color="#F2EEE8"/>
+            </linearGradient>
+            <linearGradient id="yk-ind" x1="9" y1="9" x2="26" y2="55" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#566694"/>
+              <stop offset="100%" stop-color="#414E73"/>
+            </linearGradient>
+            <linearGradient id="yk-red" x1="30" y1="9" x2="55" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#D62B43"/>
+              <stop offset="100%" stop-color="#B21B31"/>
+            </linearGradient>
+            <linearGradient id="yk-pine" x1="30" y1="39" x2="55" y2="55" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#43766B"/>
+              <stop offset="100%" stop-color="#315B52"/>
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="16" fill="url(#yk-bg)"/>
+          <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="rgba(32,30,28,0.10)" stroke-width="1.2"/>
+          <rect x="9" y="9" width="16.5" height="46" rx="5" fill="url(#yk-ind)"/>
+          <rect x="13" y="15" width="8.5" height="2.4" rx="1.2" fill="rgba(255,255,255,0.45)"/>
+          <rect x="13" y="20.5" width="6" height="2.4" rx="1.2" fill="rgba(255,255,255,0.28)"/>
+          <rect x="29.5" y="9" width="25.5" height="26.5" rx="6" fill="url(#yk-red)"/>
+          <path d="M36.2 22.4L40.3 26.6L48.8 17.6" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="29.5" y="39.5" width="25.5" height="15.5" rx="5" fill="url(#yk-pine)"/>
+        </svg>
+        <span class="brand-name">
+          <strong>源课</strong>
+          <span lang="en">YuanKe</span>
+        </span>
+      </a>
+      <a class="top-link" href="https://github.com/onlielll/yuanke" target="_blank" rel="noopener noreferrer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.02c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5 1 .11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.13-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.02 0c2.28-1.55 3.29-1.23 3.29-1.23.66 1.66.25 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.83.58A12 12 0 0 0 12 .5Z"/></svg>
+        GitHub
+      </a>
+    </header>
+
     <main>
-      <h1>源课 <span lang="en">YuanKe</span></h1>
-      <p>给上海交大同学的学习与选课工具。查一门课、比较不同老师的上课时间，把想选的课排进一张周课表。</p>
-      <p class="about">这是个人维护的非商业项目，与上海交通大学无官方隶属关系。项目按 MIT 许可证开源。</p>
-      <nav aria-label="项目入口">
-        <a href="https://yuanke-4qi.pages.dev/">打开网页版</a>
-        <a href="https://github.com/onlielll/yuanke">在 GitHub 查看源代码</a>
-      </nav>
+      <section>
+        <div class="eyebrow">MIT 开源 · 非商业个人项目</div>
+        <h1>把选课与排课，<br>排进一张清爽周课表</h1>
+        <p class="lead">为上海交通大学同学编写的跨平台选课与排课工具。按专业一键载入开课目录、实时检测撞课与单双周、导出图片与日历，让排课少一点反复对照。</p>
+        <nav class="actions" aria-label="项目入口">
+          <a class="btn btn-primary" href="https://yuanke-4qi.pages.dev/">打开网页版</a>
+          <a class="btn btn-secondary" href="https://github.com/onlielll/yuanke/releases/latest" target="_blank" rel="noopener noreferrer">下载桌面客户端</a>
+        </nav>
+        <div class="points">
+          <div class="point">
+            <strong>开箱即用排课</strong>
+            <span>免配置浏览公开课表目录，支持智能排课、空格找课与多方案对比。</span>
+          </div>
+          <div class="point">
+            <strong>多端导出同步</strong>
+            <span>一键导出高清周课表图片与 `.ics` 日历，支持口令跨设备同步方案。</span>
+          </div>
+          <div class="point">
+            <strong>透明开源边界</strong>
+            <span>仅在填写个人 Key 后读取选课社区数据，服务端不存储任何社区内容。</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="preview" aria-label="周课表视觉预览">
+        <div class="preview-bar">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span>我的选课方案 · 周课表</span>
+        </div>
+        <div class="grid" aria-hidden="true">
+          <div class="day">周一</div>
+          <div class="day">周二</div>
+          <div class="day">周三</div>
+          <div class="day">周四</div>
+          <div class="day">周五</div>
+
+          <div class="course c-indigo" style="grid-column:1;grid-row:2/4"><b>高等数学 I</b><small>下院 114</small></div>
+          <div class="course c-sand" style="grid-column:2;grid-row:2/4"><b>线性代数</b><small>待选 3 班</small></div>
+          <div class="cell" style="grid-column:3;grid-row:2"></div>
+          <div class="course c-indigo" style="grid-column:3;grid-row:3/5"><b>高等数学 I</b><small>下院 114</small></div>
+          <div class="course c-clay" style="grid-column:4;grid-row:2/4"><b>大学物理</b><small>上院 208</small></div>
+          <div class="course c-indigo" style="grid-column:5;grid-row:2/4"><b>高等数学 I</b><small>下院 114</small></div>
+
+          <div class="course c-pine" style="grid-column:1;grid-row:4/6"><b>程序设计</b><small>东中院 304</small></div>
+          <div class="course c-plum" style="grid-column:2;grid-row:4/6"><b>通识核心</b><small>上院 108</small></div>
+          <div class="cell" style="grid-column:3;grid-row:5"></div>
+          <div class="course c-pine" style="grid-column:4;grid-row:4/6"><b>程序设计</b><small>东中院 304</small></div>
+          <div class="course c-sand" style="grid-column:5;grid-row:4/6"><b>体育课</b><small>空闲时段</small></div>
+        </div>
+        <div class="preview-foot">
+          <span>已排 18.0 学分 · 5 门课程</span>
+          <span class="badge-ok">无时间冲突</span>
+        </div>
+      </aside>
     </main>
-    <footer aria-label="备案信息">
-      <!-- ICP 备案通过后，将下方占位文字替换为核准的完整备案号。 -->
-      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">渝ICP备XXXXXXXX号-1</a>
-      <!-- 公安备案通过后，替换为核准的公安备案号及查询链接。 -->
-      <a href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer">渝公网安备 XXXXXXXXXXXXXX 号</a>
+
+    <footer aria-label="站点声明与备案信息">
+      <span>个人维护的非商业开源项目，与上海交通大学无官方隶属关系 · MIT License</span>
+      <div class="icp">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">渝ICP备2026032714号-1</a>
+        <!-- 公安备案通过后，取消下方注释并替换为核准的公安备案号及查询链接。 -->
+        <!-- <a href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer">渝公网安备 XXXXXXXXXXXXXX 号</a> -->
+      </div>
     </footer>
   </div>
 </body>
