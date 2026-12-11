@@ -490,4 +490,14 @@ test("property: project red-lines, landing zero-blur/circular-dots, Rust release
     assert.doesNotMatch(text, /\btransition-all\b/, `transition-all found in ${file}`);
     assert.doesNotMatch(text, /from\s+["']recharts["']/, `recharts import found in ${file}`);
   }
+
+  // 7. Windows Edge native wheel-scroll invariant:
+  //    - html/body/#root must NEVER hard-lock overflow: hidden at rest
+  //    - .view-enter must not retain a forwards transform layer
+  //    - timetable horizontal scroll wrapper must prevent 17px Windows vertical scroll traps
+  const indexCss = fs.readFileSync(path.join(ROOT, "src/index.css"), "utf8");
+  assert.doesNotMatch(indexCss, /html,\s*body,\s*#root\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(indexCss, /\.view-enter\s*\{[^}]*backwards/);
+  const timetableTsx = fs.readFileSync(path.join(ROOT, "src/components/WeeklyTimetable.tsx"), "utf8");
+  assert.match(timetableTsx, /overflow-x-auto overflow-y-hidden/);
 });

@@ -135,7 +135,7 @@ export function StarredPage({
         <Button variant="ghost" size="sm" onClick={() => restore.refetch()}>重新载入星标</Button>
       </p>}
       <Card className="overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto overflow-y-hidden">
           <table className="min-w-[640px] w-full border-collapse text-xs">
             <thead>
               <tr className="border-b border-border bg-surface-subtle/35 text-left text-muted">

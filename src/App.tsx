@@ -67,6 +67,7 @@ export default function App() {
   const [searchMode, setSearchMode] = React.useState<"catalog" | "course" | "teacher">("catalog");
   function navigate(next: NavTab) {
     setKeyReturn(null);
+    if (next !== tab && typeof window !== "undefined") window.scrollTo(0, 0);
     setTab(next);
   }
   function openKeySettings() {
@@ -301,10 +302,10 @@ export default function App() {
           : "偏好设置";
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-      {/* Native-Style Rich macOS Sidebar (collapsible on desktop, bottom tab bar on mobile) */}
+    <div className="flex min-h-dvh w-full bg-background text-foreground">
+      {/* Native-Style Rich macOS Sidebar (sticky full-height on desktop, bottom tab bar on mobile) */}
       {!sidebarCollapsed && (
-      <aside data-plan-sidebar className="hidden lg:flex w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
+      <aside data-plan-sidebar className="hidden lg:flex sticky top-0 h-dvh w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
         {/* Top macOS traffic-light drag bar */}
         <div data-tauri-drag-region className="h-10 shrink-0" />
 
@@ -322,7 +323,7 @@ export default function App() {
         </div>
 
         {/* Scrollable Sidebar Middle */}
-        <div className="flex-1 overflow-y-auto px-2.5 space-y-5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 space-y-5">
           {/* Primary Navigation */}
           <nav className="space-y-0.5">
             {[
@@ -610,12 +611,12 @@ export default function App() {
       </aside>
       )}
 
-      {/* Main Content Stage */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        {/* Draggable macOS Title Bar / Mobile Header */}
+      {/* Main Content Stage (uses native document scrolling so Windows Edge wheel/autoscroll always works) */}
+      <main className="flex min-w-0 flex-1 flex-col bg-background">
+        {/* Sticky macOS Title Bar / Mobile Header */}
         <header
           data-tauri-drag-region
-          className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/95 px-3.5 lg:px-5"
+          className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/95 px-3.5 lg:px-5"
         >
           <div className="flex min-w-0 items-center gap-2">
             <button
@@ -718,8 +719,8 @@ export default function App() {
           </button>
         )}
 
-        {/* Scroll container with scrollbar-gutter: stable so content NEVER shifts horizontally */}
-        <div className="stable-scroll flex-1 overflow-y-auto px-3.5 py-4 pb-20 lg:px-6 lg:py-5 lg:pb-5">
+        {/* Main document content (native root scroll with html scrollbar-gutter: stable) */}
+        <div className="flex-1 px-3.5 py-4 pb-20 lg:px-6 lg:py-5 lg:pb-5">
           {tab === "watchlist" && watchlistsQuery.isError && (
             <div role="status" className="p-4 text-sm text-secondary">
               暂时无法读取本机课表，请关闭其他源课标签页后重试。

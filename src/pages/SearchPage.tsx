@@ -637,7 +637,7 @@ export function SearchPage({
               );
             })}
           </div>
-          <div className="hidden overflow-x-auto lg:block">
+          <div className="hidden overflow-x-auto overflow-y-hidden lg:block">
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-muted">

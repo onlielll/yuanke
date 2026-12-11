@@ -484,7 +484,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
             </div>
           )}
 
-          <div className={cn("overflow-x-auto", mobileViewMode === "day" && "hidden md:block")}>
+          <div className={cn("overflow-x-auto overflow-y-hidden", mobileViewMode === "day" && "hidden md:block")}>
             <div style={{ minWidth: `${Math.max(760, visibleDays * 145)}px` }}>
               {/* Day headers */}
               <div
@@ -709,7 +709,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
 
         {/* Desktop Right-Side Panel (xl+) */}
         {activeEntry && (
-          <div className="hidden xl:block view-enter">
+          <div className="hidden xl:block sticky top-16 self-start view-enter">
             <CourseSlotInspector
               entry={activeEntry}
               focus={focus}

@@ -849,7 +849,7 @@ export function WatchlistPage({
                     </div>
 
                     {expanded && (
-                      <div className="overflow-x-auto">
+                      <div className="overflow-x-auto overflow-y-hidden">
                         {sortedTeachers.length === 0 ? (
                           <div className="px-6 py-4 text-xs text-muted">
                             点击「同步评分」查看老师评分。
