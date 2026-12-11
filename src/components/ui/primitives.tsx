@@ -270,6 +270,7 @@ export function useOverlay(open: boolean, onClose: () => void) {
     const container = dialogRef.current;
     if (!open || !container) return;
     overlayStack.push(container);
+    document.documentElement.classList.add("yuanke-overlay-open");
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusables = () =>
       Array.from(
@@ -315,7 +316,11 @@ export function useOverlay(open: boolean, onClose: () => void) {
     return () => {
       window.removeEventListener("keydown", handler);
       const wasTop = overlayStack.at(-1) === container;
-      overlayStack.splice(overlayStack.indexOf(container), 1);
+      const idx = overlayStack.indexOf(container);
+      if (idx !== -1) overlayStack.splice(idx, 1);
+      if (overlayStack.length === 0) {
+        document.documentElement.classList.remove("yuanke-overlay-open");
+      }
       if (wasTop && prevFocus?.isConnected) prevFocus.focus({ preventScroll: true });
     };
   }, [open]);

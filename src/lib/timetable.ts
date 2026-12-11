@@ -96,6 +96,35 @@ export function layoutDayItems(blocks: GridBlock[], maxSideBySide = 2): DayRende
       for (const block of group) items.push({ kind: "single", block });
       continue;
     }
+    const uniqueCodes = new Set(group.map((b) => b.code));
+    // If a cluster has <= maxSideBySide distinct courses (e.g. one course split across
+    // multiple classrooms in different weeks), coalesce same-course blocks in this cluster
+    // so 1–2 courses render side-by-side instead of forming a misleading 1- or 2-course stack.
+    if (uniqueCodes.size <= maxSideBySide) {
+      const coalesced = new Map<string, GridBlock>();
+      for (const blk of group) {
+        const prev = coalesced.get(blk.code);
+        if (!prev) {
+          coalesced.set(blk.code, { ...blk });
+        } else {
+          prev.startPeriod = Math.min(prev.startPeriod, blk.startPeriod);
+          prev.endPeriod = Math.max(prev.endPeriod, blk.endPeriod);
+          prev.weekMask = (prev.weekMask | blk.weekMask) >>> 0;
+          prev.weeksText = weekRanges(prev.weekMask);
+          prev.hasConflict = prev.hasConflict || blk.hasConflict;
+          if (blk.location && blk.location !== prev.location) {
+            prev.location = prev.location
+              ? prev.location.split(" / ").includes(blk.location)
+                ? prev.location
+                : `${prev.location} / ${blk.location}`
+              : blk.location;
+          }
+        }
+      }
+      const relaid = layoutDayBlocks(Array.from(coalesced.values()));
+      for (const block of relaid) items.push({ kind: "single", block });
+      continue;
+    }
     const sorted = [...group].sort((a, b) => {
       if (a.isPicked !== b.isPicked) return a.isPicked ? -1 : 1;
       if (!!a.isAlternative !== !!b.isAlternative) return a.isAlternative ? 1 : -1;
@@ -108,7 +137,6 @@ export function layoutDayItems(blocks: GridBlock[], maxSideBySide = 2): DayRende
     const startPeriod = group.reduce((m, b) => Math.min(m, b.startPeriod), 14);
     const endPeriod = group.reduce((m, b) => Math.max(m, b.endPeriod), 1);
     const day = group[0].day;
-    const uniqueCodes = new Set(group.map((b) => b.code));
     items.push({
       kind: "stack",
       id: `stack-d${day}-p${startPeriod}-${endPeriod}-${Array.from(uniqueCodes).sort().join(",")}`,
@@ -275,21 +303,61 @@ function weekRanges(mask: number) {
 
 function pushMergedBlocks(
   blocks: GridBlock[],
+  rawSlotsByBlock: WeakMap<GridBlock, TimeSlot[]>,
   base: Omit<GridBlock, "key" | "day" | "startPeriod" | "endPeriod" | "weeksText" | "weekMask" | "location">,
   slots: TimeSlot[], keyPrefix: string,
 ) {
-  const grouped = new Map<string, GridBlock>();
+  const grouped = new Map<string, { block: GridBlock; parts: TimeSlot[] }>();
   for (const slot of slots) {
     const key = `${keyPrefix}\0${slot.day}\0${slot.startPeriod}\0${slot.endPeriod}\0${slot.location}`;
-    const block = grouped.get(key);
-    if (block) {
-      block.weekMask = (block.weekMask | slot.weekMask) >>> 0;
-      block.weeksText = weekRanges(block.weekMask);
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.block.weekMask = (existing.block.weekMask | slot.weekMask) >>> 0;
+      existing.block.weeksText = weekRanges(existing.block.weekMask);
+      existing.parts.push(slot);
     } else {
-      grouped.set(key, { ...base, ...slot, key, weeksText: slot.weeksText || weekRanges(slot.weekMask) });
+      grouped.set(key, {
+        block: { ...base, ...slot, key, weeksText: slot.weeksText || weekRanges(slot.weekMask) },
+        parts: [slot],
+      });
     }
   }
-  blocks.push(...grouped.values());
+  // Merge overlapping period intervals of the same course on the same day when they
+  // share the same location AND overlap in weeks (e.g., p1-4 {5-8周} + p1-2 {8周} + p3-4 {6-8周}),
+  // while preserving disjoint-week multi-room entries (like ECE2700J switching classrooms).
+  const byDayLoc = new Map<string, Array<{ block: GridBlock; parts: TimeSlot[] }>>();
+  for (const item of grouped.values()) {
+    const dlKey = `${item.block.day}\0${item.block.location}`;
+    const list = byDayLoc.get(dlKey);
+    if (list) list.push(item);
+    else byDayLoc.set(dlKey, [item]);
+  }
+  for (const list of byDayLoc.values()) {
+    list.sort((a, b) => a.block.startPeriod - b.block.startPeriod || b.block.endPeriod - a.block.endPeriod);
+    const merged: Array<{ block: GridBlock; parts: TimeSlot[] }> = [];
+    for (const item of list) {
+      const prev = merged.find(
+        (m) =>
+          item.block.startPeriod <= m.block.endPeriod &&
+          m.block.startPeriod <= item.block.endPeriod &&
+          ((m.block.weekMask & item.block.weekMask) >>> 0) !== 0
+      );
+      if (prev) {
+        prev.block.startPeriod = Math.min(prev.block.startPeriod, item.block.startPeriod);
+        prev.block.endPeriod = Math.max(prev.block.endPeriod, item.block.endPeriod);
+        prev.block.weekMask = (prev.block.weekMask | item.block.weekMask) >>> 0;
+        prev.block.weeksText = weekRanges(prev.block.weekMask);
+        prev.block.key = `${keyPrefix}\0${prev.block.day}\0${prev.block.startPeriod}\0${prev.block.endPeriod}\0${prev.block.location}`;
+        prev.parts.push(...item.parts);
+      } else {
+        merged.push(item);
+      }
+    }
+    for (const item of merged) {
+      rawSlotsByBlock.set(item.block, item.parts);
+      blocks.push(item.block);
+    }
+  }
 }
 
 /**
@@ -298,6 +366,7 @@ function pushMergedBlocks(
  */
 export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, activeCode?: string | null): GridBlock[] {
   const blocks: GridBlock[] = [];
+  const rawSlotsByBlock = new WeakMap<GridBlock, TimeSlot[]>();
   const occupiedBoard = new Uint32Array(98);
   const multiPending: Array<{
     entry: ScheduleCourseEntry;
@@ -310,7 +379,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
     if (picked) {
       if (!picked.lesson.timeSlots.length) continue;
       addSlotsToBoard(occupiedBoard, picked.lesson.timeSlots);
-      pushMergedBlocks(blocks,
+      pushMergedBlocks(blocks, rawSlotsByBlock,
         {
           code: entry.code,
           courseName: entry.courseName || entry.code,
@@ -345,7 +414,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
             ? rep.lesson.mainTeacher || rep.lesson.teachers || null
             : null;
         addSlotsToBoard(occupiedBoard, rep.lesson.timeSlots);
-        pushMergedBlocks(blocks,
+        pushMergedBlocks(blocks, rawSlotsByBlock,
           {
             code: entry.code,
             courseName: entry.courseName || entry.code,
@@ -385,7 +454,7 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
     const addCandidate = (candidate: OfferedClassView, isAlternative: boolean) => {
       const teacher = candidate.lesson.mainTeacher || candidate.lesson.teachers;
       const label = isAlternative ? "备选时段" : `${item.candidates.length} 个班次可选`;
-      pushMergedBlocks(blocks, {
+      pushMergedBlocks(blocks, rawSlotsByBlock, {
         code: item.entry.code,
         courseName: item.entry.courseName || item.entry.code,
         pickedTeacher: teacher ? `${teacher} · ${label}` : label,
@@ -416,9 +485,15 @@ export function buildScheduleGridBlocks(schedule: WatchlistSchedulePayload, acti
   }
 
   // Exploring an alternative does not change which classes occupy the timetable.
+  // Compare exact underlying raw TimeSlots so merging visual sub-blocks never introduces false conflicts.
   const scheduled = blocks.filter(block => !block.isAlternative);
   for (const block of blocks) {
-    block.hasConflict = scheduled.some(other => other.code !== block.code && slotsOverlap(block, other));
+    const aParts = rawSlotsByBlock.get(block) ?? [block];
+    block.hasConflict = scheduled.some((other) => {
+      if (other.code === block.code) return false;
+      const bParts = rawSlotsByBlock.get(other) ?? [other];
+      return aParts.some((a) => bParts.some((b) => slotsOverlap(a, b)));
+    });
   }
   return blocks;
 }

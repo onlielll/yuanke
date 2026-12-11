@@ -1,4 +1,5 @@
 import { downloadBlob } from "@/lib/browserDownload";
+import { sanitizeFilenameBase } from "@/lib/filename";
 import type {
   AiChatPackResult,
   AiChunkEvent,
@@ -1967,14 +1968,16 @@ export const webApi = {
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(",")
     );
-    const csv = `\uFEFF${[header, ...rows].join("\n")}`;
-    const filename = params.filePath.endsWith(".csv") ? params.filePath : `${params.filePath}.csv`;
+    const csv = `\uFEFF${[header, ...rows].join("\r\n")}\r\n`;
+    const baseName = params.filePath.replace(/\.csv$/i, "");
+    const filename = `${sanitizeFilenameBase(baseName, "课程评分导出", 80)}.csv`;
     downloadBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
     return { filePath: filename, rowCount: courses.length, format: "csv" };
   },
 
   async exportMarkdownFile(filePath: string, content: string): Promise<ExportResult> {
-    const filename = filePath.endsWith(".md") ? filePath : `${filePath}.md`;
+    const baseName = filePath.replace(/\.md$/i, "");
+    const filename = `${sanitizeFilenameBase(baseName, "AI选课分析包", 80)}.md`;
     downloadBlob(filename, new Blob([content], { type: "text/markdown;charset=utf-8" }));
     return { filePath: filename, rowCount: 1, format: "md" };
   },

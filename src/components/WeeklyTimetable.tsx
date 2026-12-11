@@ -200,7 +200,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
             </button>
             <div
               className={cn(
-                "mt-2.5 flex-wrap gap-2 lg:flex-nowrap lg:overflow-x-auto lg:pb-0.5",
+                "mt-2.5 flex-wrap gap-2 lg:flex-nowrap lg:overflow-x-auto lg:overflow-y-hidden lg:pb-0.5",
                 mobileShelfOpen ? "flex" : "hidden lg:flex"
               )}
             >
@@ -253,7 +253,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       <div
         className={cn(
           "grid gap-4 items-start",
-          hasInspector ? "grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+          hasInspector && !compact ? "grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
         )}
       >
         {/* Timetable Card */}
@@ -608,7 +608,6 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           const top = (start - 1) * ROW_HEIGHT + 2;
                           const height = (end - start + 1) * ROW_HEIGHT - 4;
                           const spanRows = end - start + 1;
-                          const maxVisibleRows = spanRows >= 4 ? 5 : spanRows >= 3 ? 3 : 2;
                           const isStackSelected = activeStackId === item.id;
                           const uniqueBlocks: GridBlock[] = [];
                           const seenCodes = new Set<string>();
@@ -618,15 +617,28 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                               uniqueBlocks.push(b);
                             }
                           }
-                          const shown = uniqueBlocks.slice(0, maxVisibleRows);
-                          const hiddenCount = uniqueBlocks.length - shown.length;
+                          // Reserve 1 line for "+ 还有 N 门" whenever more courses exist than rows fit,
+                          // so 2-period stack cards never clip the remaining-course indicator.
+                          const maxLines = spanRows <= 1 ? 1 : spanRows === 2 ? 2 : spanRows === 3 ? 3 : 5;
+                          const needsMoreLine = uniqueBlocks.length > maxLines;
+                          const shownCount = spanRows <= 1
+                            ? 0
+                            : needsMoreLine
+                              ? Math.max(1, maxLines - 1)
+                              : uniqueBlocks.length;
+                          const shown = uniqueBlocks.slice(0, shownCount);
+                          const hiddenBlocks = uniqueBlocks.slice(shownCount);
+                          const hiddenCount = hiddenBlocks.length;
+                          const stackLabel = item.hasConflict
+                            ? `${item.uniqueCourseCount} 门撞课`
+                            : `${item.uniqueCourseCount} 门错周`;
 
                           return (
                             <button
                               key={item.id}
                               type="button"
                               aria-pressed={isStackSelected}
-                              title={`${DAYS[dayIdx]} 第 ${start}–${end} 节有 ${item.uniqueCourseCount} 门课程重叠，点击展开处理`}
+                              title={`${DAYS[dayIdx]} 第 ${start}–${end} 节有 ${item.uniqueCourseCount} 门${item.hasConflict ? "撞课冲突" : "错周重叠"}，点击展开处理`}
                               onClick={() => {
                                 setActiveCode(null);
                                 setActiveStackId((cur) => (cur === item.id ? null : item.id));
@@ -638,28 +650,35 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                 width: "calc(100% - 4px)",
                               }}
                               className={cn(
-                                "group absolute z-10 flex flex-col overflow-hidden rounded-lg p-2 text-left cursor-pointer",
-                                item.hasConflict ? "course-card-conflict" : "course-card-pending",
+                                "group absolute z-10 flex flex-col overflow-hidden rounded-lg p-1.5 text-left cursor-pointer",
+                                item.hasConflict ? "course-card-conflict" : "course-stack-split",
                                 isStackSelected && "course-card-selected"
                               )}
                             >
                               <div className="flex items-center justify-between gap-1 shrink-0">
-                                <span className="inline-flex items-center gap-1 rounded course-conflict-badge px-1.5 py-0.5 text-[10px] font-semibold leading-none">
-                                  <AlertTriangle className="h-2.5 w-2.5" />
-                                  {item.uniqueCourseCount} 门撞课
-                                </span>
+                                {item.hasConflict ? (
+                                  <span className="inline-flex items-center gap-1 rounded course-conflict-badge px-1.5 py-0.5 text-[10px] font-semibold leading-none">
+                                    <AlertTriangle className="h-2.5 w-2.5" />
+                                    {stackLabel}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-secondary border border-border">
+                                    <Clock className="h-2.5 w-2.5 text-accent" />
+                                    {stackLabel}
+                                  </span>
+                                )}
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-medium opacity-85">
-                                  处理
+                                  {item.hasConflict ? "处理" : "查看"}
                                   <ChevronRight className="h-2.5 w-2.5" />
                                 </span>
                               </div>
-                              <div className="mt-1.5 flex-1 min-h-0 space-y-1 overflow-hidden">
+                              <div className="mt-1 flex-1 min-h-0 space-y-0.5 overflow-hidden">
                                 {shown.map((b) => {
                                   const cIdx = colors.get(b.code) ?? 0;
                                   return (
                                     <div
                                       key={b.code}
-                                      className="flex items-center gap-1.5 rounded bg-surface/80 dark:bg-surface/65 px-1.5 py-0.5 text-[10.5px] leading-tight text-foreground"
+                                      className="flex items-center gap-1.5 rounded bg-surface/85 dark:bg-surface/70 px-1.5 py-0.5 text-[10.5px] leading-tight text-foreground"
                                     >
                                       <span
                                         className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -675,8 +694,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                   );
                                 })}
                                 {hiddenCount > 0 && (
-                                  <div className="px-1 text-[10px] font-medium opacity-80">
-                                    + 还有 {hiddenCount} 门重叠课程…
+                                  <div className="truncate px-1 py-0.5 text-[10px] font-medium leading-tight opacity-85">
+                                    + 还有 {hiddenCount} 门{hiddenBlocks[0] ? ` · ${hiddenBlocks[0].courseName}${hiddenCount > 1 ? " 等" : ""}` : ""}
                                   </div>
                                 )}
                               </div>
@@ -738,7 +757,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                 onRemoveCode(block.code);
                               }}
                               className={cn(
-                                "hidden group-hover:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
+                                "hidden group-hover:flex group-focus-within:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
                                 isSolid
                                   ? "bg-black/20 text-white hover:bg-black/35"
                                   : "bg-surface/90 text-muted hover:text-bad"
@@ -825,9 +844,9 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           </div>
         </Card>
 
-        {/* Desktop Right-Side Panel (xl+) */}
-        {activeEntry && (
-          <div className="hidden xl:block sticky top-16 self-start view-enter">
+        {/* Desktop Right-Side Panel (!compact — gated identically to mobile sheet to avoid DPI mismatch) */}
+        {!compact && activeEntry && (
+          <div className="sticky top-16 self-start view-enter">
             <CourseSlotInspector
               entry={activeEntry}
               focus={focus}
@@ -850,8 +869,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           </div>
         )}
 
-        {!activeEntry && activeStack && (
-          <div className="hidden xl:block sticky top-16 self-start view-enter">
+        {!compact && !activeEntry && activeStack && (
+          <div className="sticky top-16 self-start view-enter">
             <ConflictStackInspector
               stack={activeStack}
               colors={colors}
@@ -870,7 +889,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="backdrop-enter xl:hidden fixed inset-0 z-39 flex items-end bg-black/40"
+            className="backdrop-enter fixed inset-0 z-39 flex items-end bg-black/40"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) closeInspector();
             }}
@@ -948,22 +967,28 @@ function ConflictStackInspector({
   const dayName = DAYS[stack.day - 1] ?? `周${stack.day}`;
 
   return (
-    <Card className="flex max-h-[650px] flex-col overflow-hidden">
+    <Card className="flex max-h-[min(650px,calc(100dvh-5.5rem))] flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-bad" />
+            {stack.hasConflict ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-bad" />
+            ) : (
+              <Clock className="h-4 w-4 shrink-0 text-accent" />
+            )}
             <h3 className="text-sm font-semibold text-foreground">
-              {dayName} 第 {stack.startPeriod}–{stack.endPeriod} 节 · {uniqueBlocks.length} 门撞课
+              {dayName} 第 {stack.startPeriod}–{stack.endPeriod} 节 · {uniqueBlocks.length} 门{stack.hasConflict ? "撞课" : "错周重叠"}
             </h3>
           </div>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-            可一键「只保留这门」清理其余重叠课，或点「选班 / 详情」切换时段
+            {stack.hasConflict
+              ? "可一键「只保留这门」清理其余重叠课，或点「选班 / 详情」切换时段"
+              : "这几门课在不同周次占用同一节次，无时间冲突；点「选班 / 详情」可分别调整"}
           </p>
         </div>
         <button
           type="button"
-          aria-label="关闭撞课处理面板"
+          aria-label="关闭重叠课程面板"
           onClick={onClose}
           className="rounded-md p-1 text-muted hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
         >
@@ -971,7 +996,7 @@ function ConflictStackInspector({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-border/70">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain divide-y divide-border/70">
         {uniqueBlocks.map((b) => {
           const cIdx = colors.get(b.code) ?? 0;
           const others = allCodes.filter((c) => c !== b.code);
@@ -1165,7 +1190,7 @@ function CourseSlotInspector({
   }, [entry.allCachedCourses]);
 
   return (
-    <Card className="flex max-h-[650px] flex-col overflow-hidden">
+    <Card className="flex max-h-[min(650px,calc(100dvh-5.5rem))] flex-col overflow-hidden">
       <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1236,7 +1261,7 @@ function CourseSlotInspector({
       </div>
 
       {/* Offered teachers list */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {majorOffered.length === 0 && otherOffered.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted">
             {unrecognized

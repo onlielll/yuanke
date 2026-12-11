@@ -333,8 +333,16 @@ export default function App() {
             sidebarCollapsed ? "-translate-x-3 opacity-0" : "translate-x-0 opacity-100"
           )}
         >
-        {/* Top macOS traffic-light drag bar */}
-        <div data-tauri-drag-region className="h-10 shrink-0" />
+        {/* Top macOS traffic-light drag bar (only full height on macOS desktop; compact on Windows/Web) */}
+        <div
+          data-tauri-drag-region
+          className={cn(
+            "shrink-0",
+            isTauriRuntime() && typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent)
+              ? "h-10"
+              : "h-4"
+          )}
+        />
 
         {/* Brand Header */}
         <div data-tauri-drag-region className="mb-5 flex items-center justify-between gap-2 px-4">

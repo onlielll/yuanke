@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Helvetica Neue", sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, Menlo, Monaco, monospace;
 
   --color-background: var(--bg);
   --color-sidebar: var(--sidebar);
@@ -96,15 +96,13 @@
 }
 
 html {
-  min-height: 100%;
   margin: 0;
-  scrollbar-gutter: stable;
+  overflow-y: auto;
 }
 
 body {
-  min-height: 100dvh;
+  min-height: 100%;
   margin: 0;
-  overflow-x: clip;
   font-family: var(--font-sans);
   background-color: var(--bg);
   color: var(--ink);
@@ -118,8 +116,8 @@ body {
   min-height: 100dvh;
 }
 
-/* Lock background document scroll only while an interactive modal/drawer is actually mounted */
-html:has([aria-modal="true"]) {
+/* Lock background document scroll only while an interactive overlay is explicitly mounted via useOverlay */
+html.yuanke-overlay-open {
   overflow: hidden;
 }
 
@@ -253,7 +251,8 @@ html:has([aria-modal="true"]) {
 
 .course-card-picked,
 .course-card-pending,
-.course-card-conflict {
+.course-card-conflict,
+.course-stack-split {
   transition:
     transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 150ms ease;
@@ -287,18 +286,39 @@ html:has([aria-modal="true"]) {
 
 .course-card-picked:active,
 .course-card-pending:active,
-.course-card-conflict:active {
+.course-card-conflict:active,
+.course-stack-split:active {
   transform: scale(0.992);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .course-card-picked:hover,
   .course-card-pending:hover,
+  .course-stack-split:hover,
   .course-card-picked:active,
   .course-card-pending:active,
-  .course-card-conflict:active {
+  .course-card-conflict:active,
+  .course-stack-split:active {
     transform: none;
   }
+}
+
+.course-stack-split {
+  border: 1.5px dashed color-mix(in srgb, var(--ink-3) 55%, transparent);
+  background-color: var(--surface-2);
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .course-stack-split:hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--ink-2) 65%, transparent);
+  }
+}
+
+.course-stack-split.course-card-selected {
+  z-index: 15;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
 .course-card-conflict {

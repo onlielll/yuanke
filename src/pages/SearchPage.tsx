@@ -344,7 +344,7 @@ export function SearchPage({
               setError(null);
             }}
             size="sm"
-            className="max-w-full overflow-x-auto"
+            className="max-w-full overflow-x-auto overflow-y-hidden"
             options={[
               { value: "catalog", icon: Calendar, label: "本学期开课库" },
               { value: "course", icon: BookOpen, label: "社区课程" },

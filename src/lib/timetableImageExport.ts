@@ -29,7 +29,7 @@ export function cardColors(style: Pick<CSSStyleDeclaration, "getPropertyValue">,
   };
 }
 
-const font = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+const font = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif';
 
 function fittedText(ctx: CanvasRenderingContext2D, value: string, width: number) {
   if (ctx.measureText(value).width <= width) return value;

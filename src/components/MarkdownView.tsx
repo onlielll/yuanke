@@ -65,7 +65,7 @@ export function MarkdownView({
         i++;
       }
       blocks.push(
-        <div key={`tbl-${i}`} className="my-2.5 overflow-x-auto rounded-lg border border-border">
+        <div key={`tbl-${i}`} className="my-2.5 overflow-x-auto overflow-y-hidden rounded-lg border border-border">
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="bg-surface-subtle text-left">

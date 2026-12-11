@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use tempfile::NamedTempFile;
 
 const SERVICE: &str = "edu.sjtu.coursestudio";
 
@@ -102,34 +103,26 @@ impl Secrets {
     }
 
     fn write_file(&self, values: &BTreeMap<String, Option<String>>) -> Result<()> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut temp = NamedTempFile::new_in(parent)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        let tmp = self
-            .path
-            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = options.open(&tmp)?;
-        let result = (|| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            }
-            serde_json::to_writer(&mut file, values).map_err(|_| AppError::Secrets)?;
-            file.flush()?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &self.path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
+        serde_json::to_writer(temp.as_file_mut(), values).map_err(|_| AppError::Secrets)?;
+        temp.as_file_mut().flush()?;
+        temp.as_file().sync_all()?;
+        // tempfile::NamedTempFile::persist uses MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows,
+        // avoiding ERROR_ALREADY_EXISTS when overwriting an existing secrets.json.
+        temp.persist(&self.path).map_err(|err| err.error)?;
+        Ok(())
     }
 
     fn read(&self, secret: Secret) -> Result<Option<(String, StorageBackend)>> {

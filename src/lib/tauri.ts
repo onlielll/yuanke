@@ -250,7 +250,23 @@ export async function copyTextSafe(text: string): Promise<void> {
       // fallback to browser clipboard
     }
   }
-  await navigator.clipboard.writeText(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Fallback for Windows Edge / restricted clipboard contexts
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-9999px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    if (!ok) throw new Error("无法复制到剪贴板，请手动复制。");
+  }
 }
 
 export async function openExternalSafe(url: string): Promise<void> {

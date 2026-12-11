@@ -21,6 +21,7 @@ import {
   nextStableCourseColors,
 } from "../src/lib/timetable.ts";
 import { computeTrendGeometry, computeYAxis } from "../src/lib/trendGeometry.ts";
+import { sanitizeFilenameBase } from "../src/lib/filename.ts";
 import { echoesKey } from "../server/public-fields.mjs";
 import worker from "../worker/src/index.ts";
 
@@ -508,13 +509,198 @@ test("property: project red-lines, landing zero-blur/circular-dots, Rust release
     assert.doesNotMatch(text, /from\s+["']recharts["']/, `recharts import found in ${file}`);
   }
 
-  // 7. Windows Edge native wheel-scroll invariant:
-  //    - html/body/#root must NEVER hard-lock overflow: hidden at rest
+  // 7. Windows Edge native wheel-scroll & Windows audit invariants:
+  //    - html/body/#root must NEVER lock overflow: hidden, overflow-x: clip, or scrollbar-gutter on root
+  //    - html:has([aria-modal="true"]) must NOT be used (replaced by ref-counted html.yuanke-overlay-open)
   //    - .view-enter must not retain a forwards transform layer
-  //    - timetable horizontal scroll wrapper must prevent 17px Windows vertical scroll traps
+  //    - .course-stack-split must define explicit border & background (no invisible non-conflict stack)
+  //    - Windows fonts (Segoe UI / Microsoft YaHei) must be present
+  //    - Every overflow-x-auto in src/ must pair with overflow-y-hidden to avoid Windows scrollbar traps
+  //    - src-tauri/src/secrets.rs must NOT use raw fs::rename (fails on Windows overwrite)
   const indexCss = fs.readFileSync(path.join(ROOT, "src/index.css"), "utf8");
   assert.doesNotMatch(indexCss, /html,\s*body,\s*#root\s*\{[^}]*overflow:\s*hidden/);
+  assert.doesNotMatch(indexCss, /body\s*\{[^}]*overflow-x:\s*clip/);
+  assert.doesNotMatch(indexCss, /html\s*\{[^}]*scrollbar-gutter:/);
+  assert.doesNotMatch(indexCss, /html:has\(\[aria-modal/);
+  assert.match(indexCss, /html\.yuanke-overlay-open\s*\{[^}]*overflow:\s*hidden/);
   assert.match(indexCss, /\.view-enter\s*\{[^}]*backwards/);
-  const timetableTsx = fs.readFileSync(path.join(ROOT, "src/components/WeeklyTimetable.tsx"), "utf8");
-  assert.match(timetableTsx, /overflow-x-auto overflow-y-hidden/);
+  assert.match(indexCss, /\.course-stack-split\s*\{[^}]*border:[^}]*background-color:/);
+  assert.match(indexCss, /"Segoe UI"/);
+  assert.match(indexCss, /"Microsoft YaHei"/);
+  assert.doesNotMatch(secretsRs, /\bfs::rename\(/);
+  assert.match(secretsRs, /NamedTempFile/);
+
+  for (const file of walk(path.join(ROOT, "src"))) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const line of text.split("\n")) {
+      if (/\b(?:[a-z]+:)?overflow-x-auto\b/.test(line)) {
+        assert.match(
+          line,
+          /\b(?:[a-z]+:)?overflow-y-hidden\b/,
+          `overflow-x-auto without overflow-y-hidden in ${file}: ${line.trim()}`
+        );
+      }
+    }
+  }
+});
+
+// =============================================================================
+// Property 11: Same-Course Overlapping Sub-Slot Merging & Exact Conflict Fidelity
+// =============================================================================
+test("property: buildScheduleGridBlocks merges same-course overlapping periods without false stacks or false conflicts (200 trials)", () => {
+  const rng = createRng(0x5ab10001);
+
+  // Exact regression for 2023机械工程 Friday 1-4: FL4604P (11-13周) + PE4401P (5-8周 with overlapping sub-slots)
+  const makeEntry = (code, name, slots) => ({
+    code,
+    courseName: name,
+    credit: 3,
+    department: "机械",
+    courseNature: "必修",
+    pickedJxbId: null,
+    allCachedCourses: [],
+    bestOfferedScore: null,
+    totalReviews: 0,
+    offeredClasses: [
+      {
+        picked: false,
+        conflictsWith: [],
+        matchedCourse: null,
+        lesson: {
+          termId: "2026-2027_1",
+          jxbId: `${code}-1`,
+          jxbName: `${code}-01`,
+          code,
+          name,
+          teachers: "张老师",
+          mainTeacher: "张老师",
+          scheduleText: "",
+          location: "",
+          campus: "闵行",
+          credit: 3,
+          department: "机械",
+          courseNature: "必修",
+          jxbzc: "2023机械工程",
+          capacity: 60,
+          enrolledCount: 30,
+          timeSlots: slots,
+        },
+      },
+    ],
+  });
+
+  const mechFri = buildScheduleGridBlocks({
+    watchlistId: "wl-mech",
+    termId: "2026-2027_1",
+    termUpdatedAt: "",
+    groupName: "2023机械工程",
+    catalogSynced: true,
+    entries: [
+      makeEntry("FL4604P", "欧洲经济学概论", [
+        { day: 5, startPeriod: 1, endPeriod: 4, weekMask: 0b111 << 10, weeksText: "11-13周", location: "" },
+      ]),
+      makeEntry("PE4401P", "工程流体动力学与传热", [
+        { day: 5, startPeriod: 1, endPeriod: 4, weekMask: 0b1111 << 4, weeksText: "5-8周", location: "" },
+        { day: 5, startPeriod: 1, endPeriod: 2, weekMask: 1 << 7, weeksText: "8周", location: "" },
+        { day: 5, startPeriod: 3, endPeriod: 4, weekMask: 0b111 << 5, weeksText: "6-8周", location: "" },
+      ]),
+    ],
+  });
+  const friItems = layoutDayItems(mechFri.filter((b) => b.day === 5), 2);
+  assert.equal(friItems.length, 2, "2 non-conflicting courses with sub-slots must render as 2 side-by-side single cards");
+  assert.ok(friItems.every((it) => it.kind === "single" && !it.block.hasConflict));
+
+  // Exact conflict fidelity: A has p1-4 {1-4周} + p1-2 {5-8周}; B has p3-4 {5-8周} -> NO real conflict!
+  const noFalseConflict = buildScheduleGridBlocks({
+    watchlistId: "wl-exact",
+    termId: "2026-2027_1",
+    termUpdatedAt: "",
+    groupName: "",
+    catalogSynced: true,
+    entries: [
+      makeEntry("A100", "课程A", [
+        { day: 1, startPeriod: 1, endPeriod: 4, weekMask: 0x000f, weeksText: "1-4周", location: "" },
+        { day: 1, startPeriod: 1, endPeriod: 2, weekMask: 0x00f0, weeksText: "5-8周", location: "" },
+      ]),
+      makeEntry("B100", "课程B", [
+        { day: 1, startPeriod: 3, endPeriod: 4, weekMask: 0x00f0, weeksText: "5-8周", location: "" },
+      ]),
+    ],
+  });
+  assert.ok(noFalseConflict.every((b) => !b.hasConflict), "merging visual sub-blocks must never fabricate a conflict");
+
+  // Randomized 200 trials:
+  // (a) same-course blocks on the same day with same location & overlapping weeks never overlap in periods
+  // (b) layoutDayItems NEVER emits a stack with <= 2 distinct courses (e.g. 1 multi-room course or 2 courses)
+  for (let trial = 0; trial < 200; trial++) {
+    const nCourses = rng.int(1, 5);
+    const entries = Array.from({ length: nCourses }, (_, c) => {
+      const nSlots = rng.int(1, 6);
+      const slots = Array.from({ length: nSlots }, () => randomSlot(rng));
+      return makeEntry(`C${trial}_${c}`, `课${c}`, slots);
+    });
+    const blocks = buildScheduleGridBlocks({
+      watchlistId: `wl-${trial}`,
+      termId: "2026-2027_1",
+      termUpdatedAt: "",
+      groupName: "",
+      catalogSynced: true,
+      entries,
+    });
+    for (let i = 0; i < blocks.length; i++) {
+      for (let j = i + 1; j < blocks.length; j++) {
+        const a = blocks[i];
+        const b = blocks[j];
+        if (
+          a.code === b.code &&
+          a.day === b.day &&
+          a.location === b.location &&
+          ((a.weekMask & b.weekMask) >>> 0) !== 0
+        ) {
+          assert.equal(
+            a.startPeriod <= b.endPeriod && b.startPeriod <= a.endPeriod,
+            false,
+            `trial ${trial}: same course ${a.code} emitted overlapping same-location same-week blocks on day ${a.day}`
+          );
+        }
+      }
+    }
+    for (let day = 1; day <= 7; day++) {
+      const items = layoutDayItems(blocks.filter((b) => b.day === day), 2);
+      for (const it of items) {
+        if (it.kind === "stack") {
+          assert.ok(it.uniqueCourseCount >= 3, `trial ${trial}: stack emitted with only ${it.uniqueCourseCount} unique courses`);
+        } else {
+          assert.ok(it.block.colCount <= 2, `trial ${trial}: single block squeezed to ${it.block.colCount} columns`);
+        }
+      }
+    }
+  }
+});
+
+// =============================================================================
+// Property 12: Windows NTFS Filename Sanitization Invariant
+// =============================================================================
+test("property: sanitizeFilenameBase guarantees valid Windows/macOS filenames for all reserved & adversarial inputs (200 trials)", () => {
+  const reserved = ["CON", "prn", "Aux", "NUL", "COM1", "com9", "LPT1", "lpt9"];
+  for (const name of reserved) {
+    const out = sanitizeFilenameBase(name);
+    assert.ok(!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(out), `reserved name leaked: ${out}`);
+  }
+  assert.equal(sanitizeFilenameBase("我的课表... "), "我的课表");
+  assert.equal(sanitizeFilenameBase("..."), "我的课表");
+  assert.equal(sanitizeFilenameBase('a\\b/c:d*e?f"g<h>i|j'), "a b c d e f g h i j");
+
+  const rng = createRng(0xf11e0001);
+  const chars = 'abcABC123课表\\/:*?"<>|.\t\n\0 ';
+  for (let trial = 0; trial < 200; trial++) {
+    const len = rng.int(0, 90);
+    let raw = "";
+    for (let i = 0; i < len; i++) raw += chars[rng.int(0, chars.length - 1)];
+    const out = sanitizeFilenameBase(raw);
+    assert.ok(out.length >= 1 && out.length <= 65);
+    assert.doesNotMatch(out, /[\\/:*?"<>|\x00-\x1f]/);
+    assert.ok(!out.endsWith(".") && !out.endsWith(" "));
+    assert.ok(!/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(out));
+  }
 });

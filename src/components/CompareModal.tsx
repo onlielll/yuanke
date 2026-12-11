@@ -201,7 +201,7 @@ export function CompareModal({
       }
     >
       {/* Matrix table */}
-      <div className="overflow-x-auto rounded-xl border border-border">
+      <div className="overflow-x-auto overflow-y-hidden rounded-xl border border-border">
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="bg-surface-subtle text-left text-secondary">

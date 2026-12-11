@@ -110,6 +110,34 @@ fn save_file(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result
     Ok(())
 }
 
+fn sanitize_windows_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control()
+            {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        return "课表".into();
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let is_reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+    if is_reserved {
+        format!("{trimmed}_")
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
 #[tauri::command]
 pub async fn save_timetable(
     app: tauri::AppHandle,
@@ -125,12 +153,17 @@ pub async fn save_timetable(
         Some("ics") => ("手机日历", "ics"),
         _ => return Err("请选择图片或日历格式".into()),
     };
-    let dialog = app.dialog().file().add_filter(label, &[ext]).set_file_name(
-        filename
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("课表"),
-    );
+    let stem = filename
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(sanitize_windows_stem)
+        .unwrap_or_else(|| "课表".into());
+    let safe_name = format!("{stem}.{ext}");
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter(label, &[ext])
+        .set_file_name(&safe_name);
     let Some(selected) = dialog.blocking_save_file() else {
         return Ok(false);
     };
@@ -450,5 +483,11 @@ mod tests {
         let row = reader.records().next().unwrap().unwrap();
         assert_eq!(&row[1], "'=课程");
         assert_eq!(&row[17], SOURCE);
+
+        assert_eq!(sanitize_windows_stem("CON"), "CON_");
+        assert_eq!(sanitize_windows_stem("com1"), "com1_");
+        assert_eq!(sanitize_windows_stem("我的课表... "), "我的课表");
+        assert_eq!(sanitize_windows_stem("a/b:c*d?e"), "a b c d e");
+        assert_eq!(sanitize_windows_stem("..."), "课表");
     }
 }
