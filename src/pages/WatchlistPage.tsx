@@ -37,18 +37,19 @@ import { TimetableExportButtons } from "@/components/TimetableExportButtons";
 import type { ImportTab } from "@/components/ImportWatchlistDialog";
 import type { ScheduleToolTab } from "@/components/ScheduleToolsModal";
 
+const loadImportWatchlistDialog = () =>
+  import("@/components/ImportWatchlistDialog").then(m => ({ default: m.ImportWatchlistDialog }));
+const loadScheduleToolsModal = () =>
+  import("@/components/ScheduleToolsModal").then(m => ({ default: m.ScheduleToolsModal }));
+const loadExportDialog = () =>
+  import("@/components/ExportDialog").then(m => ({ default: m.ExportDialog }));
+
 const WeeklyTimetable = React.lazy(() =>
   import("@/components/WeeklyTimetable").then(m => ({ default: m.WeeklyTimetable }))
 );
-const ImportWatchlistDialog = React.lazy(() =>
-  import("@/components/ImportWatchlistDialog").then(m => ({ default: m.ImportWatchlistDialog }))
-);
-const ScheduleToolsModal = React.lazy(() =>
-  import("@/components/ScheduleToolsModal").then(m => ({ default: m.ScheduleToolsModal }))
-);
-const ExportDialog = React.lazy(() =>
-  import("@/components/ExportDialog").then(m => ({ default: m.ExportDialog }))
-);
+const ImportWatchlistDialog = React.lazy(loadImportWatchlistDialog);
+const ScheduleToolsModal = React.lazy(loadScheduleToolsModal);
+const ExportDialog = React.lazy(loadExportDialog);
 
 export function WatchlistPage({
   catalogQuery,
@@ -382,6 +383,8 @@ export function WatchlistPage({
             variant="primary"
             size="sm"
             className="xl:hidden shrink-0"
+            onMouseEnter={() => void loadImportWatchlistDialog()}
+            onFocus={() => void loadImportWatchlistDialog()}
             onClick={() => openImportDialog("catalog")}
           >
             <Upload className="h-3.5 w-3.5" />
@@ -393,6 +396,8 @@ export function WatchlistPage({
           <Button
             variant="primary"
             className="hidden xl:inline-flex shrink-0"
+            onMouseEnter={() => void loadImportWatchlistDialog()}
+            onFocus={() => void loadImportWatchlistDialog()}
             onClick={() => openImportDialog("catalog")}
           >
             <Upload className="h-3.5 w-3.5" />
@@ -401,6 +406,8 @@ export function WatchlistPage({
           <Button
             variant="outline"
             className="shrink-0"
+            onMouseEnter={() => void loadScheduleToolsModal()}
+            onFocus={() => void loadScheduleToolsModal()}
             onClick={() => {
               setToolsTab("smart_pick");
               setToolsCategory("人文学科");
@@ -414,6 +421,8 @@ export function WatchlistPage({
           <Button
             variant="outline"
             className="shrink-0"
+            onMouseEnter={() => void loadScheduleToolsModal()}
+            onFocus={() => void loadScheduleToolsModal()}
             onClick={() => {
               setToolsTab("smart_pick");
               setToolsCategory("__PE__");
@@ -436,6 +445,8 @@ export function WatchlistPage({
             variant="outline"
             className="shrink-0"
             disabled={allCourseIds.length === 0}
+            onMouseEnter={() => void loadExportDialog()}
+            onFocus={() => void loadExportDialog()}
             onClick={() => {
               setExportInitialTab("ai_pack");
               setExportOpen(true);

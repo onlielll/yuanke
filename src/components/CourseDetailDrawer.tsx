@@ -294,12 +294,12 @@ export function CourseDetailDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/35 backdrop-blur-[2px]"
+      className="backdrop-enter fixed inset-0 z-40 flex justify-end bg-black/35 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div ref={drawerRef} role="dialog" aria-modal="true" aria-label="课程详情" tabIndex={-1} className="flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
+      <div ref={drawerRef} role="dialog" aria-modal="true" aria-label="课程详情" tabIndex={-1} className="drawer-enter flex h-full w-full max-w-3xl flex-col border-l border-border bg-background shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 flex-wrap items-start justify-between gap-2.5 border-b border-border bg-surface px-4 py-3 md:px-6 md:py-4">
           <div className="min-w-[min(12rem,100%)] flex-1">

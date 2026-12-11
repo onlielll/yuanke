@@ -39,7 +39,7 @@ function coursePaletteStyle(idx: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-export function WeeklyTimetable({
+export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   schedule,
   onPickClass,
   onToggleStar,
@@ -87,13 +87,19 @@ export function WeeklyTimetable({
   const sheetRef = useOverlay(!!activeEntry && compact, () => setActiveCode(null));
   const colors = React.useMemo(() => courseColorMap(schedule.entries), [schedule.entries]);
 
-  const { gridBlocks, flexibleEntries, visibleDays } = React.useMemo(() => {
+  const { gridBlocks, flexibleEntries, visibleDays, dayBlocksByDay } = React.useMemo(() => {
     const gridBlocks = buildScheduleGridBlocks(schedule, activeCode);
     const fixedCodes = new Set(gridBlocks.filter(block => block.slotMode !== "multi_preview").map(block => block.code));
+    const visibleDays = Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5));
+    const dayBlocksByDay = new Map<number, ReturnType<typeof layoutDayBlocks>>();
+    for (let day = 1; day <= visibleDays; day++) {
+      dayBlocksByDay.set(day, layoutDayBlocks(gridBlocks.filter((b) => b.day === day)));
+    }
     return {
       gridBlocks,
       flexibleEntries: schedule.entries.filter(entry => !fixedCodes.has(entry.code)),
-      visibleDays: Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5)),
+      visibleDays,
+      dayBlocksByDay,
     };
   }, [schedule, activeCode]);
 
@@ -501,7 +507,7 @@ export function WeeklyTimetable({
                 {/* Day columns */}
                 {Array.from({ length: visibleDays }, (_, dayIdx) => {
                   const dayNum = dayIdx + 1;
-                  const dayBlocks = layoutDayBlocks(gridBlocks.filter((b) => b.day === dayNum));
+                  const dayBlocks = dayBlocksByDay.get(dayNum) ?? [];
                   return (
                     <div key={dayNum} className="relative border-l border-border">
                       {/* Background period cells (clickable to clear focus or search courses in this slot) */}
@@ -677,7 +683,7 @@ export function WeeklyTimetable({
 
         {/* Desktop Right-Side Panel (xl+) */}
         {activeEntry && (
-          <div className="hidden xl:block">
+          <div className="hidden xl:block view-enter">
             <CourseSlotInspector
               entry={activeEntry}
               focus={focus}
@@ -706,12 +712,12 @@ export function WeeklyTimetable({
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="xl:hidden fixed inset-0 z-39 flex items-end bg-black/35 backdrop-blur-[2px]"
+            className="backdrop-enter xl:hidden fixed inset-0 z-39 flex items-end bg-black/35 backdrop-blur-[2px]"
             onMouseDown={(e) => {
               if (e.target === e.currentTarget) setActiveCode(null);
             }}
           >
-            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label="选择教学班" tabIndex={-1} className="max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
+            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label="选择教学班" tabIndex={-1} className="sheet-enter max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
               <CourseSlotInspector
                 entry={activeEntry}
                 focus={focus}
@@ -737,7 +743,7 @@ export function WeeklyTimetable({
         )}
     </div>
   );
-}
+});
 
 function CourseSlotInspector({
   entry,

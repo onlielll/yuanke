@@ -347,7 +347,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[3px] p-2 sm:p-5"
+      className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[3px] p-2 sm:p-5"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -359,7 +359,7 @@ export function Modal({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cn(
-          "view-enter flex max-h-[calc(100dvh-1rem)] sm:max-h-[88dvh] w-full flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.32)] focus:outline-none",
+          "modal-enter flex max-h-[calc(100dvh-1rem)] sm:max-h-[88dvh] w-full flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.32)] focus:outline-none",
           maxWidth
         )}
       >

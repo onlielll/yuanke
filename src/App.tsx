@@ -30,16 +30,15 @@ import { Input, YuanKeLogo } from "@/components/ui/primitives";
 import { checkWebVersion, startWebVersionMonitor } from "@/lib/webVersionCheck";
 import type { DesktopUpdater } from "@/lib/updater";
 
+const loadSearchPage = () => import("@/pages/SearchPage").then(m => ({ default: m.SearchPage }));
+const loadStarredPage = () => import("@/pages/StarredPage").then(m => ({ default: m.StarredPage }));
+const loadSettingsPage = () => import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage }));
+const loadSyncTransferModal = () => import("@/components/SyncTransferModal").then(m => ({ default: m.SyncTransferModal }));
+
 const DesktopUpdates = React.lazy(() => import("@/components/DesktopUpdates"));
-const SearchPage = React.lazy(() =>
-  import("@/pages/SearchPage").then(m => ({ default: m.SearchPage }))
-);
-const StarredPage = React.lazy(() =>
-  import("@/pages/StarredPage").then(m => ({ default: m.StarredPage }))
-);
-const SettingsPage = React.lazy(() =>
-  import("@/pages/SettingsPage").then(m => ({ default: m.SettingsPage }))
-);
+const SearchPage = React.lazy(loadSearchPage);
+const StarredPage = React.lazy(loadStarredPage);
+const SettingsPage = React.lazy(loadSettingsPage);
 const CourseDetailDrawer = React.lazy(() =>
   import("@/components/CourseDetailDrawer").then(m => ({ default: m.CourseDetailDrawer }))
 );
@@ -49,9 +48,13 @@ const CompareModal = React.lazy(() =>
 const TeacherProfileModal = React.lazy(() =>
   import("@/components/TeacherProfileModal").then(m => ({ default: m.TeacherProfileModal }))
 );
-const SyncTransferModal = React.lazy(() =>
-  import("@/components/SyncTransferModal").then(m => ({ default: m.SyncTransferModal }))
-);
+const SyncTransferModal = React.lazy(loadSyncTransferModal);
+
+const prefetchTab = (id: NavTab) => {
+  if (id === "search") void loadSearchPage();
+  else if (id === "starred") void loadStarredPage();
+  else if (id === "settings") void loadSettingsPage();
+};
 
 type NavTab = "watchlist" | "search" | "starred" | "settings";
 const ACTIVE_WATCHLIST_KEY = "yuanke_active_watchlist_v1";
@@ -341,9 +344,11 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  onMouseEnter={() => prefetchTab(item.id)}
+                  onFocus={() => prefetchTab(item.id)}
                   onClick={() => navigate(item.id)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer",
+                    "flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium transition-all duration-150 active:scale-[0.985] cursor-pointer",
                     active
                       ? "bg-accent-soft text-accent font-semibold"
                       : "text-secondary hover:bg-black/5 dark:hover:bg-white/5 hover:text-foreground"
@@ -561,6 +566,8 @@ export default function App() {
 
           <button
             type="button"
+            onMouseEnter={() => void loadSyncTransferModal()}
+            onFocus={() => void loadSyncTransferModal()}
             onClick={() => {
               setInitialSyncToken("");
               setSyncModalOpen(true);

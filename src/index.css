@@ -127,15 +127,57 @@ body:has([aria-modal="true"]) .stable-scroll {
   outline-offset: 2px;
 }
 
-/* Lightweight Apple-style GPU-composited view transition */
+/* Lightweight Apple-style GPU-composited transitions (restrained & fast) */
 @keyframes viewEnter {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes backdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.982);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes drawerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sheetEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -143,8 +185,28 @@ body:has([aria-modal="true"]) .stable-scroll {
   animation: viewEnter 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.backdrop-enter {
+  animation: backdropEnter 150ms ease-out both;
+}
+
+.modal-enter {
+  animation: modalEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.drawer-enter {
+  animation: drawerEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-enter {
+  animation: sheetEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .view-enter {
+  .view-enter,
+  .backdrop-enter,
+  .modal-enter,
+  .drawer-enter,
+  .sheet-enter {
     animation: none;
   }
 }
@@ -188,6 +250,16 @@ body:has([aria-modal="true"]) .stable-scroll {
   color: var(--conflict-badge-fg);
 }
 
+.course-card-picked,
+.course-card-pending,
+.course-card-conflict {
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms ease,
+    opacity 160ms ease,
+    filter 150ms ease;
+}
+
 .course-card-picked {
   border: 1px solid var(--c-fill);
   background-color: var(--c-fill);
@@ -197,6 +269,8 @@ body:has([aria-modal="true"]) .stable-scroll {
 
 .course-card-picked:hover {
   filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px -6px rgba(32, 30, 28, 0.28);
 }
 
 .course-card-pending {
@@ -207,10 +281,27 @@ body:has([aria-modal="true"]) .stable-scroll {
 
 .course-card-pending:hover {
   filter: brightness(0.97);
+  transform: translateY(-1px);
 }
 
 .dark .course-card-pending:hover {
   filter: brightness(1.08);
+}
+
+.course-card-picked:active,
+.course-card-pending:active,
+.course-card-conflict:active {
+  transform: scale(0.992);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .course-card-picked:hover,
+  .course-card-pending:hover,
+  .course-card-picked:active,
+  .course-card-pending:active,
+  .course-card-conflict:active {
+    transform: none;
+  }
 }
 
 .course-card-conflict {
