@@ -85,7 +85,24 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     return () => media.removeEventListener("change", resize);
   }, []);
   const sheetRef = useOverlay(!!activeEntry && compact, () => setActiveCode(null));
-  const colors = React.useMemo(() => courseColorMap(schedule.entries), [schedule.entries]);
+  const stableColorsRef = React.useRef<{ watchlistId: string; map: Map<string, number> }>({
+    watchlistId: "",
+    map: new Map(),
+  });
+  const colors = React.useMemo(() => {
+    if (stableColorsRef.current.watchlistId !== schedule.watchlistId) {
+      stableColorsRef.current = {
+        watchlistId: schedule.watchlistId,
+        map: courseColorMap(schedule.entries),
+      };
+    } else {
+      const map = stableColorsRef.current.map;
+      for (const { code } of schedule.entries) {
+        if (!map.has(code)) map.set(code, map.size % 8);
+      }
+    }
+    return stableColorsRef.current.map;
+  }, [schedule.watchlistId, schedule.entries]);
 
   const { gridBlocks, flexibleEntries, visibleDays, dayBlocksByDay } = React.useMemo(() => {
     const gridBlocks = buildScheduleGridBlocks(schedule, activeCode);
@@ -119,80 +136,89 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Flexible / Multi-slot courses shelf (collapsed by default on mobile, expanded on desktop) */}
-      {flexibleEntries.length > 0 && (
-        <Card className="p-3 md:p-3.5">
-          <button
-            type="button"
-            onClick={() => setMobileShelfOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 text-left md:cursor-default"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
-              <span className="text-xs font-semibold text-foreground whitespace-nowrap">
-                待定或可换时段的课程（{flexibleEntries.length} 门）
+    <div>
+      {/* Flexible / Multi-slot courses shelf (single-row on desktop + smooth collapse so deleting never snaps the grid) */}
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity,margin] duration-180 ease-out",
+          flexibleEntries.length > 0 ? "mb-4 grid-rows-[1fr] opacity-100" : "mb-0 grid-rows-[0fr] opacity-0 pointer-events-none"
+        )}
+        aria-hidden={flexibleEntries.length === 0}
+      >
+        <div className="overflow-hidden">
+          <Card className="p-3 md:p-3.5">
+            <button
+              type="button"
+              tabIndex={flexibleEntries.length === 0 ? -1 : undefined}
+              onClick={() => setMobileShelfOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left md:cursor-default"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="text-xs font-semibold text-foreground whitespace-nowrap">
+                  待定或可换时段的课程（{flexibleEntries.length} 门）
+                </span>
+                <span className="truncate text-[11.5px] text-muted">点选换时段</span>
+              </div>
+              <span className="lg:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
+                {mobileShelfOpen ? "收起" : "展开"}
+                {mobileShelfOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
               </span>
-              <span className="truncate text-[11.5px] text-muted">点选换时段</span>
-            </div>
-            <span className="lg:hidden inline-flex items-center gap-1 text-[11px] text-accent shrink-0">
-              {mobileShelfOpen ? "收起" : "展开"}
-              {mobileShelfOpen ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <div
+              className={cn(
+                "mt-2.5 flex-wrap gap-2 lg:flex-nowrap lg:overflow-x-auto lg:pb-0.5",
+                mobileShelfOpen ? "flex" : "hidden lg:flex"
               )}
-            </span>
-          </button>
-          <div
-            className={cn(
-              "mt-2.5 flex-wrap gap-2",
-              mobileShelfOpen ? "flex" : "hidden lg:flex"
-            )}
-          >
-            {flexibleEntries.map((entry) => {
-              const selected = activeCode === entry.code;
-              const picked = entry.offeredClasses.find(c => c.picked);
-              const score = picked ? picked.matchedCourse?.rating.score : entry.bestOfferedScore;
-              const count = picked ? picked.matchedCourse?.rating.count ?? 0 : entry.totalReviews;
-              return (
-                <button
-                  key={entry.code}
-                  type="button"
-                  onClick={() => setActiveCode(selected ? null : entry.code)}
-                  className={cn(
-                    "group inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-all cursor-pointer",
-                    selected
-                      ? "border-accent bg-accent-soft text-accent shadow-xs"
-                      : "border-border bg-surface-subtle/50 text-foreground hover:border-accent/40 hover:bg-surface-subtle"
-                  )}
-                >
-                  <span className="font-mono text-[11px] font-semibold text-accent">
-                    {entry.code}
-                  </span>
-                  {canIdentifyCodes && isUnrecognizedCourse(entry) ? (
-                    <Badge tone="neutral">未识别课号</Badge>
-                  ) : entry.courseName && entry.courseName !== entry.code ? (
-                    <span className="max-w-[160px] truncate font-medium">{entry.courseName}</span>
-                  ) : null}
-                  {entry.offeredClasses.length > 0 && (
-                    <span className="text-[11px] text-muted">
-                      {entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length) ? "已选班次时间待定" : `${entry.offeredClasses.length} 班`}
+            >
+              {flexibleEntries.map((entry) => {
+                const selected = activeCode === entry.code;
+                const picked = entry.offeredClasses.find(c => c.picked);
+                const score = picked ? picked.matchedCourse?.rating.score : entry.bestOfferedScore;
+                const count = picked ? picked.matchedCourse?.rating.count ?? 0 : entry.totalReviews;
+                return (
+                  <button
+                    key={entry.code}
+                    type="button"
+                    onClick={() => setActiveCode(selected ? null : entry.code)}
+                    className={cn(
+                      "group inline-flex shrink-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                      selected
+                        ? "border-accent bg-accent-soft text-accent shadow-xs"
+                        : "border-border bg-surface-subtle/50 text-foreground hover:border-accent/40 hover:bg-surface-subtle"
+                    )}
+                  >
+                    <span className="font-mono text-[11px] font-semibold text-accent">
+                      {entry.code}
                     </span>
-                  )}
-                  {score != null && count > 0 && (
-                    <RatingBadge
-                      score={score}
-                      count={count}
-                      size="sm"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </Card>
-      )}
+                    {canIdentifyCodes && isUnrecognizedCourse(entry) ? (
+                      <Badge tone="neutral">未识别课号</Badge>
+                    ) : entry.courseName && entry.courseName !== entry.code ? (
+                      <span className="max-w-[160px] truncate font-medium">{entry.courseName}</span>
+                    ) : null}
+                    {entry.offeredClasses.length > 0 && (
+                      <span className="text-[11px] text-muted">
+                        {entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length) ? "已选班次时间待定" : `${entry.offeredClasses.length} 班`}
+                      </span>
+                    )}
+                    {score != null && count > 0 && (
+                      <RatingBadge
+                        score={score}
+                        count={count}
+                        size="sm"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+        </div>
+      </div>
 
       {/* Main Split: Weekly Grid / Mobile Day View + Inspector */}
       <div
@@ -575,7 +601,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                               width: `calc(${widthPct}% - 4px)`,
                             }}
                             className={cn(
-                              "group absolute overflow-hidden rounded-lg p-1.5 text-left transition-all duration-150 cursor-pointer flex flex-col justify-between",
+                              "group absolute overflow-hidden rounded-lg p-1.5 text-left cursor-pointer flex flex-col justify-between",
                               block.hasConflict
                                 ? "course-card-conflict"
                                 : block.slotMode === "picked"
