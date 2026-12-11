@@ -354,21 +354,6 @@
       overflow: hidden;
       transform-style: preserve-3d;
       transition: transform .35s var(--spring);
-      --mx: 50%;
-      --my: 30%;
-    }
-    .stage-window::before {
-      content: "";
-      position: absolute;
-      inset: 0;
-      pointer-events: none;
-      z-index: 4;
-      background: radial-gradient(28rem circle at var(--mx) var(--my), rgba(255, 255, 255, .16), transparent 62%);
-      opacity: 0;
-      transition: opacity .3s ease;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .stage-window:hover::before { opacity: 1; }
     }
 
     .win-top {
@@ -1367,8 +1352,6 @@
           var py = (e.clientY - r.top) / r.height;
           var rx = (0.5 - py) * 3.6;
           var ry = (px - 0.5) * 4.4;
-          stage.style.setProperty("--mx", (px * 100).toFixed(1) + "%");
-          stage.style.setProperty("--my", (py * 100).toFixed(1) + "%");
           stage.style.transform = "rotateX(" + rx.toFixed(2) + "deg) rotateY(" + ry.toFixed(2) + "deg)";
         });
         stage.addEventListener("mouseleave", function () {
