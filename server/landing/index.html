@@ -756,8 +756,8 @@
       color: var(--secondary);
     }
     .t-trend {
-      margin-top: .62rem;
-      padding: .58rem .68rem .46rem;
+      margin-top: .56rem;
+      padding: .56rem .68rem .46rem;
       border-radius: .74rem;
       background: var(--surface-soft);
       border: 1px solid var(--rule);
@@ -766,20 +766,32 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: .4rem;
       font-size: .68rem;
       font-weight: 560;
       color: var(--secondary);
-      margin-bottom: .38rem;
+      margin-bottom: .32rem;
     }
-    .t-trend-head span:last-child {
-      font-size: .64rem;
+    .t-trend-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: .36rem;
+      font-size: .62rem;
       font-weight: 500;
       color: var(--muted);
     }
+    .t-delta {
+      padding: .06rem .34rem;
+      border-radius: .35rem;
+      background: var(--ok-soft);
+      color: var(--ok);
+      font-weight: 640;
+      font-variant-numeric: tabular-nums;
+    }
     .t-chart-wrap {
       display: grid;
-      grid-template-columns: 1.05rem minmax(0, 1fr);
-      gap: .28rem;
+      grid-template-columns: 1.45rem minmax(0, 1fr);
+      gap: .3rem;
       align-items: stretch;
     }
     .t-yaxis {
@@ -790,43 +802,85 @@
       color: var(--muted);
       line-height: 1;
       text-align: right;
-      padding: 2px 0;
+      padding: .55rem 0 .15rem;
       font-variant-numeric: tabular-nums;
     }
+    .t-plot {
+      position: relative;
+      height: 4.9rem;
+    }
     .t-svg {
+      position: absolute;
+      inset: 0;
       width: 100%;
-      height: 4.1rem;
+      height: 100%;
       display: block;
-      overflow: visible;
+    }
+    .trend-area {
+      opacity: 0;
+      transition: opacity .65s ease .35s;
     }
     .trend-line {
       fill: none;
       stroke: var(--accent);
-      stroke-width: 2.4;
+      stroke-width: 2.5;
       stroke-linecap: round;
       stroke-linejoin: round;
-      stroke-dasharray: 280;
-      stroke-dashoffset: 280;
-      transition: stroke-dashoffset 1s var(--spring) .16s;
+      stroke-dasharray: 290;
+      stroke-dashoffset: 290;
+      transition: stroke-dashoffset .95s var(--spring) .14s;
     }
-    .trend-dot {
-      fill: var(--surface-solid);
-      stroke: var(--accent);
-      stroke-width: 2;
+    .t-points {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .t-pt {
+      position: absolute;
+      transform: translate(-50%, -50%);
       opacity: 0;
-      transform-box: fill-box;
-      transform-origin: center;
-      transform: scale(.45);
-      transition: opacity .3s ease var(--d, .6s), transform .4s var(--spring) var(--d, .6s);
+      transition: opacity .32s ease var(--d, .5s), transform .42s var(--spring) var(--d, .5s);
+    }
+    .t-pt-dot {
+      display: block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--surface-solid);
+      border: 2px solid var(--accent);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
+    }
+    .t-pt.is-last .t-pt-dot {
+      width: 9px;
+      height: 9px;
+      background: var(--accent);
+      border-color: var(--surface-solid);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .t-pt-val {
+      position: absolute;
+      left: 50%;
+      bottom: calc(100% + 4px);
+      transform: translateX(-50%);
+      font-size: .63rem;
+      font-weight: 660;
+      color: var(--ink);
+      line-height: 1;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .t-pt.is-last .t-pt-val {
+      color: var(--accent);
     }
     .stage-window[data-phase="3b"] .trend-line { stroke-dashoffset: 0; }
-    .stage-window[data-phase="3b"] .trend-dot { opacity: 1; transform: scale(1); }
+    .stage-window[data-phase="3b"] .trend-area { opacity: 1; }
+    .stage-window[data-phase="3b"] .t-pt { opacity: 1; }
     .t-axis {
       display: flex;
       justify-content: space-between;
       font-size: .6rem;
       color: var(--muted);
-      margin: .22rem 0 0 1.33rem;
+      margin: .2rem 0 0 1.75rem;
       font-variant-numeric: tabular-nums;
     }
     .t-note {
@@ -1028,9 +1082,10 @@
       .t-score-big { font-size: .82rem; padding: .18rem .46rem; }
       .t-tags { margin-top: .36rem; gap: .24rem; }
       .t-tags i { font-size: .6rem; padding: .1rem .36rem; }
-      .t-trend { margin-top: .44rem; padding: .42rem .52rem .34rem; }
-      .t-trend-head { font-size: .62rem; margin-bottom: .24rem; }
-      .t-svg { height: 2.55rem; }
+      .t-trend { margin-top: .4rem; padding: .42rem .52rem .34rem; }
+      .t-trend-head { font-size: .62rem; margin-bottom: .22rem; }
+      .t-plot { height: 3.9rem; }
+      .t-pt-val { font-size: .58rem; }
       .t-axis { font-size: .56rem; }
       .t-note { display: none; }
       .bento { grid-template-columns: 1fr; }
@@ -1238,20 +1293,31 @@
               <div class="t-trend">
                 <div class="t-trend-head">
                   <span>各学期均分趋势</span>
-                  <span>近 4 学期 · 示意</span>
+                  <span class="t-trend-meta"><span class="t-delta">↑ +0.5</span>示意</span>
                 </div>
                 <div class="t-chart-wrap">
-                  <div class="t-yaxis"><span>5</span><span>3</span><span>1</span></div>
-                  <svg class="t-svg" viewBox="0 0 210 64" preserveAspectRatio="none" aria-hidden="true">
-                    <line x1="0" y1="6" x2="210" y2="6" stroke="var(--rule)" stroke-dasharray="3 3" stroke-width="1"/>
-                    <line x1="0" y1="32" x2="210" y2="32" stroke="var(--rule)" stroke-dasharray="3 3" stroke-width="1"/>
-                    <line x1="0" y1="58" x2="210" y2="58" stroke="var(--rule)" stroke-width="1"/>
-                    <path class="trend-line" d="M 10 16 C 36 16, 48 13, 74 13 C 102 13, 114 14, 140 11 C 166 8, 180 9, 200 8"/>
-                    <circle class="trend-dot" style="--d:.35s" cx="10" cy="16" r="3.4"/>
-                    <circle class="trend-dot" style="--d:.52s" cx="74" cy="13" r="3.4"/>
-                    <circle class="trend-dot" style="--d:.68s" cx="140" cy="11" r="3.4"/>
-                    <circle class="trend-dot" style="--d:.85s" cx="200" cy="8" r="3.8"/>
-                  </svg>
+                  <div class="t-yaxis"><span>5.0</span><span>4.2</span><span>3.5</span></div>
+                  <div class="t-plot">
+                    <svg class="t-svg" viewBox="0 0 240 100" preserveAspectRatio="none" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="yk-tfill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stop-color="var(--accent)" stop-opacity=".20"/>
+                          <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
+                        </linearGradient>
+                      </defs>
+                      <line x1="0" y1="18" x2="240" y2="18" stroke="var(--rule)" stroke-dasharray="3 3" stroke-width="1"/>
+                      <line x1="0" y1="55" x2="240" y2="55" stroke="var(--rule)" stroke-dasharray="3 3" stroke-width="1"/>
+                      <line x1="0" y1="92" x2="240" y2="92" stroke="var(--rule)" stroke-width="1"/>
+                      <path class="trend-area" d="M 18 52.5 C 45 52.5, 58 42.7, 86 42.7 C 114 42.7, 126 32.8, 154 32.8 C 182 32.8, 196 27.9, 222 27.9 L 222 92 L 18 92 Z" fill="url(#yk-tfill)"/>
+                      <path class="trend-line" d="M 18 52.5 C 45 52.5, 58 42.7, 86 42.7 C 114 42.7, 126 32.8, 154 32.8 C 182 32.8, 196 27.9, 222 27.9"/>
+                    </svg>
+                    <div class="t-points">
+                      <span class="t-pt" style="left:7.5%;top:52.5%;--d:.30s"><span class="t-pt-val">4.3</span><span class="t-pt-dot"></span></span>
+                      <span class="t-pt" style="left:35.83%;top:42.7%;--d:.48s"><span class="t-pt-val">4.5</span><span class="t-pt-dot"></span></span>
+                      <span class="t-pt" style="left:64.17%;top:32.8%;--d:.66s"><span class="t-pt-val">4.7</span><span class="t-pt-dot"></span></span>
+                      <span class="t-pt is-last" style="left:92.5%;top:27.9%;--d:.84s"><span class="t-pt-val">4.8</span><span class="t-pt-dot"></span></span>
+                    </div>
+                  </div>
                 </div>
                 <div class="t-axis"><span>2024-1</span><span>2024-2</span><span>2025-1</span><span>2025-2</span></div>
               </div>
