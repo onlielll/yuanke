@@ -21,7 +21,7 @@
 ## 快速使用
 
 - **官网主页**：[https://yuanke-app.xyz](https://yuanke-app.xyz)
-- **网页版直达**：[https://yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)（浏览器打开即用，无需注册）
+- **网页版直达**：[https://yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
 - **桌面客户端**：前往 [GitHub Releases](https://github.com/onlielll/yuanke/releases/latest) 下载对应安装包
   - macOS（Apple Silicon）：`aarch64.dmg`
   - macOS（Intel）：`x64.dmg`
