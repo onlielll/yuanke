@@ -42,9 +42,86 @@ export interface GridBlock {
   entry: ScheduleCourseEntry;
 }
 
-interface PositionedBlock extends GridBlock {
+export interface PositionedBlock extends GridBlock {
   colIndex: number;
   colCount: number;
+}
+
+export interface ConflictStack {
+  kind: "stack";
+  id: string;
+  day: number;
+  startPeriod: number;
+  endPeriod: number;
+  blocks: GridBlock[];
+  uniqueCourseCount: number;
+  hasConflict: boolean;
+  pickedCount: number;
+}
+
+export type DayRenderItem =
+  | { kind: "single"; block: PositionedBlock }
+  | ConflictStack;
+
+/**
+ * Group a day's laid-out blocks so 1–2 overlapping courses render side-by-side (50%/50%)
+ * while 3+ simultaneous overlapping courses collapse into a single readable full-width ConflictStack
+ * instead of unreadable slivers.
+ */
+export function layoutDayItems(blocks: GridBlock[], maxSideBySide = 2): DayRenderItem[] {
+  const positioned = layoutDayBlocks(blocks);
+  if (positioned.length === 0) return [];
+
+  // Re-group positioned blocks into connected period-overlap clusters
+  const clusters: PositionedBlock[][] = [];
+  let cluster: PositionedBlock[] = [];
+  let clusterEnd = -1;
+
+  for (const blk of positioned) {
+    if (cluster.length === 0 || blk.startPeriod <= clusterEnd) {
+      cluster.push(blk);
+      clusterEnd = Math.max(clusterEnd, blk.endPeriod);
+    } else {
+      clusters.push(cluster);
+      cluster = [blk];
+      clusterEnd = blk.endPeriod;
+    }
+  }
+  if (cluster.length > 0) clusters.push(cluster);
+
+  const items: DayRenderItem[] = [];
+  for (const group of clusters) {
+    const maxCols = group.reduce((m, b) => Math.max(m, b.colCount), 1);
+    if (maxCols <= maxSideBySide) {
+      for (const block of group) items.push({ kind: "single", block });
+      continue;
+    }
+    const sorted = [...group].sort((a, b) => {
+      if (a.isPicked !== b.isPicked) return a.isPicked ? -1 : 1;
+      if (!!a.isAlternative !== !!b.isAlternative) return a.isAlternative ? 1 : -1;
+      const sa = a.bestScore ?? -1;
+      const sb = b.bestScore ?? -1;
+      if (sb !== sa) return sb - sa;
+      if (a.startPeriod !== b.startPeriod) return a.startPeriod - b.startPeriod;
+      return a.code.localeCompare(b.code);
+    });
+    const startPeriod = group.reduce((m, b) => Math.min(m, b.startPeriod), 14);
+    const endPeriod = group.reduce((m, b) => Math.max(m, b.endPeriod), 1);
+    const day = group[0].day;
+    const uniqueCodes = new Set(group.map((b) => b.code));
+    items.push({
+      kind: "stack",
+      id: `stack-d${day}-p${startPeriod}-${endPeriod}-${Array.from(uniqueCodes).sort().join(",")}`,
+      day,
+      startPeriod,
+      endPeriod,
+      blocks: sorted,
+      uniqueCourseCount: uniqueCodes.size,
+      hasConflict: group.some((b) => b.hasConflict),
+      pickedCount: group.filter((b) => b.isPicked).length,
+    });
+  }
+  return items;
 }
 
 /**

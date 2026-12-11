@@ -17,6 +17,7 @@ import {
   buildDisambiguatedPlanLabels,
   buildScheduleGridBlocks,
   layoutDayBlocks,
+  layoutDayItems,
   nextStableCourseColors,
 } from "../src/lib/timetable.ts";
 import { computeTrendGeometry, computeYAxis } from "../src/lib/trendGeometry.ts";
@@ -435,6 +436,22 @@ test("property: layoutDayBlocks assigns non-overlapping columns for every overla
         }
       }
     }
+
+    // Conflict-stack collapse invariant: NO single rendered card ever exceeds colCount=2,
+    // and total blocks across singles + stacks is 100% conserved (zero dropped courses)
+    const items = layoutDayItems(blocks, 2);
+    let conserved = 0;
+    for (const item of items) {
+      if (item.kind === "single") {
+        assert.ok(item.block.colCount <= 2, `trial ${trial}: single card squeezed to ${item.block.colCount} columns!`);
+        conserved += 1;
+      } else {
+        assert.ok(item.blocks.length >= 3, `trial ${trial}: stack should only form for 3+ overlapping blocks`);
+        assert.ok(item.startPeriod <= item.endPeriod);
+        conserved += item.blocks.length;
+      }
+    }
+    assert.equal(conserved, count, `trial ${trial}: block conservation violated`);
   }
 });
 

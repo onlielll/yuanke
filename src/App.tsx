@@ -292,6 +292,21 @@ export default function App() {
   )?.keyStatus.configured;
   const starredCount = starredQuery.data?.length ?? 0;
 
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        const el = e.target as HTMLElement | null;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
+          return;
+        }
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const pageTitle =
     tab === "watchlist"
       ? activeWatchlist?.name || "我的课表"
@@ -303,23 +318,47 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh w-full bg-background text-foreground">
-      {/* Native-Style Rich macOS Sidebar (sticky full-height on desktop, bottom tab bar on mobile) */}
-      {!sidebarCollapsed && (
-      <aside data-plan-sidebar className="hidden lg:flex sticky top-0 h-dvh w-58 shrink-0 flex-col border-r border-border bg-sidebar select-none">
+      {/* Native-Style Rich macOS Sidebar (smooth animated collapse/expand on lg+, bottom tab bar on mobile) */}
+      <aside
+        data-plan-sidebar
+        aria-hidden={sidebarCollapsed}
+        className={cn(
+          "hidden lg:flex sticky top-0 h-dvh shrink-0 flex-col border-r bg-sidebar select-none overflow-hidden transition-[width,border-color] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+          sidebarCollapsed ? "w-0 border-transparent pointer-events-none" : "w-58 border-border"
+        )}
+      >
+        <div
+          className={cn(
+            "flex h-full w-58 shrink-0 flex-col transition-[transform,opacity] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+            sidebarCollapsed ? "-translate-x-3 opacity-0" : "translate-x-0 opacity-100"
+          )}
+        >
         {/* Top macOS traffic-light drag bar */}
         <div data-tauri-drag-region className="h-10 shrink-0" />
 
         {/* Brand Header */}
-        <div data-tauri-drag-region className="mb-5 flex items-center gap-3 px-4">
-          <YuanKeLogo size={38} />
-          <div className="min-w-0">
-            <div className="truncate text-[16px] font-semibold tracking-tight leading-tight text-foreground">
-              源课
-            </div>
-            <div className="mt-0.5 truncate text-[11px] font-medium tracking-[0.06em] text-muted">
-              YuanKe
+        <div data-tauri-drag-region className="mb-5 flex items-center justify-between gap-2 px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <YuanKeLogo size={38} />
+            <div className="min-w-0">
+              <div className="truncate text-[16px] font-semibold tracking-tight leading-tight text-foreground">
+                源课
+              </div>
+              <div className="mt-0.5 truncate text-[11px] font-medium tracking-[0.06em] text-muted">
+                YuanKe
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            tabIndex={sidebarCollapsed ? -1 : 0}
+            onClick={() => setSidebarCollapsed(true)}
+            title="收起侧边栏（Ctrl / ⌘ + B）"
+            aria-label="收起侧边栏"
+            className="rounded-lg border border-transparent p-1.5 text-muted hover:border-border hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Scrollable Sidebar Middle */}
@@ -608,8 +647,8 @@ export default function App() {
             <span>GitHub</span>
           </button>
         </div>
+        </div>
       </aside>
-      )}
 
       {/* Main Content Stage (uses native document scrolling so Windows Edge wheel/autoscroll always works) */}
       <main className="flex min-w-0 flex-1 flex-col bg-background">
@@ -618,17 +657,30 @@ export default function App() {
           data-tauri-drag-region
           className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface/95 px-3.5 lg:px-5"
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              title={sidebarCollapsed ? "展开左侧边栏" : "收起左侧边栏以扩大课表视野"}
-              className="hidden lg:inline-flex rounded-lg p-1.5 text-secondary hover:bg-black/5 dark:hover:bg-white/10 hover:text-foreground transition-colors cursor-pointer"
+              aria-expanded={!sidebarCollapsed}
+              title={sidebarCollapsed ? "展开侧边栏（Ctrl / ⌘ + B）" : "收起侧边栏以扩大课表视野（Ctrl / ⌘ + B）"}
+              className={cn(
+                "hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.98] cursor-pointer",
+                sidebarCollapsed
+                  ? "border-border bg-surface-subtle text-foreground shadow-[var(--shadow-control)] hover:border-accent/45 hover:bg-accent-soft/40 hover:text-accent"
+                  : "border-border/80 bg-surface-subtle/55 text-secondary hover:border-border hover:bg-surface-subtle hover:text-foreground"
+              )}
             >
               {sidebarCollapsed ? (
-                <PanelLeftOpen className="h-4 w-4" />
+                <>
+                  <YuanKeLogo size={18} />
+                  <PanelLeftOpen className="h-3.5 w-3.5" />
+                  <span>展开侧栏</span>
+                </>
               ) : (
-                <PanelLeftClose className="h-4 w-4" />
+                <>
+                  <PanelLeftClose className="h-3.5 w-3.5" />
+                  <span>收起侧栏</span>
+                </>
               )}
             </button>
             <div className="lg:hidden shrink-0">

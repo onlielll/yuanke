@@ -14,7 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DAYS, PERIOD_TIMES, nextStableCourseColors, layoutDayBlocks, buildScheduleGridBlocks, focusForBlock, matchesGroupName, parityBadge, type GridBlock } from "@/lib/timetable";
+import { DAYS, PERIOD_TIMES, nextStableCourseColors, layoutDayItems, buildScheduleGridBlocks, focusForBlock, matchesGroupName, parityBadge, type ConflictStack, type DayRenderItem, type GridBlock } from "@/lib/timetable";
 import { cn } from "@/lib/utils";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import type {
@@ -59,10 +59,18 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   onRemoveCode: (code: string) => Promise<void>;
 }) {
   const [focus, setFocus] = React.useState<{ activeCode: string | null; candidateJxbId?: string }>({ activeCode: null });
+  const [activeStackId, setActiveStackId] = React.useState<string | null>(null);
   const { activeCode } = focus;
-  const setActiveCode = (code: string | null) => setFocus({ activeCode: code });
-  const focusBlock = (block: GridBlock) => setFocus(previous => focusForBlock(previous.activeCode, block));
+  const setActiveCode = (code: string | null) => {
+    if (code !== null) setActiveStackId(null);
+    setFocus({ activeCode: code });
+  };
+  const focusBlock = (block: GridBlock) => {
+    setActiveStackId(null);
+    setFocus(previous => focusForBlock(previous.activeCode, block));
+  };
   const [busyJxb, setBusyJxb] = React.useState<string | null>(null);
+  const [resolvingStack, setResolvingStack] = React.useState(false);
   const [mobileShelfOpen, setMobileShelfOpen] = React.useState(false);
   const [mobileViewMode, setMobileViewMode] = React.useState<"day" | "week">("day");
   const canIdentifyCodes = schedule.catalogSynced || !schedule.termId;
@@ -84,7 +92,6 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
   }, []);
-  const sheetRef = useOverlay(!!activeEntry && compact, () => setActiveCode(null));
   const stableColorsRef = React.useRef<{ watchlistId: string; map: Map<string, number> }>({
     watchlistId: "",
     map: new Map(),
@@ -98,21 +105,49 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     return stableColorsRef.current.map;
   }, [schedule.watchlistId, schedule.entries]);
 
-  const { gridBlocks, flexibleEntries, visibleDays, dayBlocksByDay } = React.useMemo(() => {
+  const { gridBlocks, flexibleEntries, visibleDays, dayItemsByDay, stacksById } = React.useMemo(() => {
     const gridBlocks = buildScheduleGridBlocks(schedule, activeCode);
     const fixedCodes = new Set(gridBlocks.filter(block => block.slotMode !== "multi_preview").map(block => block.code));
     const visibleDays = Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5));
-    const dayBlocksByDay = new Map<number, ReturnType<typeof layoutDayBlocks>>();
+    const dayItemsByDay = new Map<number, DayRenderItem[]>();
+    const stacksById = new Map<string, ConflictStack>();
     for (let day = 1; day <= visibleDays; day++) {
-      dayBlocksByDay.set(day, layoutDayBlocks(gridBlocks.filter((b) => b.day === day)));
+      const items = layoutDayItems(gridBlocks.filter((b) => b.day === day));
+      dayItemsByDay.set(day, items);
+      for (const item of items) {
+        if (item.kind === "stack") stacksById.set(item.id, item);
+      }
     }
     return {
       gridBlocks,
       flexibleEntries: schedule.entries.filter(entry => !fixedCodes.has(entry.code)),
       visibleDays,
-      dayBlocksByDay,
+      dayItemsByDay,
+      stacksById,
     };
   }, [schedule, activeCode]);
+
+  const activeStack = activeStackId ? (stacksById.get(activeStackId) ?? null) : null;
+  const hasInspector = Boolean(activeEntry || activeStack);
+  const closeInspector = () => {
+    setActiveCode(null);
+    setActiveStackId(null);
+  };
+  const sheetRef = useOverlay(hasInspector && compact, closeInspector);
+
+  const handleKeepOnlyFromStack = async (keepCode: string, removeCodes: string[]) => {
+    if (resolvingStack) return;
+    setResolvingStack(true);
+    try {
+      for (const code of removeCodes) {
+        if (code !== keepCode) await onRemoveCode(code);
+      }
+      setActiveStackId(null);
+      setActiveCode(keepCode);
+    } finally {
+      setResolvingStack(false);
+    }
+  };
 
   React.useEffect(() => {
     if (selectedDay > visibleDays) {
@@ -218,7 +253,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       <div
         className={cn(
           "grid gap-4 items-start",
-          activeEntry ? "grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+          hasInspector ? "grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
         )}
       >
         {/* Timetable Card */}
@@ -527,7 +562,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 {/* Day columns */}
                 {Array.from({ length: visibleDays }, (_, dayIdx) => {
                   const dayNum = dayIdx + 1;
-                  const dayBlocks = dayBlocksByDay.get(dayNum) ?? [];
+                  const dayItems = dayItemsByDay.get(dayNum) ?? [];
                   return (
                     <div key={dayNum} className="relative border-l border-border">
                       {/* Background period cells (clickable to clear focus or search courses in this slot) */}
@@ -536,15 +571,15 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           key={pIdx}
                           type="button"
                           onClick={() => {
-                            if (activeCode) {
-                              setActiveCode(null);
+                            if (activeCode || activeStackId) {
+                              closeInspector();
                               return;
                             }
                             onBrowseSlot?.(dayNum, pIdx + 1);
                           }}
                           title={
-                            activeCode
-                              ? "点击空白格取消课程聚焦"
+                            activeCode || activeStackId
+                              ? "点击空白格取消聚焦"
                               : onBrowseSlot
                                 ? `查找${DAYS[dayIdx]}第 ${pIdx + 1} 节附近课程`
                                 : undefined
@@ -552,11 +587,11 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                           style={{ height: `${ROW_HEIGHT}px` }}
                           className={cn(
                             "group/cell relative flex w-full items-center justify-center border-b border-border/50 text-left transition-colors",
-                            (onBrowseSlot || activeCode) && "hover:bg-accent-soft/35 cursor-pointer",
+                            (onBrowseSlot || activeCode || activeStackId) && "hover:bg-accent-soft/35 cursor-pointer",
                             (pIdx === 3 || pIdx === 7 || pIdx === 9) && "period-band-divider"
                           )}
                         >
-                          {!activeCode && onBrowseSlot && (
+                          {!activeCode && !activeStackId && onBrowseSlot && (
                             <span className="pointer-events-none select-none text-[10px] font-medium text-accent/70 opacity-0 transition-opacity duration-150 group-hover/cell:opacity-100">
                               + 挑通识
                             </span>
@@ -564,15 +599,98 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                         </button>
                       ))}
 
-                      {/* Course blocks (side-by-side columns when overlapping) */}
-                      {dayBlocks.map((block) => {
+                      {/* Course blocks (1–2 side-by-side; 3+ collapsed into a readable full-width Conflict Stack) */}
+                      {dayItems.map((item) => {
                         const maxP = PERIOD_TIMES.length;
+                        if (item.kind === "stack") {
+                          const start = Math.max(1, Math.min(maxP, item.startPeriod));
+                          const end = Math.max(start, Math.min(maxP, item.endPeriod));
+                          const top = (start - 1) * ROW_HEIGHT + 2;
+                          const height = (end - start + 1) * ROW_HEIGHT - 4;
+                          const spanRows = end - start + 1;
+                          const maxVisibleRows = spanRows >= 4 ? 5 : spanRows >= 3 ? 3 : 2;
+                          const isStackSelected = activeStackId === item.id;
+                          const uniqueBlocks: GridBlock[] = [];
+                          const seenCodes = new Set<string>();
+                          for (const b of item.blocks) {
+                            if (!seenCodes.has(b.code)) {
+                              seenCodes.add(b.code);
+                              uniqueBlocks.push(b);
+                            }
+                          }
+                          const shown = uniqueBlocks.slice(0, maxVisibleRows);
+                          const hiddenCount = uniqueBlocks.length - shown.length;
+
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              aria-pressed={isStackSelected}
+                              title={`${DAYS[dayIdx]} 第 ${start}–${end} 节有 ${item.uniqueCourseCount} 门课程重叠，点击展开处理`}
+                              onClick={() => {
+                                setActiveCode(null);
+                                setActiveStackId((cur) => (cur === item.id ? null : item.id));
+                              }}
+                              style={{
+                                top: `${top}px`,
+                                height: `${height}px`,
+                                left: "2px",
+                                width: "calc(100% - 4px)",
+                              }}
+                              className={cn(
+                                "group absolute z-10 flex flex-col overflow-hidden rounded-lg p-2 text-left cursor-pointer",
+                                item.hasConflict ? "course-card-conflict" : "course-card-pending",
+                                isStackSelected && "course-card-selected"
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-1 shrink-0">
+                                <span className="inline-flex items-center gap-1 rounded course-conflict-badge px-1.5 py-0.5 text-[10px] font-semibold leading-none">
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  {item.uniqueCourseCount} 门撞课
+                                </span>
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-medium opacity-85">
+                                  处理
+                                  <ChevronRight className="h-2.5 w-2.5" />
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex-1 min-h-0 space-y-1 overflow-hidden">
+                                {shown.map((b) => {
+                                  const cIdx = colors.get(b.code) ?? 0;
+                                  return (
+                                    <div
+                                      key={b.code}
+                                      className="flex items-center gap-1.5 rounded bg-surface/80 dark:bg-surface/65 px-1.5 py-0.5 text-[10.5px] leading-tight text-foreground"
+                                    >
+                                      <span
+                                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                        style={{ backgroundColor: `var(--course-${cIdx}-fill)` }}
+                                      />
+                                      <span className="truncate font-medium">{b.courseName}</span>
+                                      {b.isPicked && (
+                                        <span className="ml-auto shrink-0 rounded bg-ok-soft px-1 text-[9px] font-semibold text-ok">
+                                          已选
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {hiddenCount > 0 && (
+                                  <div className="px-1 text-[10px] font-medium opacity-80">
+                                    + 还有 {hiddenCount} 门重叠课程…
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        }
+
+                        const block = item.block;
                         const start = Math.max(1, Math.min(maxP, block.startPeriod));
                         const end = Math.max(start, Math.min(maxP, block.endPeriod));
                         const top = (start - 1) * ROW_HEIGHT + 2;
                         const height = (end - start + 1) * ROW_HEIGHT - 4;
                         const isSelected = activeCode === block.code;
-                        const isDimmed = activeCode !== null && !isSelected && !block.hasConflict;
+                        const isDimmed = (activeCode !== null && !isSelected && !block.hasConflict) || (activeStackId !== null && !block.hasConflict);
                         const colorIdx = colors.get(block.code) ?? 0;
                         const widthPct = 100 / block.colCount;
                         const leftPct = block.colIndex * widthPct;
@@ -731,38 +849,64 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
             />
           </div>
         )}
+
+        {!activeEntry && activeStack && (
+          <div className="hidden xl:block sticky top-16 self-start view-enter">
+            <ConflictStackInspector
+              stack={activeStack}
+              colors={colors}
+              busy={resolvingStack}
+              onClose={() => setActiveStackId(null)}
+              onInspectCourse={(code) => setActiveCode(code)}
+              onKeepOnly={handleKeepOnlyFromStack}
+              onRemoveOne={onRemoveCode}
+            />
+          </div>
+        )}
       </div>
 
       {/* Mobile / Tablet Bottom Sheet via Portal (avoids CSS transform containing-block traps) */}
-      {activeEntry && compact &&
+      {hasInspector && compact &&
         typeof document !== "undefined" &&
         createPortal(
           <div
             className="backdrop-enter xl:hidden fixed inset-0 z-39 flex items-end bg-black/40"
             onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setActiveCode(null);
+              if (e.target === e.currentTarget) closeInspector();
             }}
           >
-            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label="选择教学班" tabIndex={-1} className="sheet-enter max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
-              <CourseSlotInspector
-                entry={activeEntry}
-                focus={focus}
-                canIdentifyCodes={canIdentifyCodes}
-                groupName={schedule.groupName}
-                busyJxb={busyJxb}
-                onClose={() => setActiveCode(null)}
-                onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
-                onToggleStar={onToggleStar}
-                onOpenCourse={onOpenCourse}
-                onOpenTeacher={onOpenTeacher}
-                onBrowseSlot={onBrowseSlot}
-                onCompareCourses={onCompareCourses}
-                onRemoveCode={async () => {
-                  const code = activeEntry.code;
-                  setActiveCode(null);
-                  await onRemoveCode(code);
-                }}
-              />
+            <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={activeEntry ? "选择教学班" : "处理撞课冲突"} tabIndex={-1} className="sheet-enter max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-background pb-[env(safe-area-inset-bottom)] shadow-2xl">
+              {activeEntry ? (
+                <CourseSlotInspector
+                  entry={activeEntry}
+                  focus={focus}
+                  canIdentifyCodes={canIdentifyCodes}
+                  groupName={schedule.groupName}
+                  busyJxb={busyJxb}
+                  onClose={() => setActiveCode(null)}
+                  onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
+                  onToggleStar={onToggleStar}
+                  onOpenCourse={onOpenCourse}
+                  onOpenTeacher={onOpenTeacher}
+                  onBrowseSlot={onBrowseSlot}
+                  onCompareCourses={onCompareCourses}
+                  onRemoveCode={async () => {
+                    const code = activeEntry.code;
+                    setActiveCode(null);
+                    await onRemoveCode(code);
+                  }}
+                />
+              ) : activeStack ? (
+                <ConflictStackInspector
+                  stack={activeStack}
+                  colors={colors}
+                  busy={resolvingStack}
+                  onClose={() => setActiveStackId(null)}
+                  onInspectCourse={(code) => setActiveCode(code)}
+                  onKeepOnly={handleKeepOnlyFromStack}
+                  onRemoveOne={onRemoveCode}
+                />
+              ) : null}
             </div>
           </div>,
           document.body
@@ -770,6 +914,130 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     </div>
   );
 });
+
+function ConflictStackInspector({
+  stack,
+  colors,
+  busy,
+  onClose,
+  onInspectCourse,
+  onKeepOnly,
+  onRemoveOne,
+}: {
+  stack: ConflictStack;
+  colors: Map<string, number>;
+  busy: boolean;
+  onClose: () => void;
+  onInspectCourse: (code: string) => void;
+  onKeepOnly: (keepCode: string, removeCodes: string[]) => Promise<void>;
+  onRemoveOne: (code: string) => Promise<void>;
+}) {
+  const uniqueBlocks = React.useMemo(() => {
+    const out: GridBlock[] = [];
+    const seen = new Set<string>();
+    for (const b of stack.blocks) {
+      if (!seen.has(b.code)) {
+        seen.add(b.code);
+        out.push(b);
+      }
+    }
+    return out;
+  }, [stack.blocks]);
+
+  const allCodes = React.useMemo(() => uniqueBlocks.map((b) => b.code), [uniqueBlocks]);
+  const dayName = DAYS[stack.day - 1] ?? `周${stack.day}`;
+
+  return (
+    <Card className="flex max-h-[650px] flex-col overflow-hidden">
+      <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-bad" />
+            <h3 className="text-sm font-semibold text-foreground">
+              {dayName} 第 {stack.startPeriod}–{stack.endPeriod} 节 · {uniqueBlocks.length} 门撞课
+            </h3>
+          </div>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+            可一键「只保留这门」清理其余重叠课，或点「选班 / 详情」切换时段
+          </p>
+        </div>
+        <button
+          type="button"
+          aria-label="关闭撞课处理面板"
+          onClick={onClose}
+          className="rounded-md p-1 text-muted hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto divide-y divide-border/70">
+        {uniqueBlocks.map((b) => {
+          const cIdx = colors.get(b.code) ?? 0;
+          const others = allCodes.filter((c) => c !== b.code);
+          return (
+            <div key={b.code} className="px-4 py-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: `var(--course-${cIdx}-fill)` }}
+                    />
+                    <span className="truncate text-xs font-semibold text-foreground">
+                      {b.courseName}
+                    </span>
+                    {b.isPicked && <Badge tone="ok">已选定</Badge>}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+                    <span className="font-mono text-accent">{b.code}</span>
+                    {b.pickedTeacher && <span>{b.pickedTeacher}</span>}
+                    {b.location && <span>{b.location}</span>}
+                    {b.weeksText && <span>{b.weeksText}</span>}
+                  </div>
+                </div>
+                {b.bestScore !== null && (
+                  <RatingBadge score={b.bestScore} count={b.totalReviews} size="sm" />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {others.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => onKeepOnly(b.code, others)}
+                  >
+                    <Check className="h-3 w-3" />
+                    只保留这门
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => onInspectCourse(b.code)}
+                >
+                  选班 / 详情
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => onRemoveOne(b.code)}
+                  className="text-muted hover:text-bad"
+                >
+                  移出
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
 
 function CourseSlotInspector({
   entry,
