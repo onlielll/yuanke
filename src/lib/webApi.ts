@@ -240,6 +240,13 @@ export function setWebWorkerBaseUrl(url: string): void {
   if (previous !== communityOrigin()) connectionChanged();
 }
 
+const DEFAULT_CN_REVIEW_ORIGINS = new Set([
+  "https://yuanke-4qi.pages.dev",
+  "https://yuanke-app.xyz",
+  "https://www.yuanke-app.xyz",
+]);
+const DEFAULT_CN_REVIEW_BASE = "https://api.yuanke-app.xyz";
+
 export function getWebReviewApiBaseUrl(): string {
   const saved = localStorage.getItem(LS_REVIEW_BASE)?.trim();
   if (saved) return saved.replace(/\/+$/, "");
@@ -248,6 +255,9 @@ export function getWebReviewApiBaseUrl(): string {
       ?.VITE_REVIEW_API_BASE
   )?.trim();
   if (envBase) return envBase.replace(/\/+$/, "");
+  if (typeof window !== "undefined" && DEFAULT_CN_REVIEW_ORIGINS.has(window.location.origin)) {
+    return DEFAULT_CN_REVIEW_BASE;
+  }
   return "";
 }
 

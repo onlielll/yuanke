@@ -4,7 +4,7 @@ import test from "node:test";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { ls, db, configureJcourseKey } from "./web-test-env.mjs";
 
-const { getWebWorkerBaseUrl, setWebWorkerBaseUrl, setWebReviewApiBaseUrl, webApi } = await import("../src/lib/webApi.ts");
+const { getWebWorkerBaseUrl, setWebWorkerBaseUrl, getWebReviewApiBaseUrl, setWebReviewApiBaseUrl, webApi } = await import("../src/lib/webApi.ts");
 const { recoverMissingRatings, loadWatchlistCatalog } = await import("../src/lib/watchlistQueries.ts");
 const { collectOccupiedSlots, lessonConflictsWithSlots } = await import("../src/lib/scheduleEngine.ts");
 const term = "2026-2027_1";
@@ -580,4 +580,24 @@ test("旧学期静态页缺失时，API 503/空数组/超时不被二次静态�
   const recovered = await webApi.syncCatalogSemester(hist);
   assert.equal(recovered.termId, hist);
   assert.equal(recovered.lessonCount, 1);
+});
+
+test("正式站点默认将课评请求切到国内 api.yuanke-app.xyz，其他来源保持同源且支持自定义覆盖", t => {
+  const prevWindow = globalThis.window;
+  t.after(() => {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    setWebReviewApiBaseUrl("");
+  });
+  setWebReviewApiBaseUrl("");
+  assert.equal(getWebReviewApiBaseUrl(), "");
+  globalThis.window = { location: { origin: "https://yuanke-4qi.pages.dev" } };
+  assert.equal(getWebReviewApiBaseUrl(), "https://api.yuanke-app.xyz");
+  globalThis.window = { location: { origin: "https://yuanke-app.xyz" } };
+  assert.equal(getWebReviewApiBaseUrl(), "https://api.yuanke-app.xyz");
+  globalThis.window = { location: { origin: "https://self-host.example" } };
+  assert.equal(getWebReviewApiBaseUrl(), "");
+  globalThis.window = { location: { origin: "https://yuanke-4qi.pages.dev" } };
+  setWebReviewApiBaseUrl("https://custom.example/");
+  assert.equal(getWebReviewApiBaseUrl(), "https://custom.example");
 });
