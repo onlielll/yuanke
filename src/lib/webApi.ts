@@ -1905,11 +1905,12 @@ export const webApi = {
   async listCatalogSemesters(forceRefresh = false, signal?: AbortSignal): Promise<CatalogSemester[]> {
     const local = await idbGetAll<StoredCatalog>(STORE_CATALOG);
     const byTerm = new Map(local.map(term => [term.termId, term]));
-    const rows = await catalogIndex(forceRefresh, signal).then(index => index.rows).catch(error => {
+    const fetched = await catalogIndex(forceRefresh, signal).catch(error => {
       signal?.throwIfAborted();
       if (!local.length || forceRefresh) throw error;
-      return [] as IndexTerm[];
+      return { url: "", rows: [] as IndexTerm[], checkedAt: 0, offline: true };
     });
+    const rows = fetched.rows;
     const index = new Map(rows.map(r => [`${r.year}_${r.semester}`, r]));
     for (const term of local) {
       const [year, semester] = term.termId.split("_");
@@ -1923,6 +1924,7 @@ export const webApi = {
         fetchedAt: term?.fetchedAt ?? term?.updatedAt ?? null,
         lessonCount: term?.lessons.length ?? 0,
         cached: currentCatalog(term),
+        ...(fetched.offline ? { offline: true } : {}),
       };
     }).sort((a, b) => b.termId.localeCompare(a.termId));
   },

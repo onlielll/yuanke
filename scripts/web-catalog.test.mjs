@@ -121,9 +121,13 @@ test("静态目录秒开，过期与手动刷新发现新学期，正文成功�
   assert.deepEqual(requests.splice(0), ["/api/catalog/term/" + term, "/api/catalog/term/" + term,
     "/api/catalog/index", "/api/catalog/term/" + term]);
   index = [];
-  assert.equal((await webApi.listCatalogSemesters(true))[0].termId, next);
+  const offlineFallback = await webApi.listCatalogSemesters(true);
+  assert.equal(offlineFallback[0].termId, next);
+  assert.equal(offlineFallback[0].offline, true);
   assert.deepEqual(JSON.parse(ls.get(key)).rows, live);
   index = live;
+  const recoveredList = await webApi.listCatalogSemesters(true);
+  assert.equal(recoveredList[0].offline, undefined);
   ls.set(key, "{damaged");
   assert.equal((await webApi.listCatalogSemesters())[0].termId, next);
   assert.equal(requests.at(-1), "/api/catalog/index");

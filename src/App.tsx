@@ -188,9 +188,16 @@ export default function App() {
     );
   }, [watchlistsQuery.data]);
 
-  const planLabel = (plan: { id: string; name: string; termId?: string | null }) =>
-    watchlistsQuery.data?.some(w => w.id !== plan.id && w.name === plan.name)
-      ? `${plan.name}（${plan.termId ? plan.termId.replace("_", " 第") + "学期" : "未选学期"}）` : plan.name;
+  const planLabel = (plan: { id: string; name: string; termId?: string | null }) => {
+    const list = watchlistsQuery.data ?? [];
+    const sameName = list.filter((w) => w.name === plan.name);
+    if (sameName.length <= 1) return plan.name;
+    const termText = plan.termId ? plan.termId.replace("_", " 第") + "学期" : "未选学期";
+    const sameNameAndTerm = sameName.filter((w) => (w.termId || "") === (plan.termId || ""));
+    if (sameNameAndTerm.length <= 1) return `${plan.name}（${termText}）`;
+    const idx = sameNameAndTerm.findIndex((w) => w.id === plan.id) + 1;
+    return `${plan.name}（${termText} #${idx}）`;
+  };
   const activeWatchlist = watchlistsQuery.data?.find((w) => w.id === activeWatchlistId) ?? null;
   React.useEffect(() => {
     try {

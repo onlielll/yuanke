@@ -425,6 +425,11 @@ export function ImportWatchlistDialog({
                   try {
                     const fresh = await api.listCatalogSemesters(true);
                     queryClient.setQueryData(["catalog-semesters"], fresh);
+                    if (fresh.some((s) => s.offline)) {
+                      setError("暂时无法连接最新学期目录，当前仍显示上次缓存的列表，可稍后重试。");
+                    } else {
+                      setError(null);
+                    }
                   } catch (e) {
                     setError(extractErrorMessage(e));
                   } finally {

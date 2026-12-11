@@ -86,13 +86,13 @@ pnpm tauri build
 # Rust 单元测试
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 评论只读缓存代理测试（Node 18+）
+# 选课社区无状态只读代理测试（Node 18+）
 node --test server/review-proxy.test.mjs
 ```
 
 ### 自托管部署参考
-- **Cloudflare Worker + KV（课表与课程摘要快照）**：复制 `worker/wrangler.example.jsonc` 为 `worker/wrangler.jsonc` 并填入 KV Namespace ID，详见 [worker/README.md](worker/README.md) 与 [scripts/README.md](scripts/README.md)。
-- **国内轻量评论只读缓存代理（可选）**：零依赖 Node 18+ 服务，搭配 Caddy 自动 HTTPS 与 `systemd` 隔离部署，详见 [server/README.md](server/README.md)。前端构建时配置 `VITE_REVIEW_API_BASE` 即可将单课详情与评论请求自动分流至该代理。
+- **Cloudflare Worker + KV（公开开课目录与同源无状态透传）**：复制 `worker/wrangler.example.jsonc` 为 `worker/wrangler.jsonc` 并填入 KV Namespace ID（KV 仅存公开开课目录，不存社区评价内容），详见 [worker/README.md](worker/README.md) 与 [scripts/README.md](scripts/README.md)。
+- **国内无状态只读代理（可选）**：零依赖 Node 18+ 服务，搭配 Caddy 自动 HTTPS（日志自动过滤 `X-Jcourse-Key`）与 `systemd` 隔离部署，详见 [server/README.md](server/README.md)。正式网页版默认将社区请求路由至 `https://api.yuanke-app.xyz`，也可在「偏好设置 → 自定义服务地址」或构建时通过 `VITE_REVIEW_API_BASE` 覆盖。
 
 ---
 

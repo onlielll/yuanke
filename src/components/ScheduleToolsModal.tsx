@@ -63,14 +63,25 @@ const GENED_FILTERS = [
 
 function matchesGenedModule(lesson: CatalogLesson, moduleKey: string): boolean {
   const code = lesson.code.toUpperCase();
-  const hay = `${lesson.courseNature} ${lesson.department} ${lesson.note} ${lesson.name}`;
+  const nature = lesson.courseNature || "";
+  const isExplicitGened = /(通识|公选|公共选修|新生研讨)/.test(nature);
+  if (/必修/.test(nature) && !isExplicitGened) {
+    return false;
+  }
+  const hay = `${nature} ${lesson.department} ${lesson.note} ${lesson.name}`;
   if (moduleKey === "人文学科" || moduleKey === "艺术修养（2022）" || moduleKey === "中华优秀传统文化（2022）") {
+    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
+      return false;
+    }
     return (
       /^(ART|HUM|HIST|PHIL|CHIN|LIT|MUS|FL|LA)/.test(code) ||
-      /(人文|艺术|历史|哲学|文学|音乐|媒体|设计|影视|外语|语言|文化|审美)/.test(hay)
+      /(人文|艺术|历史|哲学|文学|音乐|媒体|艺术设计|工业设计|视觉设计|服装设计|设计思维|建筑美学|影视|外语|语言|文化|审美)/.test(hay)
     );
   }
   if (moduleKey === "社会科学") {
+    if (!isExplicitGened && /^(CS|SE|EE|ECE|ME|AE|CE|MSE|AI|IS|MATH|PHYS|CHEM|BIO)/.test(code)) {
+      return false;
+    }
     return (
       /^(SOC|ECON|LAW|POL|PUB|PSY|BUS|FIN|MGT)/.test(code) ||
       /(社会|经济|法学|法律|政治|心理|管理|金融|国际|传播|凯原|安泰|国务)/.test(hay)
@@ -291,7 +302,11 @@ export function ScheduleToolsModal({
     if (!open || tab !== "smart_pick") return;
     if (!hasJcourseKey || !OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)) {
       setCategoryCourses(null);
-      setCategoryFallbackNote(null);
+      setCategoryFallbackNote(
+        !hasJcourseKey && OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)
+          ? "未连接选课社区，当前按开课目录的课程性质与名称近似筛选（已排除专业必修课）；填写个人 Key 后可按社区模块精确筛选。"
+          : null
+      );
       setCategoryLoading(false);
       return;
     }

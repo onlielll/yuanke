@@ -262,6 +262,7 @@ export interface CatalogSemester {
   fetchedAt: string | null;
   lessonCount: number;
   cached: boolean;
+  offline?: boolean;
 }
 
 export interface CatalogSyncResult {
