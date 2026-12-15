@@ -1,6 +1,6 @@
 # 源课（YuanKe）
 
-上海交通大学选课与排课工具，基于 React 19 + TypeScript + Tauri 2，支持 Web、macOS 和 Windows。
+上海交通大学选课与排课工具，基于 React 19 + TypeScript + Tauri 2，支持 Web、macOS、Windows 和 Linux（x86_64）。
 
 - 官网：[yuanke-app.xyz](https://yuanke-app.xyz)
 - 网页版：[yuanke-4qi.pages.dev](https://yuanke-4qi.pages.dev)
@@ -38,15 +38,40 @@ macOS 安装包未购买开发者签名，拖进「应用程序」后首次打�
 xattr -cr /Applications/源课.app
 ```
 
+### Linux 安装
+
+需要 x86_64（AMD64）、glibc 2.35 或更新版本，以及 X11 或 Wayland 桌面环境。安装和运行无需 Rust、Node.js 或其他开发工具。
+
+| 发行版 | 版本和安装包 |
+| :--- | :--- |
+| Ubuntu | 22.04 LTS 或更新版本，使用 `.deb` |
+| Debian | 12 或更新版本，使用 `.deb` |
+| Fedora | 仍在维护且提供 WebKitGTK 4.1 的版本，使用 `.rpm` |
+| RHEL / Rocky Linux / AlmaLinux | 10 系列的兼容性待验证。原生包需要额外的软件源提供 WebKitGTK 4.1，例如有对应版本的 [EPEL](https://packages.fedoraproject.org/pkgs/webkitgtk/webkit2gtk4.1/) |
+| 其他基于 glibc 的发行版 | 可尝试 `.AppImage` |
+
+已停止维护的发行版不在官方支持范围内。DEB 和 RPM 依赖 GTK 3 与 WebKitGTK 4.1；AppImage 自带大部分运行库，仍需兼容的宿主系统。
+
+把下面的示例文件名替换为实际下载的文件名，按格式运行对应命令。
+
+```bash
+sudo apt install ./YuanKe.deb
+sudo dnf install ./YuanKe.rpm
+chmod +x ./YuanKe.AppImage
+./YuanKe.AppImage
+```
+
+若 AppImage 报错提示缺少 FUSE，请参考 [AppImage 的 FUSE 排查指南](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)。
+
 ## Web 与桌面端差异
 
-| 项目 | Web | Desktop（macOS / Windows） |
+| 项目 | Web | Desktop（macOS / Windows / Linux） |
 | :--- | :---: | :---: |
 | 专业导入、排课、检索、抢选清单、海选核对 | 支持 | 支持 |
 | 课表 PNG、手机壁纸 PNG、`.ics`、本地 `.xlsx` | 支持 | 支持 |
 | `YKS1:` 方案迁移、`YK1:` 搭子拼课表 | 支持 | 支持 |
 | 社区 API 访问 | HTTPS 无状态代理转发 | 本机直连 |
-| 本地存储与凭据 | IndexedDB / `localStorage` | SQLite / 系统钥匙串（或凭据管理器） |
+| 本地存储与凭据 | IndexedDB / `localStorage` | SQLite / 系统钥匙串或凭据管理器（Linux 使用仅当前用户可读写的本地文件） |
 | 教务页面内置窗口只读读取课号 | 手动粘贴 | 支持 |
 
 ## 目录结构
