@@ -1,3 +1,5 @@
+import { jwPlanName, mergeJwBlocks } from "./jwPasteParser.ts";
+import type { ApplyJwImportInput, ApplyJwImportResult, RemovedCourseSnapshot, BlockPlaceholder } from "../types/ipc.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -71,6 +73,53 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+const scopeKey = "yuanke_desktop_jw_scope_v1";
+const planOrderKey = "yuanke_desktop_plan_order_v1";
+function readPlanOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(planOrderKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function writePlanOrder(ids: string[]) {
+  try {
+    localStorage.setItem(planOrderKey, JSON.stringify(ids));
+  } catch {
+    // Ignore storage errors
+  }
+}
+type Scopes = Record<string, { ids: Record<string, string[]>; blocks: NonNullable<WatchlistSchedulePayload["blockPlaceholders"]> }>;
+function readScopes(): Scopes {
+  try {
+    const raw = localStorage.getItem(scopeKey);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function editScopes(update: (data: Scopes) => void) {
+  const data = readScopes();
+  update(data);
+  try {
+    localStorage.setItem(scopeKey, JSON.stringify(data));
+  } catch {
+    // Ignore storage quota / privacy mode write errors; core IPC state remains intact.
+  }
+}
+function clearScope(id: string, codes?: string[]) {
+  editScopes(data => {
+    for (const key of Object.keys(data)) {
+      if (!key.startsWith(id + ":")) continue;
+      if (!codes) delete data[key];
+      else for (const code of codes) delete data[key].ids[code.trim().toUpperCase()];
+    }
+  });
+}
+
 const tauriApi = {
   // Auth, secrets & settings
   getAppStatus: () => invoke<AppStatus>("get_app_status"),
@@ -89,22 +138,53 @@ const tauriApi = {
   mergeSyncPlan: (input: SyncPlanInput) => invoke<SyncPlanTarget>("merge_sync_plan", { input }),
 
   // Watchlists & import
-  listWatchlists: () => invoke<WatchlistSummary[]>("list_watchlists"),
+  listWatchlists: () =>
+    invoke<WatchlistSummary[]>("list_watchlists").then(list => {
+      const order = readPlanOrder();
+      if (!order.length) return list;
+      const rank = new Map(order.map((id, i) => [id, i]));
+      return [...list].sort((a, b) => {
+        const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
+    }),
   createWatchlist: (name: string) => invoke<WatchlistSummary>("create_watchlist", { name }),
   renameWatchlist: (watchlistId: string, name: string) =>
     invoke<WatchlistSummary>("rename_watchlist", { watchlistId, name }),
-  deleteWatchlist: (watchlistId: string) => invoke<void>("delete_watchlist", { watchlistId }),
+  deleteWatchlist: (watchlistId: string) => invoke<void>("delete_watchlist", { watchlistId }).then(result => {
+      clearScope(watchlistId);
+      const order = readPlanOrder();
+      if (order.includes(watchlistId)) writePlanOrder(order.filter(id => id !== watchlistId));
+      return result;
+    }),
+  async reorderWatchlists(orderedIds: string[]): Promise<void> {
+    writePlanOrder(orderedIds);
+  },
   parseCourseCodes: (rawText: string) => invoke<ParsedCodesResult>("parse_course_codes", { rawText }),
   parseCourseCodesFromFile: (filePath: string) =>
     invoke<ParsedCodesResult>("parse_course_codes_from_file", { filePath }),
-  addCodesToWatchlist: (watchlistId: string, codes: string[]) =>
-    invoke<WatchlistDetail>("add_codes_to_watchlist", { watchlistId, codes }),
+  addCodesToWatchlist: (watchlistId: string, codes: string[], notes?: Record<string, string>) =>
+    invoke<WatchlistDetail>("add_codes_to_watchlist", { watchlistId, codes, ...(notes && { notes }) }),
   removeCodeFromWatchlist: (watchlistId: string, code: string) =>
-    invoke<WatchlistDetail>("remove_code_from_watchlist", { watchlistId, code }),
+    invoke<WatchlistDetail>("remove_code_from_watchlist", { watchlistId, code }).then(result => {
+      clearScope(watchlistId, [code]);
+      return result;
+    }),
   removeCodesFromWatchlist: (watchlistId: string, codes: string[], expectedTermId?: string | null) =>
-    invoke<WatchlistDetail>("remove_codes_from_watchlist", { watchlistId, codes, expectedTermId }),
+    invoke<WatchlistDetail>("remove_codes_from_watchlist", { watchlistId, codes, expectedTermId }).then(result => {
+      clearScope(watchlistId, codes);
+      return result;
+    }),
   duplicateWatchlist: (sourceId: string, name: string) =>
-    invoke<WatchlistSummary>("duplicate_watchlist", { sourceId, name }),
+    invoke<WatchlistSummary>("duplicate_watchlist", { sourceId, name }).then(result => {
+      editScopes(data => {
+        for (const key of Object.keys(data)) {
+          if (key.startsWith(sourceId + ":")) data[result.id + key.slice(sourceId.length)] = structuredClone(data[key]);
+        }
+      });
+      return result;
+    }),
   saveTrialSnapshot: (watchlistId: string, overwrite?: boolean) =>
     invoke<TrialSnapshot>("save_trial_snapshot", { watchlistId, overwrite }),
   getTrialSnapshot: (watchlistId: string) =>
@@ -219,10 +299,75 @@ const tauriApi = {
   }) => invoke<WatchlistDetail>("import_catalog_group_to_watchlist", params),
   setWatchlistTerm: (watchlistId: string, termId: string | null, groupName: string | null) =>
     invoke<WatchlistSummary>("set_watchlist_term", { watchlistId, termId, groupName }),
+  async applyJwImport({ watchlistId, preview, mode }: ApplyJwImportInput): Promise<ApplyJwImportResult> {
+    const { termId, matchedCourses, blocks, selectedFromJw } = preview;
+    const plans = await tauriApi.listWatchlists();
+    const plan = mode === "new_plan" ? await tauriApi.createWatchlist(jwPlanName(preview, plans)) : plans.find(p => p.id === watchlistId);
+    if (!plan) throw new Error("方案不存在");
+    if (plan.termId && plan.termId !== termId) throw new Error("学期不同，请新建方案。");
+    if (!plan.termId) await tauriApi.setWatchlistTerm(plan.id, termId, plan.groupName);
+    const current = await tauriApi.getWatchlistSchedule(plan.id, termId);
+    const picks = new Map(current.entries.map(e => [e.code, e.pickedJxbId]));
+    const addedCodes = matchedCourses.map(c => c.code).filter(code => !picks.has(code));
+    if (addedCodes.length) await tauriApi.addCodesToWatchlist(plan.id, addedCodes);
+    editScopes(data => {
+      const scope = data[plan.id + ":" + termId] ??= { ids: {}, blocks: [] };
+      for (const c of matchedCourses) if (c.recommendedJxbIds.length) scope.ids[c.code] = c.recommendedJxbIds;
+      scope.blocks = mergeJwBlocks(scope.blocks, blocks);
+    });
+    for (const { code, jxbId } of selectedFromJw) {
+      if (picks.get(code)) continue;
+      try {
+        await tauriApi.setWatchlistPick(plan.id, code, termId, jxbId, null);
+      } catch (error) {
+        // A local choice made after the preview wins. Continue with other courses.
+        if (!String(error).includes("已保留本地选择")) throw error;
+      }
+      picks.set(code, jxbId);
+    }
+    return { watchlistId: plan.id, addedCodes };
+  },
+  async restoreWatchlistCourses(watchlistId: string, termId: string, items: RemovedCourseSnapshot[]): Promise<WatchlistDetail> {
+    const courses = items.map(item => ({ ...item, code: item.code.trim().toUpperCase() })).filter(c => c.code);
+    const notes = Object.fromEntries(courses.map(c => [c.code, c.note ?? ""]));
+    const detail = await tauriApi.addCodesToWatchlist(watchlistId, Object.keys(notes), notes);
+    editScopes(data => {
+      const scope = data[watchlistId + ":" + termId] ??= { ids: {}, blocks: [] };
+      for (const c of courses) if (c.recommendedJxbIds?.length) scope.ids[c.code] = c.recommendedJxbIds;
+    });
+    for (const { code, pickedJxbId } of courses) {
+      if (!pickedJxbId) continue;
+      try {
+        await tauriApi.setWatchlistPick(watchlistId, code, termId, pickedJxbId, null);
+      } catch (error) {
+        if (!String(error).includes("已保留本地选择")) throw error;
+      }
+    }
+    return detail;
+  },
+  async restoreJwBlock(watchlistId: string, termId: string, block: BlockPlaceholder): Promise<void> {
+    editScopes(data => {
+      const scope = data[watchlistId + ":" + termId] ??= { ids: {}, blocks: [] };
+      scope.blocks = mergeJwBlocks(scope.blocks, [block]);
+    });
+  },
+  async removeJwBlock(watchlistId: string, termId: string, id: string) {
+    editScopes(data => {
+      const scope = data[watchlistId + ":" + termId];
+      if (scope) scope.blocks = scope.blocks.filter(b => b.id !== id);
+    });
+  },
   getWatchlistSchedule: (watchlistId: string, termId?: string | null) =>
     invoke<WatchlistSchedulePayload>("get_watchlist_schedule", {
       watchlistId,
       termId: termId ?? null,
+    }).then(payload => {
+      const scope = readScopes()[watchlistId + ":" + payload.termId];
+      if (scope) {
+        payload.blockPlaceholders = scope.blocks;
+        for (const entry of payload.entries) entry.recommendedJxbIds = scope.ids[entry.code];
+      }
+      return payload;
     }),
   toggleStarCourse: (courseId: number) => invoke<boolean>("toggle_star_course", { courseId }),
   applySchedulePicks: (watchlistId: string, termId: string, picks: Record<string, string>,

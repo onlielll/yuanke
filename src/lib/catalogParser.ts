@@ -21,7 +21,7 @@ const DAY_CHAR: Record<string, number> = {
 const weekMaskCache = new Map<string, number | null>();
 const descriptionSlotCache = new Map<string, TimeSlot[]>();
 
-function parseWeekMask(weeksText: string): number | null {
+export function parseWeekMask(weeksText: string): number | null {
   const cached = weekMaskCache.get(weeksText);
   if (cached !== undefined) return cached;
   let mask = 0;

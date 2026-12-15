@@ -1,3 +1,5 @@
+import { jwPlanName, mergeJwBlocks } from "./jwPasteParser.ts";
+import type { ApplyJwImportInput, ApplyJwImportResult, RemovedCourseSnapshot, BlockPlaceholder } from "../types/ipc.ts";
 import { downloadBlob } from "./browserDownload.ts";
 import { sanitizeFilenameBase } from "./filename.ts";
 import type {
@@ -47,6 +49,7 @@ import {
   lessonConflictsWithBoard,
   lessonConflictsWithSlots,
   matchLessonTeacher,
+  scopedClasses,
 } from "./scheduleEngine.ts";
 
 import { aiSample, aiSettings, createAiSummaries, loadAiConfig, sampleVersion, summaryKey } from "./web/ai.ts";
@@ -191,6 +194,7 @@ function rushFor(plan: StoredWatchlist, termId = plan.termId || ""): RushPlanSta
 function removeCodes(plan: StoredWatchlist, codes: Set<string>) {
   const keep = (code: string) => !codes.has(code);
   plan.codes = plan.codes.filter(c => keep(c.code));
+  for (const byCode of Object.values(plan.recommendedClassIds ?? {})) for (const code of codes) delete byCode[code];
   for (const byCode of Object.values(plan.picks)) for (const code of codes) delete byCode[code];
   for (const rush of Object.values(plan.rushPlans ?? {})) {
     rush.courseOrder = rush.courseOrder.filter(keep);
@@ -209,13 +213,13 @@ function removeCodes(plan: StoredWatchlist, codes: Set<string>) {
   }
 }
 
-function addCodes(plan: StoredWatchlist, codes: string[]) {
+function addCodes(plan: StoredWatchlist, codes: string[], notes?: Record<string, string>) {
   const existing = new Set(plan.codes.map(c => c.code));
   for (const raw of codes) {
     const code = raw.trim().toUpperCase();
     if (code && !existing.has(code)) {
       existing.add(code);
-      plan.codes.push({ code, note: "", addedAt: nowIso() });
+      plan.codes.push({ code, note: notes?.[code] ?? "", addedAt: nowIso() });
     }
   }
 }
@@ -1363,6 +1367,26 @@ export const webApi = {
     });
   },
 
+  async reorderWatchlists(orderedIds: string[]): Promise<void> {
+    if (!orderedIds.length) return;
+    await updatePlans(plans => {
+      const byId = new Map(plans.map(p => [p.id, p]));
+      const next: StoredWatchlist[] = [];
+      const seen = new Set<string>();
+      for (const id of orderedIds) {
+        const found = byId.get(id);
+        if (found && !seen.has(id)) {
+          seen.add(id);
+          next.push(found);
+        }
+      }
+      for (const p of plans) {
+        if (!seen.has(p.id)) next.push(p);
+      }
+      plans.splice(0, plans.length, ...next);
+    });
+  },
+
   async parseCourseCodes(rawText: string): Promise<ParsedCodesResult> {
     const codes = previewExtractCourseCodes(rawText);
     return { codes, rawCount: codes.length };
@@ -1372,8 +1396,8 @@ export const webApi = {
     return { codes: [], rawCount: 0 };
   },
 
-  async addCodesToWatchlist(watchlistId: string, codes: string[]): Promise<WatchlistDetail> {
-    return buildWatchlistDetail(await updatePlan(watchlistId, plan => addCodes(plan, codes)));
+  async addCodesToWatchlist(watchlistId: string, codes: string[], notes?: Record<string, string>): Promise<WatchlistDetail> {
+    return buildWatchlistDetail(await updatePlan(watchlistId, plan => addCodes(plan, codes, notes)));
   },
 
   async removeCodeFromWatchlist(watchlistId: string, code: string): Promise<WatchlistDetail> {
@@ -1398,6 +1422,8 @@ export const webApi = {
       const term = source.termId || "";
       copy.termId = term;
       copy.groupName = source.groupName;
+      copy.recommendedClassIds = structuredClone(source.recommendedClassIds);
+      copy.blockPlaceholders = structuredClone(source.blockPlaceholders);
       copy.codes = structuredClone(source.codes);
       if (source.picks[term]) copy.picks[term] = { ...source.picks[term] };
       const rush = source.rushPlans?.[term];
@@ -1859,7 +1885,23 @@ export const webApi = {
       if (reviews) {
         const trends = parsedTrends.length ? parsedTrends : computeTrends(reviews);
         sample = { reviews, trends, offeredSemesters };
-        course = { ...course, reviewsFetchedAt: nowIso(), cachedReviewCount: reviews.length };
+        let nextRating = course.rating;
+        const distSum = nextRating.distribution.reduce((a, b) => a + b, 0);
+        if (nextRating.count > 0 && distSum !== nextRating.count && reviews.length >= nextRating.count) {
+          const derived: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+          let derivedTotal = 0;
+          for (const r of reviews) {
+            const star = Math.round(Number(r.rating));
+            if (star >= 1 && star <= 5) {
+              derived[star - 1] += 1;
+              derivedTotal += 1;
+            }
+          }
+          if (derivedTotal === nextRating.count) {
+            nextRating = { ...nextRating, distribution: derived };
+          }
+        }
+        course = { ...course, rating: nextRating, reviewsFetchedAt: nowIso(), cachedReviewCount: reviews.length };
       } else {
         const trends = parsedTrends.length ? parsedTrends : sample?.trends ?? [];
         sample = { reviews: sample?.reviews ?? [], trends, offeredSemesters };
@@ -2324,6 +2366,60 @@ export const webApi = {
     return summaries.find((w) => w.id === watchlistId)!;
   },
 
+  async applyJwImport({ watchlistId, preview, mode }: ApplyJwImportInput): Promise<ApplyJwImportResult> {
+    const { termId, matchedCourses, selectedFromJw, blocks } = preview;
+    return updatePlans(plans => {
+      const plan = mode === "new_plan" ? newPlan(jwPlanName(preview, plans)) : plans.find(p => p.id === watchlistId);
+      if (!plan) throw new Error("方案不存在");
+      if (plan.termId) checkTerm(plan, termId);
+      if (mode === "new_plan") plans.push(plan);
+      plan.termId ||= termId;
+      const before = plan.codes.length;
+      addCodes(plan, matchedCourses.map(c => c.code));
+      const scope = (plan.recommendedClassIds ??= {})[termId] ??= {};
+      for (const c of matchedCourses) {
+        if (c.recommendedJxbIds.length) scope[c.code] = c.recommendedJxbIds;
+      }
+      const byTerm = plan.blockPlaceholders ??= {};
+      byTerm[termId] = mergeJwBlocks(byTerm[termId], blocks);
+      const picks = plan.picks[termId] ??= {};
+      for (const pick of selectedFromJw) picks[pick.code] ||= pick.jxbId;
+      plan.updatedAt = nowIso();
+      plan.revision++;
+      return { watchlistId: plan.id, addedCodes: plan.codes.slice(before).map(c => c.code) };
+    });
+  },
+
+  async restoreWatchlistCourses(watchlistId: string, termId: string, items: RemovedCourseSnapshot[]): Promise<WatchlistDetail> {
+    const cached = await getAllCachedCourses();
+    return buildWatchlistDetail(await updatePlan(watchlistId, plan => {
+      const notes = Object.fromEntries(items.map(c => [c.code.trim().toUpperCase(), c.note ?? ""]));
+      addCodes(plan, Object.keys(notes), notes);
+      for (const item of items) {
+        const code = item.code.trim().toUpperCase();
+        if (!code) continue;
+        if (item.recommendedJxbIds?.length) {
+          const ids = (plan.recommendedClassIds ??= {})[termId] ??= {};
+          ids[code] = item.recommendedJxbIds;
+        }
+        if (item.pickedJxbId) (plan.picks[termId] ??= {})[code] ||= item.pickedJxbId;
+      }
+    }), cached);
+  },
+
+  async restoreJwBlock(watchlistId: string, termId: string, block: BlockPlaceholder): Promise<void> {
+    await updatePlan(watchlistId, plan => {
+      const byTerm = plan.blockPlaceholders ??= {};
+      byTerm[termId] = mergeJwBlocks(byTerm[termId], [block]);
+    });
+  },
+
+  async removeJwBlock(watchlistId: string, termId: string, id: string) {
+    await updatePlan(watchlistId, plan => {
+      if (plan.blockPlaceholders?.[termId]) plan.blockPlaceholders[termId] = plan.blockPlaceholders[termId].filter(b => b.id !== id);
+    });
+  },
+
   async getWatchlistSchedule(
     watchlistId: string,
     termId?: string | null
@@ -2410,6 +2506,7 @@ export const webApi = {
         credit: repLesson?.credit || repCourse?.credit || 0,
         department: repLesson?.department || repCourse?.department || "",
         courseNature: repLesson?.courseNature || "",
+        recommendedJxbIds: found.recommendedClassIds?.[targetTerm]?.[item.code],
         pickedJxbId,
         offeredClasses,
         allCachedCourses: cachedCourses,
@@ -2423,6 +2520,7 @@ export const webApi = {
       termId: targetTerm,
       termUpdatedAt: catalogData?.installedUpdatedAt ?? "",
       groupName: found.groupName,
+      blockPlaceholders: found.blockPlaceholders?.[targetTerm],
       catalogSynced: !!catalogData,
       entries,
     };
@@ -2503,10 +2601,7 @@ export const webApi = {
           // reserve its slots so newly applied picks cannot collide with fixed courses on the grid.
           const withSlots = (lessonsByCode.get(code) ?? []).filter((l) => l.timeSlots.length > 0);
           if (withSlots.length > 0) {
-            const own = groupName
-              ? withSlots.filter((l) => l.jxbzc.split(/[;；]/).map((s) => s.trim()).includes(groupName))
-              : [];
-            const pool = own.length > 0 ? own : withSlots;
+            const pool = scopedClasses(withSlots, plan.recommendedClassIds?.[termId]?.[code], groupName, l => l);
             const patterns = new Set(
               pool.map((l) =>
                 [...new Set(l.timeSlots.map((s) => `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|")

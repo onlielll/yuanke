@@ -1,5 +1,31 @@
-import type { OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
-import { addSlotsToBoard, lessonConflictsWithBoard, slotsOverlap, timePattern } from "./scheduleEngine.ts";
+import type { BlockPlaceholder, OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
+import { lessonMatchesGroup, ownMajorClasses, addSlotsToBoard, lessonConflictsWithBoard, slotsOverlap, timePattern } from "./scheduleEngine.ts";
+
+export type WeekScope = "all" | "odd" | "even" | "first_half" | "second_half";
+
+const scopes = {
+  all: [0xffffffff, ""],
+  odd: [0x55555555, "单周"],
+  even: [0xaaaaaaaa, "双周"],
+  first_half: [0x000000ff, "前8周"],
+  second_half: [0xffffff00, "后8周"],
+} as const;
+
+export function weekScopeMask(scope: WeekScope): number {
+  return scopes[scope][0];
+}
+
+export function weekScopeLabel(scope: WeekScope): string {
+  return scopes[scope][1];
+}
+
+export function slotMatchesWeekScope(weekMask: number, scope: WeekScope): boolean {
+  return scope === "all" || weekMask === 0 || (weekMask & weekScopeMask(scope)) !== 0;
+}
+
+export function placeholderMatchesWeekScope(block: BlockPlaceholder, scope: WeekScope): boolean {
+  return slotMatchesWeekScope(block.weekMask, scope);
+}
 
 export function shouldAutoCollapseSidebar(viewportWidth: number, inspectorOpen: boolean): boolean {
   return inspectorOpen && viewportWidth >= 1280 && viewportWidth < 1440;
@@ -394,14 +420,7 @@ function slotKey(s: TimeSlot): string {
   return `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask}`;
 }
 
-export function matchesGroupName(jxbzc: string, groupName: string): boolean {
-  const target = groupName.trim();
-  if (!target || !jxbzc) return false;
-  return jxbzc
-    .split(/[;；]/)
-    .map((s) => s.trim())
-    .some((name) => name === target);
-}
+export const matchesGroupName = lessonMatchesGroup;
 
 export function weekRanges(mask: number) {
   const ranges = [];
@@ -454,15 +473,9 @@ export function countCourseTimePatterns(
   entry: ScheduleCourseEntry,
   groupName?: string | null
 ): { patternCount: number; classCount: number } {
-  const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-  if (withSlots.length === 0) {
-    return { patternCount: 0, classCount: entry.offeredClasses.length };
-  }
-  const normalizedGroup = groupName?.trim() || "";
-  const groupClasses = normalizedGroup
-    ? withSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, normalizedGroup))
-    : [];
-  const candidates = groupClasses.length > 0 ? groupClasses : withSlots;
+  const targetGroup = groupName?.trim() || "";
+  const candidates = ownMajorClasses(entry, targetGroup, true);
+  if (!candidates.length) return { patternCount: 0, classCount: ownMajorClasses(entry, targetGroup).length };
   const patterns = new Set(candidates.map(timePattern));
   return { patternCount: patterns.size, classCount: candidates.length };
 }
@@ -474,9 +487,18 @@ export function countCourseTimePatterns(
 export function buildScheduleGridBlocks(
   schedule: WatchlistSchedulePayload,
   activeCode?: string | null,
-  options?: { onlyPicked?: boolean; hoveredJxbId?: string | null }
+  options?: { onlyPicked?: boolean; hoveredJxbId?: string | null; weekScope?: WeekScope }
 ): GridBlock[] {
   const blocks: GridBlock[] = [];
+  // Preserve full-term pattern identities and major restrictions for the inspector.
+  const scope = options?.weekScope ?? "all";
+  const mask = weekScopeMask(scope);
+  function visibleSlots(cls: OfferedClassView) {
+    const slots = cls.lesson.timeSlots;
+    if (scope === "all") return slots;
+    return slots.filter(s => slotMatchesWeekScope(s.weekMask, scope))
+      .map(s => ({ ...s, weekMask: (s.weekMask & mask) >>> 0 }));
+  }
   const occupiedBoard = new Uint32Array(98);
   const groupName = schedule.groupName?.trim() || "";
   const multiPending: Array<{
@@ -488,8 +510,10 @@ export function buildScheduleGridBlocks(
   for (const entry of schedule.entries) {
     const picked = entry.offeredClasses.find((c) => c.picked);
     if (picked) {
-      if (picked.lesson.timeSlots.length) {
-        addSlotsToBoard(occupiedBoard, picked.lesson.timeSlots);
+      const pickedSlots = visibleSlots(picked);
+      if (scope !== "all" && !pickedSlots.length) continue;
+      if (pickedSlots.length) {
+        addSlotsToBoard(occupiedBoard, pickedSlots);
         pushMergedBlocks(blocks,
           {
             code: entry.code,
@@ -505,7 +529,7 @@ export function buildScheduleGridBlocks(
             hasConflict: false,
             entry,
           },
-          picked.lesson.timeSlots,
+          pickedSlots,
           `${entry.code}-picked`
         );
       }
@@ -531,19 +555,15 @@ export function buildScheduleGridBlocks(
             patternKey: timePattern(hoveredCls),
             hasConflict: false,
             entry,
-          }, hoveredCls.lesson.timeSlots, `${entry.code}-hover-${hoveredCls.lesson.jxbId}`);
+          }, visibleSlots(hoveredCls), `${entry.code}-hover-${hoveredCls.lesson.jxbId}`);
         }
       }
       continue;
     }
 
     if (options?.onlyPicked) continue;
-    const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-    if (withSlots.length > 0) {
-      const groupClasses = groupName
-        ? withSlots.filter((c) => matchesGroupName(c.lesson.jxbzc, groupName))
-        : [];
-      const candidateClasses = groupClasses.length > 0 ? groupClasses : withSlots;
+    const candidateClasses = ownMajorClasses(entry, groupName, true);
+    if (candidateClasses.length > 0) {
       const patterns = new Set(candidateClasses.map(timePattern));
       if (patterns.size === 1) {
         const rep = candidateClasses[0];
@@ -551,7 +571,9 @@ export function buildScheduleGridBlocks(
           candidateClasses.length === 1
             ? rep.lesson.mainTeacher || rep.lesson.teachers || null
             : null;
-        addSlotsToBoard(occupiedBoard, rep.lesson.timeSlots);
+        const fixedSlots = visibleSlots(rep);
+        if (!fixedSlots.length) continue;
+        addSlotsToBoard(occupiedBoard, fixedSlots);
         pushMergedBlocks(blocks,
           {
             code: entry.code,
@@ -566,14 +588,14 @@ export function buildScheduleGridBlocks(
             hasConflict: false,
             entry,
           },
-          rep.lesson.timeSlots,
+          fixedSlots,
           `${entry.code}-fixed`
         );
         // If user hovers an other-college class with a different schedule in CourseSlotInspector,
         // still render its transient live preview without cluttering the default timetable.
         const hoveredId = options?.hoveredJxbId ?? null;
         if (hoveredId && activeCode === entry.code) {
-          const hoveredCls = withSlots.find((c) => c.lesson.jxbId === hoveredId);
+          const hoveredCls = entry.offeredClasses.find((c) => c.lesson.timeSlots.length && c.lesson.jxbId === hoveredId);
           if (hoveredCls && timePattern(hoveredCls) !== timePattern(rep)) {
             const teacher = hoveredCls.lesson.mainTeacher || hoveredCls.lesson.teachers;
             pushMergedBlocks(blocks, {
@@ -590,7 +612,7 @@ export function buildScheduleGridBlocks(
               patternKey: timePattern(hoveredCls),
               hasConflict: false,
               entry,
-            }, hoveredCls.lesson.timeSlots, `${entry.code}-hover-${hoveredCls.lesson.jxbId}`);
+            }, visibleSlots(hoveredCls), `${entry.code}-hover-${hoveredCls.lesson.jxbId}`);
           }
         }
         continue;
@@ -601,13 +623,18 @@ export function buildScheduleGridBlocks(
   }
 
   for (const item of multiPending) {
-    const ranked = item.candidates.map((cls) => ({
-      cls,
-      conflict: lessonConflictsWithBoard(cls.lesson, occupiedBoard) ? 1 : 0,
-      inGroup: groupName && matchesGroupName(cls.lesson.jxbzc, groupName) ? 1 : 0,
-      score: cls.matchedCourse?.rating.score ?? 0,
-      count: cls.matchedCourse?.rating.count ?? 0,
-    }));
+    const ranked = item.candidates.flatMap(cls => {
+      const slots = visibleSlots(cls);
+      if (!slots.length) return [];
+      const lesson = scope === "all" ? cls.lesson : { ...cls.lesson, timeSlots: slots };
+      return [{
+        cls, slots,
+        conflict: lessonConflictsWithBoard(lesson, occupiedBoard) ? 1 : 0,
+        inGroup: item.entry.recommendedJxbIds?.length || groupName && matchesGroupName(lesson.jxbzc, groupName) ? 1 : 0,
+        score: cls.matchedCourse?.rating.score ?? 0,
+        count: cls.matchedCourse?.rating.count ?? 0,
+      }];
+    });
     ranked.sort((a, b) => {
       if (a.conflict !== b.conflict) return a.conflict - b.conflict;
       if (b.inGroup !== a.inGroup) return b.inGroup - a.inGroup;
@@ -625,7 +652,7 @@ export function buildScheduleGridBlocks(
         else ranked.splice(hoveredIdx, 0, hoveredItem);
       }
     }
-    for (const { cls: candidate } of ranked) {
+    for (const { cls: candidate, slots } of ranked) {
       const key = timePattern(candidate);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -648,7 +675,7 @@ export function buildScheduleGridBlocks(
         patternKey: key,
         hasConflict: false,
         entry: item.entry,
-      }, candidate.lesson.timeSlots, `${item.entry.code}-preview-${candidate.lesson.jxbId}`);
+      }, slots, `${item.entry.code}-preview-${candidate.lesson.jxbId}`);
       if (seen.size === 7) break;
     }
     // If user hovers an other-college class (outside own-major candidates) or a class beyond the 7-pattern cap
@@ -674,7 +701,7 @@ export function buildScheduleGridBlocks(
           patternKey: timePattern(hoveredCls),
           hasConflict: false,
           entry: item.entry,
-        }, hoveredCls.lesson.timeSlots, `${item.entry.code}-hover-${hoveredCls.lesson.jxbId}`);
+        }, visibleSlots(hoveredCls), `${item.entry.code}-hover-${hoveredCls.lesson.jxbId}`);
       }
     }
   }

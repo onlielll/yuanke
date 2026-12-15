@@ -7,6 +7,7 @@ import {
   BookMarked,
   Check,
   FolderKanban,
+  GripVertical,
   Loader2,
   Moon,
   PanelLeftClose,
@@ -152,6 +153,8 @@ export default function App() {
   const [newListName, setNewListName] = React.useState("");
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [renameText, setRenameText] = React.useState("");
+  const [draggingPlanId, setDraggingPlanId] = React.useState<string | null>(null);
+  const [dropPlanTarget, setDropPlanTarget] = React.useState<{ id: string; position: "before" | "after" } | null>(null);
 
   const [updater, setUpdater] = React.useState<DesktopUpdater | null>(null);
   const [webUpdate, setWebUpdate] = React.useState(false);
@@ -386,6 +389,27 @@ export default function App() {
       await queryClient.invalidateQueries({ queryKey: ["watchlists"] });
     } catch {
       // ignore
+    }
+  };
+
+  const handleReorderWatchlists = async (sourceId: string, targetId: string, position: "before" | "after") => {
+    const list = watchlistsQuery.data;
+    if (!list || list.length < 2 || sourceId === targetId) return;
+    const fromIdx = list.findIndex((w) => w.id === sourceId);
+    const rawTargetIdx = list.findIndex((w) => w.id === targetId);
+    if (fromIdx < 0 || rawTargetIdx < 0) return;
+    const next = [...list];
+    const [moved] = next.splice(fromIdx, 1);
+    const adjustedTargetIdx = next.findIndex((w) => w.id === targetId);
+    if (adjustedTargetIdx < 0) return;
+    const insertIdx = position === "before" ? adjustedTargetIdx : adjustedTargetIdx + 1;
+    next.splice(insertIdx, 0, moved);
+    if (next.every((w, i) => w.id === list[i].id)) return;
+    queryClient.setQueryData(["watchlists"], next);
+    try {
+      await api.reorderWatchlists(next.map((w) => w.id));
+    } catch {
+      await queryClient.invalidateQueries({ queryKey: ["watchlists"] });
     }
   };
 
@@ -799,14 +823,55 @@ export default function App() {
               {watchlistsQuery.data?.map((w) => {
                 const isActive = w.id === activeWatchlistId;
                 const isRenaming = renamingId === w.id;
+                const canDrag = !isRenaming && (watchlistsQuery.data?.length ?? 0) > 1;
+                const isDragging = draggingPlanId === w.id;
+                const dropBefore = dropPlanTarget?.id === w.id && dropPlanTarget.position === "before" && draggingPlanId !== w.id;
+                const dropAfter = dropPlanTarget?.id === w.id && dropPlanTarget.position === "after" && draggingPlanId !== w.id;
                 return (
                   <div
                     key={w.id}
+                    draggable={canDrag}
+                    onDragStart={(e) => {
+                      if (!canDrag) return;
+                      setDraggingPlanId(w.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      try {
+                        e.dataTransfer.setData("text/plain", w.id);
+                      } catch {
+                        // ignore restricted drag data
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingPlanId || draggingPlanId === w.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const position = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                      setDropPlanTarget((prev) =>
+                        prev?.id === w.id && prev.position === position ? prev : { id: w.id, position }
+                      );
+                    }}
+                    onDrop={(e) => {
+                      if (!draggingPlanId) return;
+                      e.preventDefault();
+                      const pos = dropPlanTarget?.id === w.id ? dropPlanTarget.position : "after";
+                      const src = draggingPlanId;
+                      setDraggingPlanId(null);
+                      setDropPlanTarget(null);
+                      void handleReorderWatchlists(src, w.id, pos);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingPlanId(null);
+                      setDropPlanTarget(null);
+                    }}
                     className={cn(
-                      "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors",
+                      "group relative flex items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors",
                       isActive && tab === "watchlist"
                         ? "bg-surface text-foreground font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]"
-                        : "text-secondary hover:bg-black/5 dark:hover:bg-white/5 hover:text-foreground"
+                        : "text-secondary hover:bg-black/5 dark:hover:bg-white/5 hover:text-foreground",
+                      isDragging && "opacity-45",
+                      dropBefore && "before:pointer-events-none before:absolute before:inset-x-1 before:-top-0.5 before:h-0.5 before:rounded-full before:bg-accent",
+                      dropAfter && "after:pointer-events-none after:absolute after:inset-x-1 after:-bottom-0.5 after:h-0.5 after:rounded-full after:bg-accent"
                     )}
                   >
                     {isRenaming ? (
@@ -844,8 +909,12 @@ export default function App() {
                             setActiveWatchlistId(w.id);
                             navigate("watchlist");
                           }}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                          title={canDrag ? `${planLabel(w)}（可拖动调整顺序）` : planLabel(w)}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
                         >
+                          {canDrag && (
+                            <GripVertical className="h-3 w-3 shrink-0 text-muted/40 opacity-0 transition-opacity group-hover:opacity-100 cursor-grab active:cursor-grabbing" />
+                          )}
                           <FolderKanban
                             className={cn(
                               "h-3.5 w-3.5 shrink-0",

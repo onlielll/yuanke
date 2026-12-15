@@ -59,11 +59,43 @@ export function MiniDistributionBar({ rating }: { rating: RatingInfo }) {
   );
 }
 
-export function RatingDistributionBars({ rating }: { rating: RatingInfo }) {
-  const dist = rating.distribution ?? [0, 0, 0, 0, 0];
+export function RatingDistributionBars({
+  rating,
+  reviews,
+}: {
+  rating: RatingInfo;
+  reviews?: Array<{ rating: number }>;
+}) {
+  let dist = rating.distribution ?? [0, 0, 0, 0, 0];
+  let total = dist.reduce((a, b) => a + b, 0);
+  let footnote: string | null = null;
+
+  if (total !== rating.count && reviews && reviews.length > 0) {
+    const derived: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+    let derivedTotal = 0;
+    for (const r of reviews) {
+      const star = Math.round(Number(r.rating));
+      if (star >= 1 && star <= 5) {
+        derived[star - 1] += 1;
+        derivedTotal += 1;
+      }
+    }
+    if (derivedTotal > 0) {
+      dist = derived;
+      total = derivedTotal;
+      if (derivedTotal !== rating.count) {
+        footnote =
+          reviews.length >= rating.count
+            ? `基于 ${derivedTotal} 条含星级评价`
+            : `基于已加载的 ${derivedTotal} 条评价`;
+      }
+    }
+  }
+
   const max = Math.max(...dist, 1);
-  const total = dist.reduce((a, b) => a + b, 0);
-  if (total !== rating.count) return <p className="text-xs text-muted">暂时没有完整的星级分布</p>;
+  if (total === 0 && rating.count > 0) {
+    return <p className="text-xs text-muted">暂时没有完整的星级分布</p>;
+  }
   return (
     <div className="space-y-1.5">
       {[5, 4, 3, 2, 1].map((star) => {
@@ -88,6 +120,7 @@ export function RatingDistributionBars({ rating }: { rating: RatingInfo }) {
           </div>
         );
       })}
+      {footnote && <p className="pt-0.5 text-[11px] text-muted">{footnote}</p>}
     </div>
   );
 }

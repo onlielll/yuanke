@@ -15,8 +15,10 @@ import {
   ListChecks,
   ListOrdered,
   Loader2,
+  MoreHorizontal,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Star,
   Trash2,
@@ -26,12 +28,15 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, isTauriRuntime } from "@/lib/tauri";
+import type { WeekScope } from "@/lib/timetable";
 import { computeReviewOverlapGroups } from "@/lib/planReview";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import { ratingRecoveryKey, type useWatchlistSchedule } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage, formatScore } from "@/lib/utils";
 import type {
+  BlockPlaceholder,
   CourseItem,
+  RemovedCourseSnapshot as ApiRemovedCourseSnapshot,
   SyncProgressEvent,
   WatchlistCodeGroup,
   WatchlistSummary,
@@ -109,6 +114,30 @@ export function WatchlistPage({
   const desktop = isTauriRuntime();
   const [viewMode, setViewMode] = React.useState<"grid" | "list" | "rush">("grid");
   const [onlyPicked, setOnlyPicked] = React.useState(false);
+  const [weekScope, setWeekScope] = React.useState<WeekScope>("all");
+  const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+  const moreMenuRef = React.useRef<HTMLDivElement>(null);
+  const [undoToast, setUndoToast] = React.useState<
+    | {
+        id: number;
+        label: string;
+        watchlistId: string;
+        termId: string;
+        kind: "courses";
+        items: ApiRemovedCourseSnapshot[];
+      }
+    | {
+        id: number;
+        label: string;
+        watchlistId: string;
+        termId: string;
+        kind: "block";
+        block: BlockPlaceholder;
+      }
+    | null
+  >(null);
+  const [undoBusy, setUndoBusy] = React.useState(false);
+  const undoTimerRef = React.useRef<number | null>(null);
   const [guideOpen, setGuideOpen] = React.useState(false);
   const [guideRequestSeq, setGuideRequestSeq] = React.useState(0);
   const [pendingAutoReviewTarget, setPendingAutoReviewTarget] = React.useState<string | null>(null);
@@ -123,7 +152,7 @@ export function WatchlistPage({
   const [expandedCodes, setExpandedCodes] = React.useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = React.useState<Set<number>>(new Set());
   const [importOpen, setImportOpen] = React.useState(false);
-  const [importInitialTab, setImportInitialTab] = React.useState<ImportTab>("catalog");
+  const [importInitialTab, setImportInitialTab] = React.useState<ImportTab>("paste");
   const [isOnboardingImport, setIsOnboardingImport] = React.useState(false);
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportInitialTab, setExportInitialTab] = React.useState<"ai_pack" | "excel">("ai_pack");
@@ -133,6 +162,8 @@ export function WatchlistPage({
   const [toolsSlotFilter, setToolsSlotFilter] = React.useState<{
     day: number;
     period: number;
+    endPeriod?: number;
+    initialQuery?: string;
   } | null>(null);
   const [initialBuddyToken, setInitialBuddyToken] = React.useState("");
   const [showKeyGuide, setShowKeyGuide] = React.useState(false);
@@ -167,19 +198,71 @@ export function WatchlistPage({
   const [banner, setBanner] = React.useState<{ tone: "ok" | "warn" | "bad"; text: string } | null>(
     null
   );
+  const pendingBannerRef = React.useRef<{ id: string; banner: { tone: "ok" | "warn" | "bad"; text: string } } | null>(null);
+
+  const dismissUndo = React.useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoToast(null);
+  }, []);
+
+  const showUndo = React.useCallback(
+    (next: NonNullable<typeof undoToast>) => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      setUndoToast(next);
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        setUndoToast((cur) => (cur?.id === next.id ? null : cur));
+      }, 5000);
+    },
+    []
+  );
+
+  React.useEffect(() => () => {
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+  }, []);
+
+  React.useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && !moreMenuRef.current?.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   // Reset local selection when switching watchlist from sidebar
   React.useEffect(() => {
     setShowKeyGuide(false);
     setSelectedIds(new Set());
     setExpandedCodes({});
-    setBanner(null);
+    const pendingBanner = pendingBannerRef.current;
+    if (pendingBanner && pendingBanner.id === activeWatchlistId) {
+      pendingBannerRef.current = null;
+      setBanner(pendingBanner.banner);
+    } else {
+      setBanner(null);
+    }
     setOnlyPicked(false);
+    setWeekScope("all");
+    setMoreMenuOpen(false);
+    dismissUndo();
     setGuideOpen(false);
     setPendingAutoReviewTarget(null);
     setImportTip(null);
     setTrialAuditOpen(false);
-  }, [activeWatchlistId]);
+  }, [activeWatchlistId, dismissUndo]);
 
   const overlapGroups = React.useMemo(
     () => (schedule ? computeReviewOverlapGroups(schedule) : []),
@@ -358,6 +441,14 @@ export function WatchlistPage({
     }
   };
 
+  const pendingImportSync = React.useRef<{ id: string; codes: string[] } | null>(null);
+  React.useEffect(() => {
+    const pending = pendingImportSync.current;
+    if (!pending || pending.id !== activeWatchlistId) return;
+    pendingImportSync.current = null;
+    void runSyncCodes(pending.codes, false);
+  }, [activeWatchlistId]);
+
   const runFetchReviews = async (courseIds: number[]) => {
     if (courseIds.length === 0) return;
     if (!hasJcourseKey) {
@@ -405,6 +496,7 @@ export function WatchlistPage({
     if (!activeWatchlistId || !schedule?.termId) return;
     try {
       await api.setWatchlistPick(activeWatchlistId, code, schedule.termId, jxbId);
+      if (importTip) setImportTip(null);
       // Keep Rush List #1 first choice synchronized whenever the user picks a class on the timetable
       if (jxbId) {
         try {
@@ -442,6 +534,16 @@ export function WatchlistPage({
 
   const handleRemoveCode = async (code: string, removedCourseIds?: number[]) => {
     if (!activeWatchlistId) return;
+    const norm = code.trim().toUpperCase();
+    const entry = schedule?.entries.find((e) => e.code.trim().toUpperCase() === norm);
+    const group = detail?.groups.find((g) => g.code.trim().toUpperCase() === norm);
+    const snapshot: ApiRemovedCourseSnapshot = {
+      code: entry?.code ?? code,
+      note: group?.note ?? "",
+      pickedJxbId: entry?.pickedJxbId ?? null,
+      recommendedJxbIds: entry?.recommendedJxbIds,
+    };
+    const courseLabel = entry?.courseName || group?.courseName || code;
     try {
       await api.removeCodeFromWatchlist(activeWatchlistId, code);
       if (removedCourseIds && removedCourseIds.length > 0) {
@@ -453,6 +555,14 @@ export function WatchlistPage({
         });
       }
       await refreshAll();
+      showUndo({
+        id: Date.now(),
+        label: `已移出「${courseLabel}」`,
+        watchlistId: activeWatchlistId,
+        termId: schedule?.termId || detail?.termId || "",
+        kind: "courses",
+        items: [snapshot],
+      });
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
     }
@@ -460,20 +570,60 @@ export function WatchlistPage({
 
   const handleRemoveCodes = async (codes: string[]) => {
     if (!activeWatchlistId || codes.length === 0) return;
+    const normSet = new Set(codes.map((c) => c.trim().toUpperCase()));
+    const snapshots: ApiRemovedCourseSnapshot[] = codes.map((raw) => {
+      const norm = raw.trim().toUpperCase();
+      const entry = schedule?.entries.find((e) => e.code.trim().toUpperCase() === norm);
+      const group = detail?.groups.find((g) => g.code.trim().toUpperCase() === norm);
+      return {
+        code: entry?.code ?? raw,
+        note: group?.note ?? "",
+        pickedJxbId: entry?.pickedJxbId ?? null,
+        recommendedJxbIds: entry?.recommendedJxbIds,
+      };
+    });
     try {
       await api.removeCodesFromWatchlist(activeWatchlistId, codes, schedule?.termId ?? null);
-      const removedCodeSet = new Set(codes.map((c) => c.trim().toUpperCase()));
       setSelectedIds((prev) => {
         const next = new Set(prev);
         for (const [id, course] of allCoursesMap) {
-          if (removedCodeSet.has(course.code.trim().toUpperCase())) next.delete(id);
+          if (normSet.has(course.code.trim().toUpperCase())) next.delete(id);
         }
         return next;
       });
       await refreshAll();
+      if (!guideOpen) {
+        showUndo({
+          id: Date.now(),
+          label: `已移出 ${snapshots.length} 门课程`,
+          watchlistId: activeWatchlistId,
+          termId: schedule?.termId || detail?.termId || "",
+          kind: "courses",
+          items: snapshots,
+        });
+      }
     } catch (e) {
       setBanner({ tone: "bad", text: extractErrorMessage(e) });
       throw e;
+    }
+  };
+
+  const handleUndoToast = async () => {
+    if (!undoToast || undoBusy) return;
+    const target = undoToast;
+    setUndoBusy(true);
+    try {
+      if (target.kind === "courses") {
+        await api.restoreWatchlistCourses(target.watchlistId, target.termId, target.items);
+      } else {
+        await api.restoreJwBlock(target.watchlistId, target.termId, target.block);
+      }
+      dismissUndo();
+      await refreshAll();
+    } catch (e) {
+      setBanner({ tone: "bad", text: extractErrorMessage(e) });
+    } finally {
+      setUndoBusy(false);
     }
   };
   const handleRestoreCodes = async (snapshots: RemovedCourseSnapshot[]) => {
@@ -585,7 +735,7 @@ export function WatchlistPage({
               className="md:hidden shrink-0"
               onMouseEnter={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
               onFocus={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
-              onClick={() => openImportDialog("catalog")}
+              onClick={() => openImportDialog("paste")}
             >
               <Upload className="h-3.5 w-3.5" />
               导入课表
@@ -593,14 +743,14 @@ export function WatchlistPage({
           </div>
 
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <ActionTooltip tip="按专业载入推荐课表，或粘贴课号补课" className="hidden md:inline-flex">
+            <ActionTooltip tip="粘贴教务课表、课号，或按专业载入" className="hidden md:inline-flex">
               <Button
                 variant="primary"
                 size="sm"
                 className="shrink-0"
                 onMouseEnter={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
                 onFocus={() => prefetchChunk(loadImportWatchlistDialog, __APP_BUILD_ID__)}
-                onClick={() => openImportDialog("catalog")}
+                onClick={() => openImportDialog("paste")}
               >
                 <Upload className="h-3.5 w-3.5" />
                 导入课表
@@ -649,26 +799,12 @@ export function WatchlistPage({
               </ActionTooltip>
             )}
 
-            <ActionTooltip align="right" tip="海选前先留档，出结果后逐门对照；也能对比多套方案">
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                disabled={!schedule}
-                onMouseEnter={() => prefetchChunk(loadTrialAuditModal, __APP_BUILD_ID__)}
-                onFocus={() => prefetchChunk(loadTrialAuditModal, __APP_BUILD_ID__)}
-                onClick={() => setTrialAuditOpen(true)}
-              >
-                <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
-                海选 · 对比
-              </Button>
-            </ActionTooltip>
-
             <TimetableExportButtons
               key={`${activeWatchlistId}-${schedule?.termId ?? ""}`}
               plan={detail.name || "选课方案"}
               schedule={schedule ?? null}
               onlyPicked={onlyPicked}
+              weekScope={weekScope}
               canExportExcel={desktop ? allCourseIds.length > 0 : !!detail.totalCodes}
               onOpenExcel={() => {
                 setExportInitialTab("excel");
@@ -681,20 +817,69 @@ export function WatchlistPage({
               }}
             />
 
-            {hasJcourseKey && (
-              <ActionTooltip align="right" tip={recovering || isSyncRunning ? "正在同步最新评分…" : "重新拉取当前课表的最新评分"}>
+            <div ref={moreMenuRef} className="relative shrink-0">
+              <ActionTooltip align="right" disabled={moreMenuOpen} tip="海选留档对比、刷新评分">
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="重新拉取最新评分"
+                  aria-label="更多操作"
+                  aria-expanded={moreMenuOpen}
                   className="h-7.5 w-7.5 shrink-0 border border-border bg-surface text-secondary hover:text-foreground"
-                  disabled={recovering || isSyncRunning}
-                  onClick={() => runSyncCodes(null, false)}
+                  onClick={() => setMoreMenuOpen((v) => !v)}
                 >
-                  <RefreshCw className={cn("h-3.5 w-3.5", (isSyncRunning || recovering) && "animate-spin")} />
+                  <MoreHorizontal className="h-4 w-4" />
                 </Button>
               </ActionTooltip>
-            )}
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-30 mt-1.5 w-56 rounded-xl border border-border bg-surface p-1.5 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!schedule}
+                    onMouseEnter={() => prefetchChunk(loadTrialAuditModal, __APP_BUILD_ID__)}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setTrialAuditOpen(true);
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-subtle disabled:opacity-50 cursor-pointer"
+                  >
+                    <BookmarkCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground">海选 · 对比</div>
+                      <div className="text-[11px] text-muted">留档快照、核对中签或对比方案</div>
+                    </div>
+                  </button>
+                  {hasJcourseKey && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={recovering || isSyncRunning}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void runSyncCodes(null, false);
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-surface-subtle disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "mt-0.5 h-3.5 w-3.5 shrink-0 text-secondary",
+                          (isSyncRunning || recovering) && "animate-spin text-accent"
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground">
+                          {recovering || isSyncRunning ? "正在同步最新评分…" : "重新拉取最新评分"}
+                        </div>
+                        <div className="text-[11px] text-muted">更新当前方案所有课程的社区评分</div>
+                      </div>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -768,15 +953,15 @@ export function WatchlistPage({
         </div>
       )}
 
-      {/* Post-import non-blocking 1-line tip bar */}
-      {importTip && detail && detail.totalCodes > 0 && viewMode === "grid" && (
+      {/* Post-import non-blocking 1-line tip bar (suppressed when banner is visible so at most 1 strip shows) */}
+      {!banner && importTip && detail && detail.totalCodes > 0 && viewMode === "grid" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/45 px-3.5 py-2 text-xs text-foreground">
           <span>
             已载入 <strong>{importTip.count}</strong> 门课
             {importTip.groupName ? `（${importTip.groupName}）` : ""}
             {importTip.overlapCount > 0
-              ? `，含不同方向/分级的多选一课程（${importTip.overlapCount} 组时间重叠）；体育/外语等板块课需另外选，可用「选课助手」或右侧补课添加。`
-              : "，对照教务推荐课表：多出的课点课卡移出，体育/外语等板块课需另外选，可用「选课助手」或右侧补课添加。"}
+              ? `，含 ${importTip.overlapCount} 组时间重叠课；点课卡挑老师、点空白格找通识，选完去「抢选清单」排顺位。`
+              : " — 点课卡挑老师、点空白格找通识，排好后去「抢选清单」排顺位。"}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             {importTip.overlapCount > 0 ? (
@@ -813,7 +998,7 @@ export function WatchlistPage({
       )}
 
       {/* Welcome Empty State — one obvious primary action + clean secondary entries */}
-      {detail && detail.totalCodes === 0 && (
+      {detail && detail.totalCodes === 0 && !schedule?.blockPlaceholders?.length && (
         <Card className="mx-auto mt-10 max-w-xl p-7 sm:p-9 view-enter">
           <div className="text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
@@ -823,14 +1008,14 @@ export function WatchlistPage({
               先导入这学期的课表
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted">
-              选好专业即可把推荐课排上表，随时挑老师、查撞课。
+              可直接粘贴教务课表，也可按专业载入。
             </p>
           </div>
 
           <div className="mt-6 space-y-3">
             <button
               type="button"
-              onClick={() => openImportDialog("catalog", true)}
+              onClick={() => openImportDialog("paste", true)}
               className="group flex w-full items-center justify-between gap-4 rounded-xl bg-accent px-5 py-4 text-left text-white shadow-sm transition-[filter,transform] duration-150 hover:-translate-y-0.5 hover:brightness-105 cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -838,9 +1023,9 @@ export function WatchlistPage({
                   <GraduationCap className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold">按专业一键载入（推荐）</div>
+                  <div className="text-sm font-semibold">粘贴教务课表（推荐）</div>
                   <div className="mt-0.5 text-xs text-white/80">
-                    选好学院与专业，自动拉入本学期推荐课表
+                    从推荐课表或个人课表同步班次
                   </div>
                 </div>
               </div>
@@ -866,15 +1051,15 @@ export function WatchlistPage({
 
               <button
                 type="button"
-                onClick={() => openImportDialog("paste")}
+                onClick={() => openImportDialog("catalog")}
                 className="flex flex-col items-start gap-1 rounded-xl border border-border bg-surface-subtle/45 p-3.5 text-left transition-[background-color,border-color] duration-150 hover:border-accent/40 hover:bg-surface-subtle cursor-pointer"
               >
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <List className="h-3.5 w-3.5 text-accent" />
-                  {desktop ? "粘贴课号 / 导入文件" : "粘贴课号"}
+                  按专业载入
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted">
-                  {desktop ? "粘贴课表文字或 .xlsx / .csv" : "粘贴课号或整段课表文字"}
+                  选学院与专业，载入本学期课程
                 </p>
               </button>
 
@@ -897,7 +1082,7 @@ export function WatchlistPage({
       )}
 
       {/* VIEW 1: Weekly Timetable Grid */}
-      {detail && detail.totalCodes > 0 && viewMode === "grid" && (
+      {detail && (detail.totalCodes > 0 ? viewMode === "grid" : !!schedule?.blockPlaceholders?.length) && (
         <div key="view-grid" className="view-enter">
           {schedule ? (
             <LazyRegion fallback={<p role="status" className="text-sm text-muted">正在打开周课表…</p>}>
@@ -909,6 +1094,8 @@ export function WatchlistPage({
                 loadingRatingCode={loadingRatingCode}
                 onlyPicked={onlyPicked}
                 onToggleOnlyPicked={() => setOnlyPicked((v) => !v)}
+                weekScope={weekScope}
+                onChangeWeekScope={setWeekScope}
                 guideOpen={guideOpen}
                 guideRequestSeq={guideRequestSeq}
                 overlapGroups={overlapGroups}
@@ -920,10 +1107,29 @@ export function WatchlistPage({
                 onOpenCourse={onOpenCourse}
                 onOpenTeacher={onOpenTeacher}
                 onRequestRating={onRequestCourseRating}
-                onBrowseSlot={(day, period) => {
+                onRemoveBlock={async id => {
+                  const targetBlock = schedule.blockPlaceholders?.find((b) => b.id === id);
+                  try {
+                    await api.removeJwBlock(detail.id, schedule.termId, id);
+                    await refreshAll();
+                    if (targetBlock) {
+                      showUndo({
+                        id: Date.now(),
+                        label: `已隐藏「${targetBlock.title}」占位`,
+                        watchlistId: detail.id,
+                        termId: schedule.termId,
+                        kind: "block",
+                        block: targetBlock,
+                      });
+                    }
+                  } catch (e) {
+                    setBanner({ tone: "bad", text: extractErrorMessage(e) });
+                  }
+                }}
+                onBrowseSlot={(day, period, block) => {
                   setToolsTab("smart_pick");
-                  setToolsCategory("");
-                  setToolsSlotFilter({ day, period });
+                  setToolsCategory(block?.codePrefix ? "__PE__" : "");
+                  setToolsSlotFilter({ day, period, endPeriod: block?.endPeriod, initialQuery: block?.codePrefix });
                   setToolsOpen(true);
                 }}
                 onCompareCourses={onCompareCourses}
@@ -1404,8 +1610,9 @@ export function WatchlistPage({
                 initialTab={importInitialTab}
                 isOnboarding={isOnboardingImport}
                 hasJcourseKey={hasJcourseKey}
-                onImported={async (addedCodes, autoSync, source) => {
-                  const importedWatchlistId = activeWatchlistId;
+                onImported={async (addedCodes, autoSync, source, importedWatchlistId = activeWatchlistId) => {
+                  setViewMode("grid");
+                  setOnlyPicked(false);
                   setImportTip(null);
                   // Only suppress automatic rating recovery when the user explicitly opted out.
                   if (!autoSync) {
@@ -1417,8 +1624,28 @@ export function WatchlistPage({
                     });
                   }
                   await refreshAll();
-                  if (hasJcourseKey && autoSync && addedCodes.length > 0) {
-                    runSyncCodes(addedCodes, false);
+                  if (source === "paste" || source === "jw") {
+                    const nextBanner = {
+                      tone: "ok" as const,
+                      text:
+                        importedWatchlistId !== activeWatchlistId
+                          ? `已新建教务课表方案（${addedCodes.length} 门课）— 点课卡挑老师、点空白格找通识。`
+                          : addedCodes.length > 0
+                            ? `已同步教务课表（新增 ${addedCodes.length} 门课）— 点课卡挑老师，原有选课与排序已保留。`
+                            : "已无损校准当前方案的推荐班次，原有已选老师、通识课与排序均已保留。",
+                    };
+                    if (importedWatchlistId !== activeWatchlistId) {
+                      pendingBannerRef.current = { id: importedWatchlistId, banner: nextBanner };
+                    } else {
+                      setBanner(nextBanner);
+                    }
+                  }
+                  const shouldSync = hasJcourseKey && autoSync && addedCodes.length > 0;
+                  if (importedWatchlistId !== activeWatchlistId) {
+                    if (shouldSync) pendingImportSync.current = { id: importedWatchlistId, codes: addedCodes };
+                    onSelectPlan(importedWatchlistId);
+                  } else if (shouldSync) {
+                    void runSyncCodes(addedCodes, false);
                   }
                   if (source === "catalog" && addedCodes.length > 0) {
                     setPendingAutoReviewTarget(importedWatchlistId);
@@ -1480,6 +1707,32 @@ export function WatchlistPage({
                 onOpenTeacher={onOpenTeacher}
               />
             </LazyOverlay>
+          )}
+          {undoToast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100vw-1.5rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-border bg-foreground px-3.5 py-2 text-xs text-background shadow-xl lg:bottom-5"
+            >
+              <span className="min-w-0 truncate">{undoToast.label}</span>
+              <button
+                type="button"
+                disabled={undoBusy}
+                onClick={() => void handleUndoToast()}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-background/15 px-2.5 py-1 font-semibold text-background hover:bg-background/25 disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3 shrink-0" />
+                撤销
+              </button>
+              <button
+                type="button"
+                aria-label="关闭撤销提示"
+                onClick={dismissUndo}
+                className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </>
       )}

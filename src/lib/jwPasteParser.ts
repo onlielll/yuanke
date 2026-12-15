@@ -1,0 +1,362 @@
+import type { BlockPlaceholder, CatalogLesson, JwCourse, JwImportPreview, JwSelection, WatchlistSchedulePayload } from "../types/ipc.ts";
+import { parseWeekMask } from "./catalogParser.ts";
+import { previewExtractCourseCodes } from "./courseParser.ts";
+
+interface Meeting {
+  day: number;
+  startPeriod: number;
+  endPeriod: number;
+  rawWeeks: string;
+  weekMask: number;
+}
+interface Item {
+  jxbId: string;
+  jxbmc: string;
+  courseName: string;
+  courseInternalId?: string;
+  kklxdm?: string;
+  meetings: Meeting[];
+  statusLabel?: string;
+}
+interface Timetable {
+  kind: "timetable";
+  source: JwImportPreview["source"];
+  termId: string;
+  phase: string;
+  entries: Item[];
+  selected: Item[];
+  blocks: BlockPlaceholder[];
+  isPartialCopy: boolean;
+  partialReason: string;
+}
+
+interface Fragment {
+  tag: string;
+  attrs: Record<string, string>;
+  parent?: Fragment;
+  text: string;
+  hidden?: boolean;
+}
+
+const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function decode(value: string) {
+  return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (_, key: string) => {
+    const named = entities[key.toLowerCase()];
+    if (named !== undefined) return named;
+    if (key.startsWith("#")) {
+      const n = Number(key.slice(1).replace(/^x/i, "0x"));
+      if (Number.isInteger(n) && n >= 0 && n <= 0x10ffff) return String.fromCodePoint(n);
+    }
+    return "";
+  });
+}
+
+// DOMParser can fetch subresources even in an inert document. Rebuild only
+// structural divs and numeric references. No input attribute reaches the DOM.
+function fragments(html: string) {
+  const root: Fragment = { tag: "", attrs: {}, text: "" };
+  const nodes = [root];
+  const stack = [root];
+  const markup: string[] = [];
+  const browser = typeof DOMParser !== "undefined";
+  const tokens = /<!--[\s\S]*?-->|<\/?[a-zA-Z][\w:-]*(?:"[^"]*"|'[^']*'|[^"'<>])*>|[^<]+|</g;
+  const withoutScripts = html.replace(/<(script|style|textarea|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+  for (const [token] of withoutScripts.matchAll(tokens)) {
+    if (token.startsWith("<!--")) continue;
+    const parent = stack.at(-1)!;
+    const tag = token.match(/^<\/?([\w:-]+)/)?.[1].toLowerCase();
+    if (!tag) {
+      if (!parent.hidden) {
+        if (browser) markup.push(token === "<" ? "&lt;" : token);
+        else parent.text += decode(token);
+      }
+      continue;
+    }
+    if (token.startsWith("</")) {
+      let i = stack.length - 1;
+      while (i && stack[i].tag !== tag) i--;
+      if (i) while (stack.length > i) {
+        const node = stack.pop()!;
+        if (browser) markup.push("</div>");
+        else node.parent!.text += node.text;
+      }
+      continue;
+    }
+    if (tag === "br") {
+      if (!parent.hidden) {
+        if (browser) markup.push(" ");
+        else parent.text += "\n";
+      }
+      continue;
+    }
+    if (/^(input|img|meta|link|base|hr|source|embed|area|col|param|track|wbr)$/.test(tag)) continue;
+    const attrs: Record<string, string> = Object.create(null);
+    for (const [, name, a, b, c] of token.matchAll(/\s+([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      if (/^(id|class|title|rowspan|hidden|style|right_jxb_id|jxbmc|data-(xqj|djj|jxb_id|bklx_id|kch_id|kklxdm|jxbmc))$/i.test(name))
+        attrs[name.toLowerCase()] = decode(a ?? b ?? c ?? "").trim();
+    }
+    const hidden = parent.hidden || /^(script|style|textarea|select|template|noscript|iframe|object)$/.test(tag)
+      || "hidden" in attrs || (!!attrs.style && /display\s*:\s*none|visibility\s*:\s*hidden/i.test(attrs.style));
+    const node: Fragment = { tag, attrs, parent, text: "", hidden };
+    if (!hidden) nodes.push(node);
+    if (browser) markup.push(hidden ? "<div>" : `<div data-i="${nodes.length - 1}">`);
+    stack.push(node);
+  }
+  if (browser) {
+    const doc = new DOMParser().parseFromString(markup.join(""), "text/html");
+    root.text = doc.body.textContent ?? "";
+    for (const el of doc.querySelectorAll("[data-i]")) nodes[Number(el.getAttribute("data-i"))].text = el.textContent ?? "";
+  } else {
+    while (stack.length > 1) {
+      const node = stack.pop()!;
+      node.parent!.text += node.text;
+    }
+  }
+  return nodes;
+}
+
+function closest(node: Fragment | undefined, test: (n: Fragment) => boolean): Fragment | undefined {
+  while (node && !test(node)) node = node.parent;
+  return node;
+}
+const has = (n: Fragment, cls: string) => n.attrs.class?.split(/\s+/).includes(cls);
+const section = /\((\d{4}-\d{4})-([123])\)-[\w]+-[\w]+/;
+const weeks = /(?:第?\d{1,2}(?:[-~至]\d{1,2})?周(?:[(（][单双]周?[)）])?[,，、]?)+/;
+function meeting(n: Fragment) {
+  const cell = closest(n, x => x.tag === "td" || !!x.attrs["data-xqj"])?.attrs ?? {};
+  const coords = cell.id?.match(/^([1-7])[-_](\d+)$/);
+  const period = n.text.match(/第?(\d{1,2})(?:[-~至](\d{1,2}))?节/);
+  const day = Number(cell["data-xqj"] || coords?.[1]) || " 一二三四五六日".indexOf(n.text.match(/星期([一二三四五六日])/)?.[1] ?? "");
+  const startPeriod = Number(period?.[1] || cell["data-djj"] || coords?.[2]);
+  const endPeriod = period ? Number(period[2] ?? period[1]) : startPeriod + Number(cell.rowspan || 1) - 1;
+  const rawWeeks = n.text.replace(/\s/g, "").match(weeks)?.[0] ?? "";
+  if (!(day >= 1 && day <= 7 && startPeriod >= 1 && endPeriod >= startPeriod && endPeriod <= 14)) return [];
+  return [{ day, startPeriod, endPeriod, rawWeeks, weekMask: parseWeekMask(rawWeeks.normalize("NFKC")) ?? 0xffff }];
+}
+
+export function parseJwPaste(html: string, plainText: string, fallbackTerm = ""): Timetable |
+  { kind: "codes"; codes: string[] } | { kind: "plain_text_stripped"; message: string } {
+  return parseFragments(fragments(html), plainText, fallbackTerm);
+}
+
+type StructuredRow = Record<string, unknown>;
+function record(value: unknown): value is StructuredRow {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseJwStructuredExtract(structuredJson: string, fallbackTerm = ""): Timetable | null {
+  if (typeof structuredJson !== "string" || new TextEncoder().encode(structuredJson).length > 48 * 1024) return null;
+  let data: unknown;
+  try { data = JSON.parse(structuredJson); } catch { return null; }
+  if (!record(data)) return null;
+  const recommended = data.source === "recommended_selection_grid";
+  if (!recommended && data.source !== "personal_timetable") return null;
+  const rows = recommended ? data.links : data.personal;
+  const sidebar = recommended ? data.sidebar ?? [] : [];
+  if (!Array.isArray(rows) || !rows.length || !Array.isArray(sidebar)) return null;
+  if (data.headerText != null && typeof data.headerText !== "string") return null;
+  const root: Fragment = { tag: "", attrs: {}, text: data.headerText ?? "" };
+  const nodes = [root];
+  const table = recommended && data.hasTable === true;
+  if (table) {
+    const parent = { tag: "table", attrs: { id: "tjkbtable" }, text: "" };
+    nodes.push(parent, { tag: "tr", attrs: {}, text: "", parent });
+  }
+  // Use the same inert fragment representation as paste. No JSON field becomes HTML.
+  for (const row of rows) {
+    if (!record(row) || typeof row.text !== "string" ||
+        ![row.jxbId, row.kchId, row.kklxdm, row.bklxId, row.title, row.jxbmc].every(v => v == null || typeof v === "string")) return null;
+    const { day = 0, startPeriod = 0, endPeriod = startPeriod } = row;
+    if (typeof day !== "number" || typeof startPeriod !== "number" || typeof endPeriod !== "number" ||
+        ![day, startPeriod, endPeriod].every(Number.isInteger) || day < 0 || day > 7 ||
+        startPeriod < 0 || endPeriod < startPeriod || endPeriod > 14) return null;
+    const parent: Fragment = { tag: "td", text: "", attrs: {
+      "data-xqj": String(day), "data-djj": String(startPeriod), rowspan: String(endPeriod - startPeriod + 1),
+    } };
+    nodes.push(parent);
+    if (recommended) {
+      if (!row.jxbId && !row.bklxId && !row.text.includes("板块")) return null;
+      const attrs: Record<string, string> = { class: "link-kc" };
+      for (const [key, value] of Object.entries({ jxb_id: row.jxbId, kch_id: row.kchId, kklxdm: row.kklxdm, bklx_id: row.bklxId })) {
+        if (typeof value === "string") attrs["data-" + key] = value;
+      }
+      nodes.push({ tag: "a", attrs, text: row.text, parent });
+    } else {
+      const item = { tag: "div", attrs: { class: "timetable_con", jxbmc: String(row.jxbmc ?? "") }, text: row.text, parent };
+      nodes.push(item, { tag: "span", attrs: { class: "title" }, text: String(row.title ?? ""), parent: item });
+    }
+  }
+  for (const row of sidebar) {
+    if (!record(row) || ![row.jxbId, row.jxbmc, row.status].every(v => v == null || typeof v === "string") ||
+        !(row.jxbId || row.jxbmc)) return null;
+    nodes.push({ tag: "li", attrs: { right_jxb_id: String(row.jxbId ?? ""), jxbmc: String(row.jxbmc ?? "") },
+      text: String(row.status || "已选") });
+  }
+  const result = parseFragments(nodes, "", fallbackTerm, data.hasWeekdayHeaders === true);
+  return result.kind === "timetable" && result.source === data.source ? result : null;
+}
+
+function parseFragments(nodes: Fragment[], plainText: string, fallbackTerm: string, weekdays = false): ReturnType<typeof parseJwPaste> {
+  const text = nodes[0].text;
+  const links = nodes.filter(n => n.tag === "a" && has(n, "link-kc"));
+  const table = nodes.find(n => n.attrs.id === "tjkbtable");
+  const recommended = links.some(n => n.attrs["data-jxb_id"] || n.attrs["data-bklx_id"] && n.attrs["data-bklx_id"] !== "0")
+    || !!table && links.some(n => n.text.includes("板块"));
+  const personal = nodes.filter(n => has(n, "timetable_con"));
+  const fullName = (n: Fragment) => [n.attrs["data-jxbmc"], n.attrs.jxbmc, n.attrs.title, n.text]
+    .map(v => v?.match(section)?.[0]).find(Boolean) ?? "";
+  const named = nodes.filter(n => fullName(n));
+  const parents = new Set(named.map(n => n.parent));
+  const leafNames = named.filter(n => !parents.has(n));
+  if (!recommended && !personal.length && !named.length) {
+    const codes = previewExtractCourseCodes(plainText);
+    if (!codes.length && /星期[一二三四五六日]|\d+[-~]\d+周|板块|试选|海选|本学期选课要求/.test(plainText))
+      return { kind: "plain_text_stripped", message: "检测到粘贴的是纯文本，班次信息已丢失。请直接在教务推荐课表网页按 Ctrl/Cmd+A 全选、Ctrl/Cmd+C 复制后直接粘贴到这里（不要经记事本或微信中转）；若浏览器不支持，请切到「按专业载入」。" };
+    return { kind: "codes", codes };
+  }
+  const header = text.match(/(\d{4})\s*[-–—]\s*(\d{4})\s*(?:学年[度]?)?\s*第?\s*([123一二三])\s*学期/);
+  const shortHeader = text.match(/\b(20\d{2})-(20\d{2})-([123])\b/);
+  const nameTerm = named.length && fullName(named[0]).match(section);
+  const idTerm = links.map(n => n.attrs["data-jxb_id"]?.match(/^(20\d{2})(20\d{2})0([123])[A-Z]/i)).find(Boolean);
+  const termId = header ? `${header[1]}-${header[2]}_${Number(header[3]) || " 一二三".indexOf(header[3])}`
+    : shortHeader ? `${shortHeader[1]}-${shortHeader[2]}_${shortHeader[3]}`
+    : nameTerm ? `${nameTerm[1]}_${nameTerm[2]}`
+    : idTerm ? `${idTerm[1]}-${idTerm[2]}_${idTerm[3]}`
+    : fallbackTerm;
+  const phase = text.match(/试选|海选|抢选|补退选|补选|退选|初选/)?.[0] ?? "";
+  const entries = new Map<string, Item>();
+  const selected = new Map<string, Item>();
+  const blocks = new Map<string, BlockPlaceholder>();
+  const reasons: string[] = [];
+  if (recommended) {
+    if (table?.tag !== "table" || !nodes.some(n => n.tag === "tr" && closest(n, p => p === table))) reasons.push("缺少完整表格");
+    const hasPageHeader = Boolean(header || shortHeader || /本学期选课要求|剩余\s*\d+\s*小时/.test(text));
+    if (!hasPageHeader) reasons.push("缺少学期页头");
+    const days = new Set(nodes.filter(n => n.tag === "td").map(n => n.attrs["data-xqj"]));
+    const hasWeekdayHeaders = weekdays || ["星期一", "星期二", "星期三", "星期四", "星期五"].every(d => text.includes(d));
+    const hasWeekdayCells = ["1", "2", "3", "4", "5"].every(d => days.has(d));
+    if (!hasWeekdayHeaders && !hasWeekdayCells) reasons.push("星期列不全");
+    for (const n of links) {
+      const a = n.attrs;
+      const jxbId = a["data-jxb_id"] ?? "";
+      const courseName = n.text.trim()
+        .replace(/(?:[（(]第?[\d\s,，、至~周-]+[周节](?:[（(][单双]周?[)）])?[)）]\s*)+$/, "")
+        .replace(/<板块>/g, "").trim();
+      const meetings = meeting(n);
+      if (a["data-bklx_id"] && a["data-bklx_id"] !== "0" || n.text.includes("<板块>") || courseName.endsWith("板块")) {
+        const pe = courseName.normalize("NFKC").match(/体育\s*\(?([1-4])/);
+        for (const { rawWeeks, ...slot } of meetings) {
+          const id = `${courseName}:${slot.day}:${slot.startPeriod}`;
+          blocks.set(id, { id, title: courseName, codePrefix: pe ? "PE00" + pe[1] : "", weeksText: rawWeeks, ...slot });
+        }
+        if (!meetings.length) reasons.push("板块缺少时段");
+        continue;
+      }
+      const key = jxbId || String(entries.size);
+      const entry = entries.get(key) ?? { jxbId, courseName, jxbmc: fullName(n), courseInternalId: a["data-kch_id"], kklxdm: a["data-kklxdm"], meetings: [] as Meeting[] };
+      entry.meetings.push(...meetings);
+      entries.set(key, entry);
+    }
+  }
+  const side = nodes.filter(n => (n.attrs.right_jxb_id || n.attrs["data-jxb_id"]) && !has(n, "link-kc"));
+  const stateText = /待筛选|已选上|已选中?|未选上?|已退|落选|选上/;
+  const ignoredState = /未选|已退|落选/;
+
+  const rows = recommended ? [...side, ...leafNames] : personal.length ? personal : leafNames;
+  for (const n of rows) {
+    if (recommended && closest(n, x => x === table || has(x, "link-kc"))) continue;
+    // A personal timetable row can contain several independent weekday cells.
+    // Only associate sibling status fields inside a single sidebar record.
+    const row = recommended
+      ? closest(n, x => /^(tr|li)$/.test(x.tag))
+        ?? closest(n, x => stateText.test(x.text) && !x.text.includes("选课信息") &&
+          (x.tag === "div" || !!x.attrs.right_jxb_id || !!x.attrs["data-jxb_id"]))
+        ?? closest(n, x => !!x.attrs.right_jxb_id || !!x.attrs["data-jxb_id"]) ?? n
+      : n;
+    const idNode = side.includes(n) ? n : side.find(x => closest(x, p => p === row));
+    const jxbId = idNode?.attrs.right_jxb_id || idNode?.attrs["data-jxb_id"] || "";
+    const jxbmc = fullName(n) || fullName(row) || fullName(leafNames.find(x => closest(x, p => p === row)) ?? n);
+    const status = row.text.match(stateText)?.[0];
+    if (recommended && (!status && !idNode?.attrs.right_jxb_id && !/选课信息|已选/.test(text) || ignoredState.test(status ?? ""))) continue;
+    const title = nodes.find(x => has(x, "title") && closest(x, p => p === row));
+    const courseName = title?.text.replace(/[◇◆]/g, "").trim() ?? "";
+    const key = jxbId || jxbmc || `missing-${selected.size}`;
+    if (recommended && selected.has(key)) continue;
+    const item = selected.get(key) ?? { jxbId, jxbmc, courseName, meetings: [] as Meeting[], statusLabel: status ?? "已选" };
+    item.meetings.push(...meeting(n));
+    selected.set(key, item);
+    if (!recommended) entries.set(key, item);
+  }
+  return { kind: "timetable", source: recommended ? "recommended_selection_grid" : "personal_timetable",
+    termId, phase, entries: [...entries.values()], selected: [...selected.values()], blocks: [...blocks.values()],
+    isPartialCopy: !!reasons.length, partialReason: [...new Set(reasons)].join("、") };
+}
+
+export function matchJwPasteWithCatalog(parsed: Timetable, lessons: CatalogLesson[], current?: WatchlistSchedulePayload): JwImportPreview {
+  const termId = parsed.termId || current?.termId || lessons[0]?.termId || "";
+  const byId = new Map<string, CatalogLesson>();
+  const byName = new Map<string, CatalogLesson | null>();
+  for (const lesson of lessons) {
+    if (lesson.termId !== termId) continue;
+    byId.set(lesson.jxbId, lesson);
+    if (lesson.jxbmc) byName.set(lesson.jxbmc, byName.has(lesson.jxbmc) ? null : lesson);
+  }
+  const courses = new Map<string, JwCourse>();
+  const selected = new Map<string, JwSelection>();
+  const unmatched = new Set<string>();
+  const seen = new Set<string>();
+  for (const item of new Set([...parsed.entries, ...parsed.selected])) {
+    const lesson = byId.get(item.jxbId) ?? byName.get(item.jxbmc);
+    if (!lesson) {
+      unmatched.add([item.courseName, item.jxbId, item.jxbmc].filter(Boolean).join(" ") || "缺少教学班名称");
+      continue;
+    }
+    const { code, jxbId } = lesson;
+    const course = courses.get(code) ?? { code, courseName: lesson.name, recommendedJxbIds: [] as string[], matchedLessonCount: 0 };
+    if (!seen.has(jxbId)) course.matchedLessonCount++;
+    seen.add(jxbId);
+    if (item.statusLabel) selected.set(jxbId, { code, jxbId, statusLabel: item.statusLabel });
+    else if (!course.recommendedJxbIds.includes(jxbId)) course.recommendedJxbIds.push(jxbId);
+    courses.set(code, course);
+  }
+  const existing = new Map(current?.entries.map(e => [e.code, e.pickedJxbId]));
+  const courseNamesByCode: Record<string, string> = {};
+  for (const e of current?.entries ?? []) {
+    if (e.courseName) courseNamesByCode[e.code] = e.courseName;
+  }
+  for (const c of courses.values()) {
+    if (c.courseName) courseNamesByCode[c.code] = c.courseName;
+  }
+  const matchedCourses = [...courses.values()];
+  const selectedFromJw = [...selected.values()];
+  const toCalibrateCourses = matchedCourses.filter(c => existing.has(c.code) && c.recommendedJxbIds.length);
+  return {
+    termId, termLabel: termId ? termId.replace("_", " 第") + "学期" : "当前学期", phase: parsed.phase, source: parsed.source,
+    sourceLabel: parsed.source === "personal_timetable" ? "个人课表" : "推荐课表",
+    isPartialCopy: parsed.isPartialCopy, partialReason: parsed.partialReason,
+    blocks: parsed.blocks, matchedCourses, selectedFromJw, unmatchedItems: [...unmatched],
+    toAddCourses: matchedCourses.filter(c => !existing.has(c.code)), toCalibrateCourses,
+    keptExistingCourses: [...existing.keys()].filter(code => !courses.has(code)),
+    outOfRecommendationPicks: toCalibrateCourses.filter(c => existing.get(c.code) && !c.recommendedJxbIds.includes(existing.get(c.code)!)).map(c => c.code),
+    autoPickPreview: selectedFromJw.filter((s, i) => !existing.get(s.code) && selectedFromJw.findIndex(x => x.code === s.code) === i),
+    preservedPicks: selectedFromJw.filter(s => existing.get(s.code) && existing.get(s.code) !== s.jxbId).map(s => s.code),
+    courseNamesByCode,
+  };
+}
+
+export function jwPlanName(preview: JwImportPreview, plans: { name: string }[]) {
+  const base = `教务${preview.sourceLabel}（${preview.termLabel}）`;
+  let name = base;
+  for (let i = 2; plans.some(p => p.name === name); i++) name = base + " " + i;
+  return name;
+}
+
+export function mergeJwBlocks(old: BlockPlaceholder[] = [], incoming: BlockPlaceholder[]) {
+  const result = [...old];
+  for (const block of incoming) {
+    const index = result.findIndex(b => b.id === block.id || b.title === block.title && b.day === block.day && b.startPeriod === block.startPeriod);
+    if (index < 0) result.push(block);
+    else result[index] = block;
+  }
+  return result;
+}

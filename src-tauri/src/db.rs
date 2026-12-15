@@ -581,8 +581,17 @@ impl Db {
     }
 
     pub fn add_codes(&mut self, id: &str, codes: &[String]) -> Result<WatchlistDetail> {
+        self.add_codes_with_notes(id, codes, None)
+    }
+
+    pub fn add_codes_with_notes(
+        &mut self,
+        id: &str,
+        codes: &[String],
+        notes: Option<&BTreeMap<String, String>>,
+    ) -> Result<WatchlistDetail> {
         let tx = self.connection.transaction()?;
-        insert_codes(&tx, id, codes)?;
+        insert_codes_with_notes(&tx, id, codes, notes)?;
         tx.commit()?;
         self.watchlist_detail(id)
     }
@@ -1526,15 +1535,25 @@ fn bind_watchlist_term(
 }
 
 fn insert_codes(tx: &Transaction<'_>, id: &str, codes: &[String]) -> Result<()> {
+    insert_codes_with_notes(tx, id, codes, None)
+}
+
+fn insert_codes_with_notes(
+    tx: &Transaction<'_>,
+    id: &str,
+    codes: &[String],
+    notes: Option<&BTreeMap<String, String>>,
+) -> Result<()> {
     require_watchlist(tx, id)?;
     let timestamp = now();
     let mut insert = tx.prepare_cached(
-        "INSERT INTO watchlist_codes (watchlist_id,code,added_at) VALUES (?1,?2,?3)
+        "INSERT INTO watchlist_codes (watchlist_id,code,added_at,note) VALUES (?1,?2,?3,?4)
          ON CONFLICT(watchlist_id,code) DO NOTHING",
     )?;
     let mut changed = 0;
     for code in codes {
-        changed += insert.execute(params![id, code, timestamp])?;
+        let note = notes.and_then(|m| m.get(code)).map_or("", String::as_str);
+        changed += insert.execute(params![id, code, timestamp, note])?;
     }
     if changed > 0 {
         touch_watchlist(tx, id, &timestamp)?;
@@ -1860,6 +1879,18 @@ mod tests {
             }],
             ..CatalogLesson::default()
         }
+    }
+
+    #[test]
+    fn restores_notes_only_on_new_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.create_watchlist("恢复").unwrap().id;
+        let codes = ["CS1501".to_string()];
+        let notes = BTreeMap::from([(codes[0].clone(), "原备注".to_string())]);
+        db.add_codes_with_notes(&id, &codes, Some(&notes)).unwrap();
+        let detail = db.add_codes(&id, &codes).unwrap();
+        assert_eq!(detail.groups[0].note, "原备注");
     }
 
     #[test]

@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { ActionTooltip, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/tauri";
-import { buildScheduleGridBlocks, courseColorMap } from "@/lib/timetable";
+import { buildScheduleGridBlocks, courseColorMap, weekScopeLabel, type WeekScope } from "@/lib/timetable";
 import { checkWebVersion, isChunkLoadError, notifyWebUpdateAvailable } from "@/lib/webVersionCheck";
 import { cn } from "@/lib/utils";
 import type { WatchlistSchedulePayload } from "@/types/ipc";
@@ -31,6 +31,7 @@ export function TimetableExportButtons({
   plan,
   schedule,
   onlyPicked = false,
+  weekScope = "all",
   canExportExcel,
   onOpenExcel,
   canExportAiPack = false,
@@ -39,6 +40,7 @@ export function TimetableExportButtons({
   plan: string;
   schedule: WatchlistSchedulePayload | null;
   onlyPicked?: boolean;
+  weekScope?: WeekScope;
   canExportExcel: boolean;
   onOpenExcel: () => void;
   canExportAiPack?: boolean;
@@ -122,10 +124,10 @@ export function TimetableExportButtons({
       let note = "";
       if (format !== "ics") {
         const { timetableImage, timetableWallpaperImage } = await import("@/lib/timetableImageExport");
-        const blocks = buildScheduleGridBlocks(schedule, undefined, { onlyPicked });
+        const blocks = buildScheduleGridBlocks(schedule, undefined, { onlyPicked, weekScope });
         const colors = courseColorMap(schedule.entries);
         const render = format === "wallpaper" ? timetableWallpaperImage : timetableImage;
-        blob = await render(plan, schedule.termId, schedule.entries, blocks, colors);
+        blob = await render(plan, schedule.termId, schedule.entries, blocks, colors, weekScope);
       } else {
         const { buildCalendar, isTermMonday } = await import("@/lib/icsExport");
         if (!schedule.entries.some((entry) => entry.offeredClasses.some((c) => c.picked))) {
@@ -161,9 +163,11 @@ export function TimetableExportButtons({
         }
       }
       const { saveTimetable } = await import("@/lib/saveTimetable");
+      const scopeTag = format !== "ics" ? weekScopeLabel(weekScope) : "";
+      const baseName = scopeTag ? `${plan}-${scopeTag}` : plan;
       const saved = format === "wallpaper"
-        ? await saveTimetable(`${plan}-手机壁纸`, "png", blob)
-        : await saveTimetable(plan, format, blob);
+        ? await saveTimetable(`${baseName}-手机壁纸`, "png", blob)
+        : await saveTimetable(baseName, format, blob);
       if (saved) {
         setAskDate(false);
         setMessage({

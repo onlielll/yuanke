@@ -224,6 +224,17 @@ export function timePattern(c: OfferedClassView) {
     `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|");
 }
 
+export function ownMajorClasses(entry: ScheduleCourseEntry, group: string, timed = false) {
+  const pool = timed ? entry.offeredClasses.filter(c => c.lesson.timeSlots.length) : entry.offeredClasses;
+  return scopedClasses(pool, entry.recommendedJxbIds, group, c => c.lesson);
+}
+
+export function scopedClasses<T>(pool: T[], ids: string[] | undefined, group: string, lesson: (item: T) => CatalogLesson) {
+  if (ids?.length) return pool.filter(c => ids.includes(lesson(c).jxbId));
+  const own = group ? pool.filter(c => lessonMatchesGroup(lesson(c).jxbzc, group)) : [];
+  return own.length ? own : pool;
+}
+
 export function lessonMatchesGroup(jxbzc: string, groupName: string): boolean {
   const target = groupName.trim();
   if (!target || !jxbzc) return false;
@@ -255,12 +266,7 @@ export function effectiveConflictsForClass(
       }
       continue;
     }
-    const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-    if (!withSlots.length) continue;
-    const groupClasses = targetGroup
-      ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
-      : [];
-    const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+    const pool = ownMajorClasses(entry, targetGroup, true);
     const patterns = new Set(pool.map(timePattern));
     if (patterns.size === 1 && lessonConflictsWithSlots(lesson, pool[0].lesson.timeSlots)) {
       conflicts.push(`${entry.code} ${pool[0].lesson.name || entry.courseName || ""}`.trim());
@@ -279,12 +285,8 @@ export function collectOccupiedSlots(entries: ScheduleCourseEntry[], groupName?:
       continue;
     }
     // Also treat fixed single-slot required courses (scoped to own major when groupName is set) as occupied
-    const withSlots = entry.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-    if (withSlots.length > 0) {
-      const groupClasses = targetGroup
-        ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
-        : [];
-      const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+    const pool = ownMajorClasses(entry, targetGroup, true);
+    if (pool.length > 0) {
       const patterns = new Set(pool.map(timePattern));
       if (patterns.size === 1) {
         result.push(...pool[0].lesson.timeSlots);
@@ -397,12 +399,8 @@ export function generateAutoSchedules(
       addSlotsToBoard(board, picked.lesson.timeSlots);
       continue;
     }
-    const withSlots = e.offeredClasses.filter((c) => c.lesson.timeSlots.length > 0);
-    if (withSlots.length > 0) {
-      const groupClasses = targetGroup
-        ? withSlots.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
-        : [];
-      const pool = groupClasses.length > 0 ? groupClasses : withSlots;
+    const pool = ownMajorClasses(e, targetGroup, true);
+    if (pool.length > 0) {
       const patterns = new Set(pool.map(timePattern));
       if (patterns.size === 1) {
         addSlotsToBoard(board, pool[0].lesson.timeSlots);
@@ -413,10 +411,7 @@ export function generateAutoSchedules(
   const activeEntries = entries
     .filter((e) => selectedCodes.has(e.code) && e.offeredClasses.length > 0)
     .map((e) => {
-      const groupClasses = targetGroup
-        ? e.offeredClasses.filter((c) => lessonMatchesGroup(c.lesson.jxbzc, targetGroup))
-        : [];
-      const candidatePool = groupClasses.length > 0 ? groupClasses : e.offeredClasses;
+      const candidatePool = ownMajorClasses(e, targetGroup);
       const viable = candidatePool.filter(
         (c) => !(excludeUnknown && !c.lesson.timeSlots.length) &&
           !(avoidEvening && c.lesson.timeSlots.some(s => s.endPeriod >= 11)) &&

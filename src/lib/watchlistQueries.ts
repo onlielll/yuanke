@@ -70,7 +70,7 @@ export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKe
   const scheduleQuery = useQuery({
     queryKey: ["watchlist-schedule", plan?.id, term],
     queryFn: () => api.getWatchlistSchedule(plan!.id, term || null),
-    enabled: !!plan?.codeCount && (!term || !catalogQuery.isPending),
+    enabled: !!plan && (!plan.codeCount ? !!term : !term || !catalogQuery.isPending),
   });
   const schedule = scheduleQuery.data;
 

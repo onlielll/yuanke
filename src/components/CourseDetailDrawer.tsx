@@ -803,11 +803,16 @@ export function CourseDetailDrawer({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <Card className="p-4">
                   <div className="mb-3 flex items-baseline gap-2.5">
-                    <RatingBadge
-                      score={data.course.rating.score}
-                      count={data.course.rating.count}
-                      size="lg"
-                    />
+                    <span
+                      title="选课社区贝叶斯加权分：评价较少时会向全站均值收敛，算术均分见右侧"
+                      className="cursor-help"
+                    >
+                      <RatingBadge
+                        score={data.course.rating.score}
+                        count={data.course.rating.count}
+                        size="lg"
+                      />
+                    </span>
                     <div>
                       <div className="text-xs font-medium text-foreground">
                         均分 {data.course.rating.count > 0 ? data.course.rating.avg.toFixed(2) : "—"}
@@ -818,7 +823,7 @@ export function CourseDetailDrawer({
                       </div>
                     </div>
                   </div>
-                  <RatingDistributionBars rating={data.course.rating} />
+                  <RatingDistributionBars rating={data.course.rating} reviews={loadedReviews} />
                 </Card>
 
                 <Card className="p-4">

@@ -688,9 +688,13 @@ pub async fn add_codes_to_watchlist(
     state: AppStateRef<'_>,
     watchlist_id: String,
     codes: Vec<String>,
+    notes: Option<BTreeMap<String, String>>,
 ) -> Result<WatchlistDetail, String> {
     let codes = cleaned_codes(codes)?.into_iter().collect::<Vec<_>>();
-    Ok(state.db(|db| db.add_codes(&watchlist_id, &codes))?)
+    Ok(state.db(|db| match notes.as_ref() {
+        Some(notes) => db.add_codes_with_notes(&watchlist_id, &codes, Some(notes)),
+        None => db.add_codes(&watchlist_id, &codes),
+    })?)
 }
 
 #[tauri::command]

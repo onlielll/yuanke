@@ -1,3 +1,4 @@
+import type { BlockPlaceholder } from "@/types/ipc";
 import React from "react";
 import { createPortal } from "react-dom";
 import {
@@ -30,6 +31,9 @@ import {
   conflictsWithHoveredBlock,
   conflictsWithHoveredStack,
   parityBadge,
+  placeholderMatchesWeekScope,
+  weekScopeLabel,
+  type WeekScope,
   type ConflictStack,
   type DayRenderItem,
   type GridBlock,
@@ -82,6 +86,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   loadingRatingCode = null,
   onlyPicked = false,
   onToggleOnlyPicked,
+  weekScope = "all",
+  onChangeWeekScope,
   guideOpen = false,
   guideRequestSeq = 0,
   overlapGroups = [],
@@ -93,6 +99,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   onOpenCourse,
   onOpenTeacher,
   onRequestRating,
+  onRemoveBlock,
   onBrowseSlot,
   onCompareCourses,
   onRemoveCode,
@@ -104,6 +111,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   loadingRatingCode?: string | null;
   onlyPicked?: boolean;
   onToggleOnlyPicked?: (value: boolean) => void;
+  weekScope?: WeekScope;
+  onChangeWeekScope?: (scope: WeekScope) => void;
   guideOpen?: boolean;
   guideRequestSeq?: number;
   overlapGroups?: ReviewOverlapGroup[];
@@ -115,7 +124,8 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   onOpenCourse: (courseId: number) => void;
   onOpenTeacher?: (name: string, teacherId?: number | null, department?: string | null) => void;
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
-  onBrowseSlot?: (day: number, period: number) => void;
+  onRemoveBlock?: (id: string) => void;
+  onBrowseSlot?: (day: number, period: number, block?: BlockPlaceholder) => void;
   onCompareCourses: (courses: CourseItem[]) => void;
   onRemoveCode: (code: string) => Promise<void>;
   onRemoveCodes?: (codes: string[]) => Promise<void>;
@@ -176,10 +186,89 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
 
   const hoveredCardJxbId = hoveredTarget?.source === "card" ? hoveredTarget.jxbId : null;
 
+  const placeholders = React.useMemo(
+    () =>
+      onlyPicked
+        ? []
+        : (schedule.blockPlaceholders ?? []).filter(
+            (block) =>
+              placeholderMatchesWeekScope(block, weekScope) &&
+              (!block.codePrefix ||
+                !schedule.entries.some((e) => e.pickedJxbId && e.code.startsWith(block.codePrefix)))
+          ),
+    [schedule, onlyPicked, weekScope]
+  );
+
+  const creditSummary = React.useMemo(() => {
+    let picked = 0;
+    let total = 0;
+    let pickedCount = 0;
+    for (const entry of schedule.entries) {
+      const credit = entry.credit || entry.offeredClasses[0]?.lesson.credit || 0;
+      total += credit;
+      if (entry.pickedJxbId) {
+        picked += credit;
+        pickedCount += 1;
+      }
+    }
+    const fmt = (n: number) => Number(n.toFixed(1));
+    if (pickedCount > 0 && picked > 0) return `已定 ${fmt(picked)} 学分`;
+    if (total > 0) return `共 ${fmt(total)} 学分`;
+    return "";
+  }, [schedule.entries]);
+
+  const renderPlaceholder = (b: BlockPlaceholder, grid: boolean, overlapsCard = false) => {
+    const style = grid
+      ? overlapsCard
+        ? { top: b.endPeriod * ROW_HEIGHT - 22, height: 20 }
+        : { top: (b.startPeriod - 1) * ROW_HEIGHT + 2, height: (b.endPeriod - b.startPeriod + 1) * ROW_HEIGHT - 4 }
+      : undefined;
+    return (
+      <div
+        key={b.id}
+        className={cn(
+          "rounded-lg border border-dashed border-warn/70 bg-warn-soft/95 text-warn shadow-2xs",
+          grid ? (overlapsCard ? "absolute inset-x-1 z-20" : "absolute inset-x-1 z-[8]") : "relative"
+        )}
+        style={style}
+      >
+        <button
+          type="button"
+          title={`点击查找${DAYS[b.day - 1] ?? ""}第${b.startPeriod}–${b.endPeriod}节${b.codePrefix ? "体育专项" : "课程"}`}
+          className={cn(
+            "h-full w-full cursor-pointer text-left text-[11px] leading-tight",
+            overlapsCard ? "flex items-center gap-1 truncate px-1.5 pr-5 text-[10px]" : "px-2 py-1 pr-5"
+          )}
+          onClick={() => onBrowseSlot?.(b.day, b.startPeriod, b)}
+        >
+          <strong className="truncate">{b.title} · 待选专项</strong>
+          {!overlapsCard && (!grid || b.endPeriod > b.startPeriod) && (
+            <span className="mt-1 block text-[10.5px] opacity-90">
+              {!grid && `第${b.startPeriod}–${b.endPeriod}节 · `}点此挑该时段{b.codePrefix ? "体育" : ""}课
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          title={`隐藏${b.title}占位`}
+          aria-label={`移除${b.title}占位`}
+          className={cn(
+            "absolute right-0 cursor-pointer opacity-75 hover:opacity-100",
+            overlapsCard ? "top-1/2 -translate-y-1/2 p-0.5" : "top-0 p-1"
+          )}
+          onClick={() => onRemoveBlock?.(b.id)}
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </div>
+    );
+  };
+
   const { gridBlocks, flexibleEntries, visibleDays, dayItemsByDay, stacksById } = React.useMemo(() => {
     const gridBlocks = buildScheduleGridBlocks(schedule, activeCode, {
       onlyPicked,
       hoveredJxbId: hoveredCardJxbId,
+      weekScope,
     });
     // Derive pending/unplaced shelf membership from the unfocused placement state so clicking
     // a 4+ slot course to preview never makes the amber shelf or header pill vanish mid-preview.
@@ -191,7 +280,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
           const { patternCount } = countCourseTimePatterns(entry, schedule.groupName);
           return patternCount === 0 || patternCount >= 4;
         });
-    const visibleDays = Math.min(7, gridBlocks.reduce((max, block) => Math.max(max, block.day), 5));
+    const visibleDays = Math.min(7, Math.max(5, ...placeholders.map(b => b.day), gridBlocks.reduce((max, block) => Math.max(max, block.day), 5)));
     const dayItemsByDay = new Map<number, DayRenderItem[]>();
     const stacksById = new Map<string, ConflictStack>();
     for (let day = 1; day <= visibleDays; day++) {
@@ -208,7 +297,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       dayItemsByDay,
       stacksById,
     };
-  }, [schedule, activeCode, onlyPicked, hoveredCardJxbId]);
+  }, [schedule, activeCode, onlyPicked, hoveredCardJxbId, placeholders, weekScope]);
 
   React.useEffect(() => {
     setHoveredTarget(null);
@@ -497,6 +586,11 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               <span className="font-semibold text-foreground whitespace-nowrap">
                 {schedule.termId ? `${schedule.termId.replace("_", " 第")}学期` : "周课表"}
               </span>
+              {creditSummary && (
+                <span className="text-[11.5px] text-muted whitespace-nowrap">
+                  · {creditSummary}
+                </span>
+              )}
               {schedule.groupName && <Badge tone="accent">{schedule.groupName}</Badge>}
               {flexibleEntries.length > 0 && (
                 <button
@@ -567,65 +661,115 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               </div>
             </div>
 
-            <div className="hidden md:flex shrink-0 items-center gap-3 text-[11.5px] text-muted whitespace-nowrap">
-              {activeCode ? (
+            {/* Mobile week-scope pill bar */}
+            {onChangeWeekScope && (
+              <div className="flex md:hidden w-full items-center gap-1 rounded-lg border border-border bg-surface-subtle/70 p-0.5 text-[11px]">
+                {(
+                  [
+                    ["all", "全部"],
+                    ["odd", "单周"],
+                    ["even", "双周"],
+                    ["first_half", "前8周"],
+                    ["second_half", "后8周"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={weekScope === value}
+                    onClick={() => onChangeWeekScope(value)}
+                    className={cn(
+                      "flex-1 rounded-md py-1 font-medium transition-colors cursor-pointer",
+                      weekScope === value
+                        ? "bg-surface text-foreground shadow-xs"
+                        : "text-muted hover:text-foreground"
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="hidden md:flex shrink-0 items-center gap-2 text-[11.5px] text-muted whitespace-nowrap">
+              {activeCode && (
                 <button
                   type="button"
                   onClick={() => setActiveCode(null)}
-                  className="hidden lg:inline text-accent hover:underline cursor-pointer"
+                  className="hidden lg:inline text-accent hover:underline cursor-pointer mr-1"
                 >
-                  已聚焦 {activeCode} · 点此取消
+                  已聚焦 {activeCode} · 取消
                 </button>
-              ) : onBrowseSlot ? (
-                <span className="hidden lg:inline text-muted/85">点课卡聚焦 · 点空白格找课</span>
-              ) : null}
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="h-2.5 w-2.5 rounded-sm"
-                  style={{ backgroundColor: "var(--course-0-fill)" }}
-                />
-                已选定
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className="h-2.5 w-2.5 rounded-sm border border-dashed"
-                  style={{
-                    borderColor: "var(--course-1-dash)",
-                    backgroundColor: "var(--course-1-tint)",
-                  }}
-                />
-                待选班
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm course-card-conflict" />
-                撞课冲突
-              </span>
-              {onToggleOnlyPicked && (
-                <>
-                  <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-                  <button
-                    type="button"
-                    aria-pressed={onlyPicked}
-                    onClick={() => onToggleOnlyPicked(!onlyPicked)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer select-none",
-                      onlyPicked
-                        ? "border-accent/60 bg-accent-soft text-accent"
-                        : "border-border bg-surface-subtle/60 text-secondary hover:border-accent/40 hover:text-foreground"
-                    )}
-                  >
-                    <span
+              )}
+              {onChangeWeekScope && (
+                <div
+                  role="group"
+                  aria-label="按周次查看"
+                  className="inline-flex items-center rounded-lg border border-border bg-surface-subtle/70 p-0.5 text-[11px]"
+                >
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["odd", "单周"],
+                      ["even", "双周"],
+                      ["first_half", "前8周"],
+                      ["second_half", "后8周"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={weekScope === value}
+                      onClick={() => onChangeWeekScope(value)}
                       className={cn(
-                        "h-1.5 w-1.5 rounded-full transition-colors",
-                        onlyPicked ? "bg-accent" : "bg-muted/60"
+                        "rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer select-none",
+                        weekScope === value
+                          ? "bg-surface text-foreground shadow-xs"
+                          : "text-muted hover:text-foreground"
                       )}
-                    />
-                    仅看已定
-                  </button>
-                </>
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {onToggleOnlyPicked && (
+                <button
+                  type="button"
+                  aria-pressed={onlyPicked}
+                  onClick={() => onToggleOnlyPicked(!onlyPicked)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer select-none",
+                    onlyPicked
+                      ? "border-accent/60 bg-accent-soft text-accent"
+                      : "border-border bg-surface-subtle/60 text-secondary hover:border-accent/40 hover:text-foreground"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full transition-colors",
+                      onlyPicked ? "bg-accent" : "bg-muted/60"
+                    )}
+                  />
+                  仅看已定
+                </button>
               )}
             </div>
           </div>
+          {weekScope !== "all" && gridBlocks.length === 0 && placeholders.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/40 px-4 py-2 text-xs text-secondary">
+              <span>当前「{weekScopeLabel(weekScope)}」视图下暂无排课。</span>
+              {onChangeWeekScope && (
+                <button
+                  type="button"
+                  onClick={() => onChangeWeekScope("all")}
+                  className="font-medium text-accent hover:underline cursor-pointer"
+                >
+                  切回全部周次
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Mobile Apple-Calendar Style Day View */}
           {mobileViewMode === "day" && (
@@ -634,7 +778,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${visibleDays}, minmax(0, 1fr))` }}>
                 {Array.from({ length: visibleDays }, (_, idx) => {
                   const dayNum = idx + 1;
-                  const count = new Set(gridBlocks.filter((b) => b.day === dayNum).map((b) => b.code)).size;
+                  const count = new Set(gridBlocks.filter((b) => b.day === dayNum).map((b) => b.code)).size + placeholders.filter(b => b.day === dayNum).length;
                   const active = selectedDay === dayNum;
                   return (
                     <button
@@ -662,11 +806,13 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 })}
               </div>
 
+              {placeholders.filter(b => b.day === selectedDay).map(b => renderPlaceholder(b, false))}
               {/* Day courses list */}
               {(() => {
                 const dayList = gridBlocks
                   .filter((b) => b.day === selectedDay)
                   .sort((a, b) => a.startPeriod - b.startPeriod || a.endPeriod - b.endPeriod);
+                if (!dayList.length && placeholders.some(b => b.day === selectedDay)) return null;
                 if (dayList.length === 0) {
                   return (
                     <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted">
@@ -898,6 +1044,16 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                         </button>
                       ))}
 
+                      {placeholders
+                        .filter((b) => b.day === dayNum)
+                        .map((b) => {
+                          const overlapsCard = dayItems.some((item) => {
+                            const s = item.kind === "stack" ? item.startPeriod : item.block.startPeriod;
+                            const e = item.kind === "stack" ? item.endPeriod : item.block.endPeriod;
+                            return s <= b.endPeriod && b.startPeriod <= e;
+                          });
+                          return renderPlaceholder(b, true, overlapsCard);
+                        })}
                       {/* Course blocks (1–2 side-by-side; 3+ collapsed into a readable full-width Conflict Stack) */}
                       {dayItems.map((item) => {
                         const maxP = PERIOD_TIMES.length;
@@ -1638,6 +1794,10 @@ function CourseSlotInspector({
   onHoverClass?: (oc: OfferedClassView | null) => void;
   onRemoveCode: () => Promise<void>;
 }) {
+  const scoped = !!entry.recommendedJxbIds?.length;
+  const isRecommended = React.useCallback((oc: OfferedClassView) => scoped
+    ? entry.recommendedJxbIds!.includes(oc.lesson.jxbId)
+    : matchesGroupName(oc.lesson.jxbzc, groupName), [entry.recommendedJxbIds, scoped, groupName]);
   const unrecognized = canIdentifyCodes && isUnrecognizedCourse(entry);
   const [onlyNonConflicting, setOnlyNonConflicting] = React.useState(false);
   const [showOtherGroups, setShowOtherGroups] = React.useState(false);
@@ -1671,7 +1831,7 @@ function CourseSlotInspector({
     prevCodeRef.current = entry.code;
     if (focusedTarget) {
       if (focusedTarget.conflictsWith.length) setOnlyNonConflicting(false);
-      if (groupName && !matchesGroupName(focusedTarget.lesson.jxbzc, groupName)) {
+      if ((groupName || scoped) && !isRecommended(focusedTarget)) {
         setShowOtherGroups(true);
         return;
       }
@@ -1679,7 +1839,7 @@ function CourseSlotInspector({
     if (codeChanged) {
       setShowOtherGroups(false);
     }
-  }, [entry.code, focusedTarget, groupName]);
+  }, [entry.code, focusedTarget, groupName, scoped, isRecommended]);
 
   React.useLayoutEffect(() => {
     const el = highlighted.current;
@@ -1718,7 +1878,7 @@ function CourseSlotInspector({
       return (b.matchedCourse?.rating.count ?? 0) - (a.matchedCourse?.rating.count ?? 0);
     };
 
-    if (!groupName) {
+    if (!groupName && !scoped) {
       return {
         majorOffered: filtered.sort(sortFn),
         otherOffered: [] as OfferedClassView[],
@@ -1729,13 +1889,13 @@ function CourseSlotInspector({
     const major: OfferedClassView[] = [];
     const other: OfferedClassView[] = [];
     for (const oc of filtered) {
-      if (oc.picked || matchesGroupName(oc.lesson.jxbzc, groupName)) {
+      if (oc.picked || isRecommended(oc)) {
         major.push(oc);
       } else {
         other.push(oc);
       }
     }
-    if (major.length === 0) {
+    if (!scoped && major.length === 0) {
       return {
         majorOffered: filtered.sort(sortFn),
         otherOffered: [] as OfferedClassView[],
@@ -1747,7 +1907,7 @@ function CourseSlotInspector({
         otherOffered: other.sort(sortFn),
         hasGroupSplit: other.length > 0,
       };
-  }, [entry.offeredClasses, groupName, onlyNonConflicting, focus.candidateJxbId, focusedPattern]);
+  }, [enrichedOffered, isRecommended, scoped, groupName, onlyNonConflicting, focus.candidateJxbId, focusedPattern]);
 
   const firstSlot = React.useMemo(() => {
     const picked = entry.offeredClasses.find((c) => c.picked);
@@ -1781,17 +1941,22 @@ function CourseSlotInspector({
     hasGroupSplit &&
       focusedTarget &&
       !focusedTarget.picked &&
-      !matchesGroupName(focusedTarget.lesson.jxbzc, groupName)
+      !isRecommended(focusedTarget)
   );
 
   const majorSection = (
     <>
-      {hasGroupSplit && (
+      {(scoped || hasGroupSplit) && (
         <div className="bg-accent-soft/35 px-4 py-1.5 text-[11px] font-semibold text-accent border-b border-border/60">
-          本专业推荐班次（{majorOffered.length}）
+          {scoped ? "教务推荐班次" : "本专业推荐班次"}（{majorOffered.filter(isRecommended).length}）
         </div>
       )}
       <div className="divide-y divide-border/70">
+        {scoped && majorOffered.length === 0 && (
+          <div className="px-4 py-3 text-xs leading-relaxed text-muted">
+            当前筛选下暂无教务推荐班次，可取消勾选「隐藏冲突时段」或展开下方其他学院班次查看。
+          </div>
+        )}
         {majorOffered.map((oc) => (
           <OfferedClassCard
             key={oc.lesson.jxbId}
@@ -1802,7 +1967,9 @@ function CourseSlotInspector({
             matchesClickedSlot={Boolean(focusedPattern && timePattern(oc) === focusedPattern)}
             courseSynced={entry.allCachedCourses.length > 0}
             courseDepartment={entry.department || oc.lesson.department}
-            isMajorGroup={matchesGroupName(oc.lesson.jxbzc, groupName)}
+            isMajorGroup={isRecommended(oc)}
+            majorBadgeLabel={scoped ? "教务推荐" : "本专业"}
+            outsideRecommendation={scoped && oc.picked && !isRecommended(oc)}
             busy={busyJxb !== null}
             onPick={() => onPick(oc.picked ? null : oc.lesson.jxbId)}
             onToggleStar={onToggleStar}
@@ -1829,7 +1996,7 @@ function CourseSlotInspector({
           ) : (
             <ChevronRight className="h-3.5 w-3.5" />
           )}
-          其他学院 / 全校班次（{otherOffered.length} 个）
+          {scoped ? "查看其他学院/非推荐班次" : "其他学院 / 全校班次"}（{otherOffered.length} 个）
         </span>
         <span className="text-[11px] text-muted">
           {showOtherGroups ? "收起" : "展开查看"}
@@ -1976,7 +2143,9 @@ function OfferedClassCard({
   matchesClickedSlot = false,
   courseSynced,
   courseDepartment,
+  outsideRecommendation,
   isMajorGroup,
+  majorBadgeLabel = "本专业",
   busy,
   onPick,
   onToggleStar,
@@ -1992,7 +2161,9 @@ function OfferedClassCard({
   matchesClickedSlot?: boolean;
   courseSynced: boolean;
   courseDepartment?: string;
+  outsideRecommendation?: boolean;
   isMajorGroup: boolean;
+  majorBadgeLabel?: string;
   busy: boolean;
   onPick: () => void;
   onToggleStar: (courseId: number) => Promise<void>;
@@ -2041,7 +2212,8 @@ function OfferedClassCard({
                 {teacherDisplay}
               </span>
             )}
-            {isMajorGroup && <Badge tone="accent">本专业</Badge>}
+            {outsideRecommendation && <Badge tone="warn">非本专业推荐班</Badge>}
+            {isMajorGroup && <Badge tone="accent">{majorBadgeLabel}</Badge>}
             {matchesClickedSlot && !oc.picked && <Badge tone="warn">所点时段</Badge>}
             {course?.mainTeacher?.title && (
               <span className="text-[11px] text-muted">{course.mainTeacher.title}</span>

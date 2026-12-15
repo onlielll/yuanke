@@ -1,4 +1,4 @@
-import type { LotteryAuditState, RushPlanState, TrialSnapshot } from "../../types/ipc.ts";
+import type { BlockPlaceholder, LotteryAuditState, RushPlanState, TrialSnapshot } from "../../types/ipc.ts";
 import {
   IDB_NAME, IDB_VERSION, LS_PICKS, LS_PREFIX, LS_STARS, LS_WATCHLISTS,
   STORE_AI, STORE_CATALOG, STORE_COURSES, STORE_PERSONAL, STORE_REVIEWS,
@@ -6,6 +6,8 @@ import {
 
 export interface StoredWatchlist {
   // v3 extends the v2 record in place. Missing fields represent empty state.
+  recommendedClassIds?: Record<string, Record<string, string[]>>;
+  blockPlaceholders?: Record<string, BlockPlaceholder[]>;
   snapshot?: TrialSnapshot;
   audit?: LotteryAuditState;
   rushPlans?: Record<string, RushPlanState>;

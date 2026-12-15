@@ -461,6 +461,8 @@ pub struct WatchlistSchedulePayload {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JwExtractedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_json: Option<String>,
     pub url: String,
     pub page_title: String,
     pub codes: Vec<String>,

@@ -1,7 +1,8 @@
-import { DAYS, PERIOD_TIMES, layoutDayBlocks, parityBadge, type GridBlock } from "./timetable.ts";
+import { DAYS, PERIOD_TIMES, layoutDayBlocks, parityBadge, weekScopeLabel, weekScopeMask, type WeekScope, type GridBlock } from "./timetable.ts";
 import type { ScheduleCourseEntry } from "@/types/ipc";
 
-export function imageStats(entries: ScheduleCourseEntry[]) {
+export function imageStats(entries: ScheduleCourseEntry[], weekScope: WeekScope = "all") {
+  const mask = weekScopeMask(weekScope);
   let pickedCount = 0;
   let credits = 0;
   const mornings = new Set<number>();
@@ -13,7 +14,7 @@ export function imageStats(entries: ScheduleCourseEntry[]) {
     for (const slot of pick.lesson.timeSlots) {
       if (slot.startPeriod > 2) continue;
       for (let week = 0; week < 32; week++) {
-        if (slot.weekMask & (1 << week)) mornings.add(week * 7 + slot.day);
+        if (slot.weekMask & mask & (1 << week)) mornings.add(week * 7 + slot.day);
       }
     }
   }
@@ -43,14 +44,14 @@ function fittedText(ctx: CanvasRenderingContext2D, value: string, width: number)
 }
 
 export async function timetableImage(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>): Promise<Blob> {
+  blocks: GridBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
   const left = 106, top = 167, column = 166, row = 68;
   const right = left + column * DAYS.length;
   const bottom = top + row * PERIOD_TIMES.length;
   return renderTimetable(plan, term, entries, blocks, colors, {
     left, top, column, row, right, bottom, width: right + 28, height: bottom + 66,
     visibleDays: DAYS.length, margin: 28, wallpaper: false,
-  });
+  }, weekScope);
 }
 
 export function computeWallpaperLayout(visibleDays: number) {
@@ -64,13 +65,13 @@ export function computeWallpaperLayout(visibleDays: number) {
 }
 
 export async function timetableWallpaperImage(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>): Promise<Blob> {
+  blocks: GridBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
   const lastDay = blocks.reduce((day, block) => Math.max(day, block.day), 0);
-  return renderTimetable(plan, term, entries, blocks, colors, computeWallpaperLayout(lastDay));
+  return renderTimetable(plan, term, entries, blocks, colors, computeWallpaperLayout(lastDay), weekScope);
 }
 
 function renderTimetable(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>, layout: ReturnType<typeof computeWallpaperLayout>): Promise<Blob> {
+  blocks: GridBlock[], colors: Map<string, number>, layout: ReturnType<typeof computeWallpaperLayout>, weekScope: WeekScope): Promise<Blob> {
   const { width, height, margin, left, top, right, bottom, row, column, visibleDays, wallpaper } = layout;
   const canvas = document.createElement("canvas");
   canvas.width = width * 2;
@@ -121,8 +122,9 @@ function renderTimetable(plan: string, term: string, entries: ScheduleCourseEntr
   ctx.fillStyle = color("bg");
   ctx.fillRect(0, 0, width, height);
 
-  const semester = term ? term.replace("_", " 学年 · 第 ") + " 学期" : "周课表";
-  const stats = imageStats(entries);
+  const title = term ? term.replace("_", " 学年 · 第 ") + " 学期" : "周课表";
+  const semester = weekScope === "all" ? title : title + " · " + weekScopeLabel(weekScope);
+  const stats = imageStats(entries, weekScope);
   if (wallpaper) {
     label(semester, margin, 303, 12, color("ink-2"));
     label(plan, margin, 332, 22, color("ink"), 600, right - margin - 170);
@@ -131,7 +133,7 @@ function renderTimetable(plan: string, term: string, entries: ScheduleCourseEntr
   } else {
     label(semester, 30, 37, 15, color("ink-2"));
     label(plan, 28, 84, 37, color("ink"), 600, width - 60);
-    label(`已排 ${stats.credits} 学分     ·     已定 ${stats.pickedCount} 门     ·     本学期早八 ${stats.earlyMornings} 次（第 1–2 节）`,
+    label(`已排 ${stats.credits} 学分     ·     已定 ${stats.pickedCount} 门     ·     ${weekScopeLabel(weekScope) || "本学期"}早八 ${stats.earlyMornings} 次（第 1–2 节）`,
       30, 113, 16, color("ink-2"));
     ctx.textAlign = "right";
     label("实色 已选定     虚线 待选     红框 撞课", right, 113, 14, color("ink-3"));

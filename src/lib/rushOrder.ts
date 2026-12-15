@@ -1,13 +1,6 @@
 import type { OfferedClassView, ScheduleCourseEntry } from "../types/ipc.ts";
 
-function matchesGroup(jxbzc: string | undefined, groupName: string | null | undefined): boolean {
-  const target = groupName?.trim();
-  if (!target || !jxbzc) return false;
-  return jxbzc
-    .split(/[;；]/)
-    .map((s) => s.trim())
-    .some((name) => name === target);
-}
+import { ownMajorClasses } from "./scheduleEngine.ts";
 
 /**
  * Default ranked classes for a course before the user saves a custom order:
@@ -19,14 +12,7 @@ export function defaultRankedClasses(
   groupName?: string | null
 ): OfferedClassView[] {
   const picked = entry.offeredClasses.find((o) => o.picked);
-  const targetGroup = groupName?.trim() || "";
-  const allOwnMajor = targetGroup
-    ? entry.offeredClasses.filter((o) => matchesGroup(o.lesson.jxbzc, targetGroup))
-    : [];
-  // When a major plan is set and the course has own-major sections, default strictly to own-major
-  // sections (e.g. if own major only has 2 classes, show those 2 without auto-padding an unrelated
-  // other-college section into #3). Users can still add cross-major backups manually.
-  const candidatePool = allOwnMajor.length > 0 ? allOwnMajor : entry.offeredClasses;
+  const candidatePool = ownMajorClasses(entry, groupName?.trim() || "");
   const rest = candidatePool
     .filter((o) => !picked || o.lesson.jxbId !== picked.lesson.jxbId)
     .sort((a, b) => {

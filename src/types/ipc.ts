@@ -330,6 +330,7 @@ export interface OfferedClassView {
 }
 
 export interface ScheduleCourseEntry {
+  recommendedJxbIds?: string[];
   code: string;
   courseName: string;
   credit: number;
@@ -343,6 +344,7 @@ export interface ScheduleCourseEntry {
 }
 
 export interface WatchlistSchedulePayload {
+  blockPlaceholders?: BlockPlaceholder[];
   watchlistId: string;
   termId: string;
   termUpdatedAt: string;
@@ -351,7 +353,15 @@ export interface WatchlistSchedulePayload {
   entries: ScheduleCourseEntry[];
 }
 
+export interface RemovedCourseSnapshot {
+  code: string;
+  note?: string;
+  pickedJxbId?: string | null;
+  recommendedJxbIds?: string[];
+}
+
 export interface JwExtractedEvent {
+  structuredJson?: string | null;
   url: string;
   pageTitle: string;
   codes: string[];
@@ -458,4 +468,55 @@ export interface CourseReviewsPage {
   page: number;
   pageSize: number;
   total: number;
+}
+
+export interface BlockPlaceholder extends Omit<TimeSlot, "location"> {
+  id: string;
+  title: string;
+  codePrefix: string;
+}
+
+export interface JwCourse {
+  code: string;
+  courseName: string;
+  recommendedJxbIds: string[];
+  matchedLessonCount: number;
+}
+
+export interface JwSelection {
+  code: string;
+  jxbId: string;
+  statusLabel: string;
+}
+
+export interface JwImportPreview {
+  termId: string;
+  termLabel: string;
+  source: "recommended_selection_grid" | "personal_timetable";
+  sourceLabel: string;
+  phase: string;
+  isPartialCopy: boolean;
+  partialReason: string;
+  matchedCourses: JwCourse[];
+  selectedFromJw: JwSelection[];
+  blocks: BlockPlaceholder[];
+  unmatchedItems: string[];
+  toAddCourses: JwCourse[];
+  toCalibrateCourses: JwCourse[];
+  keptExistingCourses: string[];
+  outOfRecommendationPicks: string[];
+  autoPickPreview: JwSelection[];
+  preservedPicks: string[];
+  courseNamesByCode?: Record<string, string>;
+}
+
+export interface ApplyJwImportInput {
+  watchlistId: string;
+  mode?: "calibrate" | "new_plan";
+  preview: JwImportPreview;
+}
+
+export interface ApplyJwImportResult {
+  watchlistId: string;
+  addedCodes: string[];
 }

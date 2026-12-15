@@ -18,20 +18,92 @@ const CALLBACK_HOST: &str = "sjtu-course-studio.invalid";
 const CALLBACK_PATH: &str = "/jw-extract";
 const EVENT: &str = "jw:extracted";
 const MAX_TEXT_BYTES: usize = 120 * 1024;
+const MAX_STRUCTURED_BYTES: usize = 48 * 1024;
 const MAX_JSON_BYTES: usize = MAX_TEXT_BYTES + 16 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 
-const READ_PAGE: &str = r#"
+const READ_PAGE: &str = r##"
 (() => {
     const maxBytes = 60 * 1024;
     const encoder = new TextEncoder();
     const bytes = new Uint8Array(maxBytes);
     const excluded = "input, textarea, select, button, script, style, template, noscript, [hidden]";
+    let structured;
+    const section = /\(\d{4}-\d{4}-[123]\)-\w+-\w+/;
+    const state = /待筛选|已选上|已选中?|未选上?|已退|落选|选上/;
+    const header = /\d{4}\s*[-–—]\s*\d{4}\s*(?:学年度?)?\s*第?\s*[123一二三]\s*学期|20\d\d-20\d\d-[123]|试选|海选|抢选|补退选|补选|退选|初选|本学期选课要求|剩余\s*\d+\s*小时/g;
+    function collect(doc, visible, content) {
+        const all = selector => Array.from(doc.querySelectorAll(selector)).filter(n => visible.has(n));
+        const text = n => content.get(n) || "";
+        const attr = (n, key) => n.getAttribute(key) || "";
+        const identifier = (n, key) => {
+            const value = attr(n, key);
+            return /^[\w.-]{1,128}$/.test(value) ? value : "";
+        };
+        const name = n => [attr(n,"data-jxbmc"), attr(n,"jxbmc"), attr(n,"title"), text(n)]
+            .map(s => s.match(section)?.[0]).find(Boolean) || "";
+        function position(n) {
+            const cell = n.closest("td,[data-xqj]");
+            const coords = cell?.id.match(/^([1-7])[-_](\d+)$/);
+            const day = Number(cell?.getAttribute("data-xqj") || coords?.[1]) ||
+                " 一二三四五六日".indexOf(text(n).match(/星期([一二三四五六日])/)?.[1] || "");
+            const startPeriod = Number(cell?.getAttribute("data-djj") || coords?.[2]) || 0;
+            const endPeriod = startPeriod ? Math.min(14, startPeriod + (cell?.rowSpan || 1) - 1) : 0;
+            return { day: day >= 1 && day <= 7 ? day : 0, startPeriod: startPeriod <= 14 ? startPeriod : 0, endPeriod };
+        }
+        const table = all("#tjkbtable")[0];
+        const anchors = all("a.link-kc");
+        const personal = all(".timetable_con");
+        if (!anchors.length && !personal.length) return;
+        const pageText = text(doc.body || doc.documentElement);
+        const headerText = [...new Set(pageText.match(header))].join(" ");
+        const title = s => /姓名|学号|账号|密码|凭证|token|cookie|ticket|\d{8,}/i.test(s) ? "" : s.trim();
+        if (anchors.length) {
+            const links = anchors.map(n => ({
+                jxbId: identifier(n,"data-jxb_id"), kchId: identifier(n,"data-kch_id"),
+                kklxdm: identifier(n,"data-kklxdm"), bklxId: identifier(n,"data-bklx_id"),
+                ...position(n), text: title(text(n))
+            }));
+            const sidebar = [];
+            const seen = new Set();
+            for (const n of all("[right_jxb_id],[data-jxb_id],[data-jxbmc],[jxbmc],[title],li,tr")) {
+                if (n.closest("#tjkbtable,a.link-kc") || n.querySelector("a.link-kc")) continue;
+                let row = n.closest("li,tr") || n;
+                if (row === n && !row.matches("li,tr")) {
+                    for (let p = n; p && p !== doc.body && !text(p).includes("选课信息"); p = p.parentElement) {
+                        if (state.test(text(p))) { row = p; break; }
+                    }
+                }
+                if (seen.has(row)) continue;
+                const children = [row, ...row.querySelectorAll("[right_jxb_id],[data-jxb_id],[data-jxbmc],[jxbmc],[title]")].filter(x => visible.has(x));
+                const id = children.find(x => x.matches("[right_jxb_id],[data-jxb_id]"));
+                const jxbId = id ? identifier(id,"right_jxb_id") || identifier(id,"data-jxb_id") : "";
+                const jxbmc = children.map(name).find(Boolean) || "";
+                const status = text(row).match(state)?.[0] || "";
+                if (!(jxbId || jxbmc) || (!status && !id?.hasAttribute("right_jxb_id") && !pageText.includes("选课信息"))) continue;
+                seen.add(row);
+                sidebar.push({ jxbId, jxbmc, status });
+            }
+            const weekdays = new Set(all("#tjkbtable td[data-xqj]").map(n => attr(n,"data-xqj")));
+            const hasWeekdayHeaders = [..."一二三四五"].every(d => pageText.includes("星期" + d)) ||
+                [..."12345"].every(d => weekdays.has(d));
+            const hasTable = !!table?.matches("table") && all("#tjkbtable tr").length > 0;
+            structured = { source: "recommended_selection_grid", headerText, hasTable, hasWeekdayHeaders, links, sidebar };
+        } else if (!structured) {
+            structured = { source: "personal_timetable", headerText, personal: personal.map(n => ({
+                jxbmc: name(n) || Array.from(n.querySelectorAll("[title],[jxbmc],[data-jxbmc]")).filter(x => visible.has(x)).map(name).find(Boolean) || "",
+                title: title(text(n.querySelector(".title"))), ...position(n),
+                text: (text(n).replace(/\s/g,"").match(/第?\d{1,2}(?:[-~至]\d{1,2})?[周节](?:[(（][单双]周?[)）])?[,，、]?/g) || []).join("")
+            })) };
+        }
+    }
     let used = 0;
     function readVisibleText(doc) {
         const root = doc.body || doc.documentElement;
         const win = doc.defaultView;
         if (!root || !win || !root.getClientRects().length) return;
+        const visible = new WeakSet([root]);
+        const content = new WeakMap();
         const walker = doc.createTreeWalker(
             root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
             {
@@ -41,6 +113,7 @@ const READ_PAGE: &str = r#"
                         const style = win.getComputedStyle(node);
                         if (style.display === "none" || style.opacity === "0" ||
                             style.contentVisibility === "hidden") return NodeFilter.FILTER_REJECT;
+                        if (style.visibility === "visible") visible.add(node);
                         return node.matches("iframe, frame") && style.visibility === "visible"
                             ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
                     }
@@ -50,7 +123,7 @@ const READ_PAGE: &str = r#"
                 }
             }
         );
-        for (let node = walker.nextNode(); node && maxBytes - used >= 5; node = walker.nextNode()) {
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
             if (node.nodeType === Node.ELEMENT_NODE) {
                 // contentDocument is available only when the browser permits same-origin access.
                 if (node.contentDocument) readVisibleText(node.contentDocument);
@@ -58,25 +131,35 @@ const READ_PAGE: &str = r#"
             }
             const text = node.textContent.trim();
             if (!text) continue;
+            for (let p = node.parentElement; p; p = p.parentElement) {
+                const old = content.get(p) || "";
+                if (old.length < maxBytes) content.set(p, old + text.slice(0, maxBytes - old.length));
+            }
+            if (maxBytes - used < 5) continue;
             if (used) bytes[used++] = 10;
-            const { read, written } = encoder.encodeInto(text, bytes.subarray(used));
+            const { written } = encoder.encodeInto(text, bytes.subarray(used));
             used += written;
-            if (read < text.length) return;
         }
+        try { collect(doc, visible, content); } catch { /* keep visible course codes */ }
     }
     readVisibleText(document);
     const page = new URL(location.href);
     page.search = "";
     page.hash = "";
+    // Keep the legacy code and selection-period fallback without forwarding arbitrary page text.
+    const raw = new TextDecoder().decode(bytes.subarray(0, used)).normalize("NFKC");
     const payload = {
         url: page.href,
-        title: Array.from(document.title).slice(0, 256).join(""),
-        text: new TextDecoder().decode(bytes.subarray(0, used))
+        title: document.title.match(/推荐课表|个人课表|教学信息服务网|网上选课|选课系统/)?.[0] || "教务页面",
+        text: (raw.match(/\b[a-z]{2,6}\d{3,4}[a-z0-9]{0,4}\b|不\s*属\s*于\s*选\s*课\s*阶\s*段/gi) || []).join(" ")
     };
+    if (structured && encoder.encode(JSON.stringify(structured)).length <= 48 * 1024) {
+        payload.structured = structured;
+    }
     window.location.href = "https://sjtu-course-studio.invalid/jw-extract#" +
         encodeURIComponent(JSON.stringify(payload));
 })();
-"#;
+"##;
 
 #[derive(Default)]
 pub struct JwImportState {
@@ -150,6 +233,90 @@ struct ExtractedPage {
     url: String,
     title: String,
     text: String,
+    structured: Option<serde_json::Value>,
+}
+
+fn validated_grid(value: serde_json::Value, codes: &mut String) -> Option<String> {
+    let json = serde_json::to_string(&value).ok()?;
+    if json.len() > MAX_STRUCTURED_BYTES {
+        return None;
+    }
+    let obj = value.as_object()?;
+    let groups: &[(&str, &[&str])] = match value["source"].as_str()? {
+        "recommended_selection_grid" => &[
+            ("links", &["jxbId", "kchId", "kklxdm", "bklxId", "text"]),
+            ("sidebar", &["jxbId", "jxbmc", "status"]),
+        ],
+        "personal_timetable" => &[("personal", &["jxbmc", "title", "text"])],
+        _ => return None,
+    };
+    let safe = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        s.len() <= 1024
+            && !["姓名", "学号", "密码", "cookie", "token", "ticket="]
+                .iter()
+                .any(|word| lower.contains(word))
+    };
+    for (key, v) in obj {
+        match key.as_str() {
+            "source" => (),
+            "headerText" if safe(v.as_str()?) => (),
+            "hasWeekdayHeaders" | "hasTable" if groups.len() == 2 && v.is_boolean() => (),
+            _ if groups.iter().any(|(name, _)| key == name) => (),
+            _ => return None,
+        }
+    }
+    let mut extra = String::new();
+    for &(group, strings) in groups {
+        if group == "sidebar" && !obj.contains_key(group) {
+            continue;
+        }
+        let rows = value[group].as_array()?;
+        if group != "sidebar" && rows.is_empty() {
+            return None;
+        }
+        for row in rows {
+            let fields = row.as_object()?;
+            if group == "sidebar" {
+                if !["jxbId", "jxbmc"]
+                    .iter()
+                    .any(|key| row[key].as_str().is_some_and(|s| !s.is_empty()))
+                {
+                    return None;
+                }
+            } else {
+                row["text"].as_str()?;
+                let start = row["startPeriod"].as_u64().unwrap_or(0);
+                if row["endPeriod"].as_u64().is_some_and(|end| end < start) {
+                    return None;
+                }
+            }
+            for (key, v) in fields {
+                match key.as_str() {
+                    "day" if group != "sidebar" && v.as_u64()? <= 7 => (),
+                    "startPeriod" | "endPeriod" if group != "sidebar" && v.as_u64()? <= 14 => (),
+                    field if strings.contains(&field) && safe(v.as_str()?) => {
+                        let text = v.as_str()?;
+                        if matches!(field, "jxbId" | "kchId" | "kklxdm" | "bklxId")
+                            && (text.len() > 128
+                                || !text
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)))
+                        {
+                            return None;
+                        }
+                        if matches!(field, "kchId" | "jxbmc") {
+                            extra.push('\n');
+                            extra.push_str(text);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    codes.push_str(&extra);
+    Some(json)
 }
 
 fn extracted_event(fragment: Option<&str>, source: &Url) -> Result<JwExtractedEvent> {
@@ -165,10 +332,15 @@ fn extracted_event(fragment: Option<&str>, source: &Url) -> Result<JwExtractedEv
         .flat_map(|word| word.chars().chain(std::iter::once(' ')))
         .take(400)
         .collect::<String>();
+    let mut code_text = text.to_owned();
+    let structured_json = page
+        .structured
+        .and_then(|v| validated_grid(v, &mut code_text));
     Ok(JwExtractedEvent {
+        structured_json,
         url: source.to_string(),
         page_title: page.title.chars().take(256).collect(),
-        codes: parser::parse_course_codes(text).codes,
+        codes: parser::parse_course_codes(&code_text).codes,
         is_not_selection_period: text
             .split_whitespace()
             .collect::<String>()
@@ -368,6 +540,11 @@ mod tests {
         assert_eq!(event.snippet, "CS1501；math1205h +%# 不属于 选课阶段");
         assert_eq!(event.page_title, "课表 📚");
         assert!(event.error.is_none());
+        assert!(event.structured_json.is_none());
+        assert!(serde_json::to_value(&event)
+            .unwrap()
+            .get("structuredJson")
+            .is_none());
         assert!(extracted_event(Some(&fragment), &Url::parse(DEFAULT_URL).unwrap()).is_err());
     }
 
@@ -394,5 +571,41 @@ mod tests {
         let event = extracted_event(Some(&encode(raw.to_string().as_bytes())), &source).unwrap();
         assert_eq!(event.codes, ["CS1501"]);
         assert_eq!(event.snippet.chars().count(), 400);
+    }
+
+    #[test]
+    fn structured_callback_is_bounded_and_allowlisted() {
+        let source = Url::parse(DEFAULT_URL).unwrap();
+        let read = |grid| {
+            let raw =
+                json!({"url": DEFAULT_URL, "title": "", "text": "CS1501", "structured": grid});
+            extracted_event(Some(&encode(raw.to_string().as_bytes())), &source).unwrap()
+        };
+        let grid = json!({"source":"recommended_selection_grid","headerText":"试选",
+            "links":[{"jxbId":"a","kchId":"ME2234","day":1,"text":"系统模型"}],
+            "sidebar":[{"jxbmc":"(2026-2027-2)-PE004C02-07","status":"待筛选"}]});
+        let event = read(grid.clone());
+        assert_eq!(event.codes, ["CS1501", "ME2234", "PE004C02"]);
+        assert_eq!(
+            serde_json::to_value(event).unwrap()["structuredJson"],
+            grid.to_string()
+        );
+        let row = json!({"jxbmc":"(2026-2027-2)-PE004C02-07","text":"2-17周"});
+        assert!(
+            read(json!({"source":"personal_timetable","personal":[row.clone()]}))
+                .structured_json
+                .is_some()
+        );
+        let oversized = json!({"source":"personal_timetable","personal":vec![row;1000]});
+        assert!(oversized.to_string().len() > MAX_STRUCTURED_BYTES);
+        let mut forbidden = grid.clone();
+        forbidden["links"][0]["cookie"] = json!("secret");
+        let mut long = grid;
+        long["headerText"] = json!("课".repeat(500));
+        for invalid in [forbidden, long, oversized, json!({"source":"other"})] {
+            let event = read(invalid);
+            assert!(event.structured_json.is_none());
+            assert_eq!(event.codes, ["CS1501"]);
+        }
     }
 }

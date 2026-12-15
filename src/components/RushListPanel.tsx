@@ -1,3 +1,4 @@
+import { JwLink } from "./JwLink";
 import React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -471,6 +472,7 @@ export function RushListPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <JwLink />
             {addablePlanEntries.length > 0 && (
               <ActionTooltip tip="把单班必修或之前移出的课加入抢选清单">
                 <Button

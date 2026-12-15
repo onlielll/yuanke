@@ -115,7 +115,7 @@ export function ScheduleToolsModal({
   hasJcourseKey: boolean;
   initialTab?: ScheduleToolTab;
   initialCategory?: string;
-  initialSlotFilter?: { day: number; period: number } | null;
+  initialSlotFilter?: { day: number; period: number; endPeriod?: number; initialQuery?: string } | null;
   initialBuddyToken?: string;
   onClose: () => void;
   watchlistId: string | null;
@@ -179,7 +179,12 @@ export function ScheduleToolsModal({
       if (initialSlotFilter) {
         setDayFilter(String(initialSlotFilter.day));
         setPeriodBand(periodToBand(initialSlotFilter.period));
-        setKeyword("");
+        setKeyword(initialSlotFilter.initialQuery ?? "");
+        if (initialSlotFilter.endPeriod) {
+          setOnlyNonConflict(true);
+          setAvoidEarly8Pick(false);
+          setCampus("");
+        }
       } else {
         setDayFilter("0");
         setPeriodBand("");
@@ -291,7 +296,8 @@ export function ScheduleToolsModal({
   // Fetch official community category list when user picks a precise gen-ed module
   React.useEffect(() => {
     if (!open || tab !== "smart_pick") return;
-    if (!hasJcourseKey || !OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)) {
+    const prefix = genedCategory === "__PE__" ? initialSlotFilter?.initialQuery : "";
+    if (!hasJcourseKey || (!prefix && !OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory))) {
       setCategoryCourses(null);
       setCategoryFallbackNote(
         !hasJcourseKey && OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory)
@@ -301,7 +307,7 @@ export function ScheduleToolsModal({
       setCategoryLoading(false);
       return;
     }
-    const cached = categoryCacheRef.current.get(genedCategory);
+    const cached = categoryCacheRef.current.get(prefix || genedCategory);
     if (cached) {
       setCategoryCourses(cached);
       setCategoryFallbackNote(null);
@@ -321,8 +327,8 @@ export function ScheduleToolsModal({
         for (let guard = 0; guard < 15; guard++) {
           if (controller.signal.aborted) return;
           const res = await api.searchCourses({
-            query: "",
-            categories: [genedCategory],
+            query: prefix || "",
+            categories: prefix ? null : [genedCategory],
             orderBy: "rating_score",
             page,
             pageSize: 100,
@@ -333,7 +339,7 @@ export function ScheduleToolsModal({
           page += 1;
         }
         if (!controller.signal.aborted) {
-          categoryCacheRef.current.set(genedCategory, items);
+          categoryCacheRef.current.set(prefix || genedCategory, items);
           setCategoryCourses(items);
         }
       } catch {
@@ -349,7 +355,7 @@ export function ScheduleToolsModal({
     return () => {
       controller.abort();
     };
-  }, [open, tab, genedCategory, hasJcourseKey]);
+  }, [open, tab, genedCategory, hasJcourseKey, initialSlotFilter]);
 
   const schedulePickedByCode = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -406,6 +412,8 @@ export function ScheduleToolsModal({
       let matchedCourse: CourseItem | null = null;
       if (genedCategory === "__PE__") {
         if (!item.isPe) continue;
+        matchedCourse = matchLessonTeacher(l, communityByCode.get(l.code) ?? []);
+        if (initialSlotFilter?.initialQuery?.toLowerCase() === q && !l.code.toLowerCase().startsWith(q)) continue;
       } else if (OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory) && categoryCourses) {
         const candidates = communityByCode.get(l.code);
         if (!candidates || candidates.length === 0) continue;
@@ -414,6 +422,9 @@ export function ScheduleToolsModal({
         if (!matchesGenedModule(l, genedCategory)) continue;
       }
 
+      if (initialSlotFilter?.endPeriod && targetDay === initialSlotFilter.day &&
+          periodBand === periodToBand(initialSlotFilter.period) &&
+          !l.timeSlots.some(s => s.day === targetDay && s.startPeriod === initialSlotFilter.period && s.endPeriod === initialSlotFilter.endPeriod)) continue;
       if (targetDay > 0) {
         if ((item.dayBits & (1 << targetDay)) === 0) continue;
         if (periodBand) {
@@ -463,6 +474,7 @@ export function ScheduleToolsModal({
     return matched.slice(0, 80);
   }, [
     indexedLessons,
+    initialSlotFilter,
     categoryCourses,
     schedule?.entries,
     campus,
@@ -702,7 +714,7 @@ export function ScheduleToolsModal({
                         {DAYS[initialSlotFilter.day]} ·{" "}
                         {PERIOD_BANDS.find((b) => b.value === periodBand)?.label}
                       </strong>
-                      （含第 {initialSlotFilter.period} 节）筛选，可随时切回全部时段。
+                      （第 {initialSlotFilter.period}{initialSlotFilter.endPeriod ? "–" + initialSlotFilter.endPeriod : ""} 节）筛选，可随时切回全部时段。
                     </span>
                     <button
                       type="button"

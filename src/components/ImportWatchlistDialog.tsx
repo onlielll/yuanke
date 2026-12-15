@@ -1,3 +1,7 @@
+import { JwLink } from "./JwLink";
+import { JwPreview } from "./JwPreview";
+import { parseJwPaste, parseJwStructuredExtract, matchJwPasteWithCatalog } from "@/lib/jwPasteParser";
+import type { ApplyJwImportInput, CatalogLesson, JwImportPreview } from "@/types/ipc";
 import React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -27,7 +31,7 @@ export function ImportWatchlistDialog({
   watchlistId,
   watchlistName,
   initialTermId,
-  initialTab = "catalog",
+  initialTab = "paste",
   isOnboarding = false,
   hasJcourseKey,
   onImported,
@@ -40,9 +44,16 @@ export function ImportWatchlistDialog({
   initialTab?: ImportTab;
   isOnboarding?: boolean;
   hasJcourseKey: boolean;
-  onImported: (addedCodes: string[], autoSync: boolean, source: ImportTab) => void;
+  onImported: (addedCodes: string[], autoSync: boolean, source: ImportTab, targetId?: string) => void;
 }) {
   const desktop = isTauriRuntime();
+  const isMac = React.useMemo(
+    () =>
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
+    []
+  );
+  const modKey = isMac ? "⌘" : "Ctrl";
   const queryClient = useQueryClient();
   const availableTab = desktop || initialTab === "paste" ? initialTab : "catalog";
   const [tab, setTab] = React.useState<ImportTab>(availableTab);
@@ -74,15 +85,40 @@ export function ImportWatchlistDialog({
   const [extractedCodes, setExtractedCodes] = React.useState<string[]>([]);
   const [fileName, setFileName] = React.useState<string | null>(null);
   const fileParseSeqRef = React.useRef(0);
+  const pasteSeqRef = React.useRef(0);
+
+  const [preview, setPreview] = React.useState<JwImportPreview | null>(null);
+  const [stripped, setStripped] = React.useState("");
+  const [mode, setMode] = React.useState<ApplyJwImportInput["mode"]>("calibrate");
+  const [hasCourses, setHasCourses] = React.useState(false);
+
+  const clearPastePreview = React.useCallback(() => {
+    pasteSeqRef.current += 1;
+    setPreview(null);
+    setStripped("");
+    setMode("calibrate");
+    setHasCourses(false);
+  }, []);
 
   React.useEffect(() => {
     if (open) return;
     fileParseSeqRef.current += 1;
+    clearPastePreview();
     setError(null);
     setInfo(null);
     setChosenTerm("");
     setSelectedGroup(null);
-  }, [open, watchlistId]);
+    setRawText("");
+    setExtractedCodes([]);
+    setFileName(null);
+    setLoading(false);
+  }, [open, clearPastePreview]);
+
+  React.useEffect(() => {
+    clearPastePreview();
+    setError(null);
+    setInfo(null);
+  }, [watchlistId, clearPastePreview]);
 
   const [refreshingSemesters, setRefreshingSemesters] = React.useState(false);
   const catalogOpen = open && tab === "catalog";
@@ -129,11 +165,21 @@ export function ImportWatchlistDialog({
     let unlisten: (() => void) | null = null;
     onJwExtracted((ev) => {
       if (disposed) return;
-      setLoading(false);
       setJwResult(ev);
       if (ev.error) {
+        setLoading(false);
         setError(ev.error);
-      } else if (ev.isNotSelectionPeriod) {
+        return;
+      }
+      if (ev.structuredJson) {
+        const structured = parseJwStructuredExtract(ev.structuredJson, chosenTerm || initialTermId || "");
+        if (structured) {
+          void buildPreviewFromParsed(structured);
+          return;
+        }
+      }
+      setLoading(false);
+      if (ev.isNotSelectionPeriod) {
         setInfo(
           "当前教务页面显示尚未进入选课阶段。你可以在教务窗口内切换到「信息查询 → 班级课表 / 个人课表」后再点读取，或直接使用「按专业载入」快速开始。"
         );
@@ -150,7 +196,7 @@ export function ImportWatchlistDialog({
       disposed = true;
       unlisten?.();
     };
-  }, [open, desktop]);
+  }, [open, desktop, chosenTerm, initialTermId]);
 
   // Paste preview extraction
   React.useEffect(() => {
@@ -220,6 +266,75 @@ export function ImportWatchlistDialog({
     }
   };
 
+  const differentTerm = !!initialTermId && !!preview && preview.termId !== initialTermId;
+
+  const buildPreviewFromParsed = async (parsed: Extract<ReturnType<typeof parseJwPaste>, { kind: "timetable" }>) => {
+    const seq = ++pasteSeqRef.current;
+    setError(null);
+    setInfo(null);
+    setPreview(null);
+    setStripped("");
+    setLoading(true);
+    try {
+      parsed.termId ||= selectedTerm || (await api.listCatalogSemesters(false))[0]?.termId;
+      if (pasteSeqRef.current !== seq) return;
+      if (!parsed.termId) throw new Error("未识别学期，请先在「按专业载入」选择学期。");
+      const termId = parsed.termId;
+      await api.syncCatalogSemester(termId);
+      if (pasteSeqRef.current !== seq) return;
+      const lessons: CatalogLesson[] = [];
+      while (true) {
+        const page = await api.queryCatalogLessons({ termId, offset: lessons.length, limit: 2000 });
+        if (pasteSeqRef.current !== seq) return;
+        lessons.push(...page.items);
+        if (lessons.length >= page.total || !page.items.length) break;
+      }
+      const crossTerm = Boolean(initialTermId && initialTermId !== termId);
+      const current = crossTerm ? undefined : await api.getWatchlistSchedule(watchlistId, termId);
+      if (pasteSeqRef.current !== seq) return;
+      setHasCourses(Boolean(current && (current.entries.length > 0 || (current.blockPlaceholders?.length ?? 0) > 0)));
+      setMode(crossTerm ? "new_plan" : "calibrate");
+      setPreview(matchJwPasteWithCatalog(parsed, lessons, current));
+    } catch (e) {
+      if (pasteSeqRef.current === seq) setError(extractErrorMessage(e));
+    } finally {
+      if (pasteSeqRef.current === seq) setLoading(false);
+    }
+  };
+
+  const handlePaste = async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const parsed = parseJwPaste(event.clipboardData.getData("text/html"), event.clipboardData.getData("text/plain"), chosenTerm || initialTermId);
+    if (parsed.kind === "codes") return;
+    event.preventDefault();
+    setFileName(null);
+    setRawText("");
+    setExtractedCodes([]);
+    if (parsed.kind === "plain_text_stripped") {
+      pasteSeqRef.current += 1;
+      setError(null);
+      setPreview(null);
+      setStripped(parsed.message);
+      return;
+    }
+    await buildPreviewFromParsed(parsed);
+  };
+
+  const applyPreview = async (fromJwWindow = false) => {
+    if (!preview) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await api.applyJwImport({ watchlistId, mode, preview });
+      if (fromJwWindow) await api.closeJwImportWindow().catch(() => {});
+      onImported(result.addedCodes, hasJcourseKey && autoSync, fromJwWindow ? "jw" : "paste", result.watchlistId);
+      onClose();
+    } catch (e) {
+      setError(extractErrorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handlePickFile = async () => {
     setError(null);
     const seq = ++fileParseSeqRef.current;
@@ -229,6 +344,8 @@ export function ImportWatchlistDialog({
       setLoading(true);
       const parsed = await api.parseCourseCodesFromFile(path);
       if (fileParseSeqRef.current !== seq) return;
+      setPreview(null);
+      setStripped("");
       setFileName(path.split(/[\\/]/).pop() ?? path);
       setExtractedCodes(parsed.codes);
       if (parsed.codes.length === 0) {
@@ -308,13 +425,7 @@ export function ImportWatchlistDialog({
       open={open}
       onClose={onClose}
       title={isOnboarding ? "欢迎使用源课 · 快速开始" : `导入课表 · ${watchlistName}`}
-      subtitle={
-        !desktop
-          ? "按专业载入本学期课表，或直接粘贴课号"
-          : isOnboarding
-          ? "按专业载入本学期课表，也可以从教务网或文件导入"
-          : "按专业快速载入当学期开课、从教务网读取，或直接粘贴课号"
-      }
+      subtitle="粘贴推荐课表、个人课表或课号，也可以按专业载入"
       maxWidth="max-w-2xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
@@ -353,20 +464,24 @@ export function ImportWatchlistDialog({
                   : "载入该专业课表"}
               </Button>
             )}
-            {tab === "jw" && jwResult && jwResult.codes.length > 0 && (
-              <Button variant="primary" disabled={loading} onClick={handleImportJwCodes}>
+            {tab === "jw" && (preview || (jwResult && jwResult.codes.length > 0)) && (
+              <Button
+                variant="primary"
+                disabled={loading || (preview ? !preview.matchedCourses.length && !preview.blocks.length : false)}
+                onClick={preview ? () => void applyPreview(true) : handleImportJwCodes}
+              >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                导入 {jwResult.codes.length} 门课
+                {preview ? "确认导入" : `导入 ${jwResult?.codes.length ?? 0} 门课`}
               </Button>
             )}
             {tab === "paste" && (
               <Button
                 variant="primary"
-                disabled={extractedCodes.length === 0 || loading}
-                onClick={handleSubmitPastedCodes}
+                disabled={loading || (preview ? !preview.matchedCourses.length && !preview.blocks.length : !extractedCodes.length || !!stripped)}
+                onClick={preview ? () => void applyPreview(false) : handleSubmitPastedCodes}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                导入 {extractedCodes.length} 个课号
+                {preview ? "确认导入" : `导入 ${extractedCodes.length} 个课号`}
               </Button>
             )}
           </div>
@@ -374,11 +489,11 @@ export function ImportWatchlistDialog({
       }
     >
       {/* Segmented Tabs */}
-      <div className={cn("mb-4 grid gap-1 rounded-xl bg-surface-subtle p-1", desktop ? "grid-cols-4" : "grid-cols-2")}>
+      <div className={cn("mb-4 grid gap-1 rounded-xl bg-surface-subtle p-1", desktop ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2")}>
         {[
+          { id: "paste" as const, icon: ClipboardPaste, label: desktop ? "粘贴教务课表 / 文件" : "粘贴教务课表 / 课号" },
           { id: "catalog" as const, icon: GraduationCap, label: "按专业载入" },
           { id: "jw" as const, icon: School, label: "教务网读取" },
-          { id: "paste" as const, icon: ClipboardPaste, label: desktop ? "粘贴 / 文件" : "粘贴课号" },
           { id: "jcourse" as const, icon: Globe, label: "社区已选" },
         ].filter((item) => desktop || item.id === "catalog" || item.id === "paste").map((item) => {
           const Icon = item.icon;
@@ -386,14 +501,16 @@ export function ImportWatchlistDialog({
           return (
             <button
               key={item.id}
+              disabled={loading}
               type="button"
               onClick={() => {
+                clearPastePreview();
                 setTab(item.id);
                 setError(null);
                 setInfo(null);
               }}
               className={cn(
-                "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
+                "flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
                 active
                   ? "bg-surface text-foreground shadow-xs"
                   : "text-muted hover:text-foreground"
@@ -574,7 +691,16 @@ export function ImportWatchlistDialog({
             </Button>
           </div>
 
-          {jwResult && jwResult.codes.length > 0 && (
+          {preview ? (
+            <JwPreview
+              data={preview}
+              mode={mode}
+              setMode={setMode}
+              differentTerm={differentTerm}
+              hasCourses={hasCourses}
+              onClear={clearPastePreview}
+            />
+          ) : jwResult && jwResult.codes.length > 0 && (
             <div className="rounded-xl border border-border bg-surface-subtle/35 p-3">
               <div className="mb-2 text-xs font-medium text-foreground">
                 识别到 {jwResult.codes.length} 个课号：
@@ -594,11 +720,55 @@ export function ImportWatchlistDialog({
       {/* Tab 3: Paste or File */}
       {tab === "paste" && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-secondary">
-              {desktop ? "粘贴课号或整段课表文本，也可以直接导入表格文件" : "粘贴课号或包含课号的课表文本"}
-            </span>
-            {desktop && (
+          <div className="rounded-xl border border-border/80 bg-surface-subtle/45 p-3.5 text-xs leading-relaxed space-y-2.5">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-start gap-2 min-w-0">
+                <span className="mt-0.5 inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-[10.5px] font-semibold text-white">
+                  1
+                </span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-foreground">打开教务网「推荐课表选课」或「个人课表」</div>
+                  <p className="mt-0.5 text-[11.5px] text-muted">
+                    若登录后停在首页，点「选课 → 推荐课表选课」即可。源课不接触账号密码。
+                  </p>
+                </div>
+              </div>
+              <JwLink recommended />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[10.5px] font-semibold text-accent">
+                2
+              </span>
+              <span className="text-secondary">
+                在教务课表页按{" "}
+                <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-2xs">
+                  {modKey}+A
+                </kbd>{" "}
+                全选，再按{" "}
+                <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-2xs">
+                  {modKey}+C
+                </kbd>{" "}
+                复制
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[10.5px] font-semibold text-accent">
+                3
+              </span>
+              <span className="text-secondary">
+                点下方输入框按{" "}
+                <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground shadow-2xs">
+                  {modKey}+V
+                </kbd>{" "}
+                粘贴，自动匹配本专业班次与体育板块
+              </span>
+            </div>
+          </div>
+
+          {desktop && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Button variant="outline" size="sm" onClick={handlePickFile} disabled={loading}>
                   <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -617,26 +787,70 @@ export function ImportWatchlistDialog({
                   </Button>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <Textarea
-            rows={5}
+            rows={2}
+            disabled={loading}
+            onPaste={handlePaste}
             value={rawText}
             onChange={(e) => {
               setFileName(null);
+              setPreview(null);
+              setStripped("");
+              setError(null);
               setRawText(e.target.value);
             }}
-            placeholder="例如：MATH1205H, CS1501, SE2322，或直接整段粘贴含课号的文本…"
+            placeholder={`点此按 ${modKey}+V 粘贴教务课表，或直接输入课号（如 MATH1205H、CS1501）`}
             className="font-mono text-xs leading-relaxed"
           />
 
+          {!preview && !stripped && !loading && extractedCodes.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted">
+              <span>非选课期、手机访问或不想登教务网？</span>
+              <button
+                type="button"
+                onClick={() => setTab("catalog")}
+                className="font-medium text-accent hover:underline cursor-pointer"
+              >
+                切到「按专业载入」3 秒开始 →
+              </button>
+            </div>
+          )}
+
+          {loading && !preview && !fileName && (
+            <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-subtle/50 px-3 py-2.5 text-xs text-secondary">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+              正在同步本学期开课目录并匹配教学班…
+            </div>
+          )}
+          {stripped && <div role="alert" className="rounded-xl border border-warn/30 bg-warn-soft p-3 text-xs leading-relaxed text-warn">
+            {stripped}{" "}
+            <button
+              type="button"
+              className="font-medium underline cursor-pointer"
+              onClick={() => setTab("catalog")}
+            >
+              切到「按专业载入」
+            </button>
+          </div>}
+          {preview && (
+            <JwPreview
+              data={preview}
+              mode={mode}
+              setMode={setMode}
+              differentTerm={differentTerm}
+              hasCourses={hasCourses}
+              onClear={clearPastePreview}
+            />
+          )}
           {extractedCodes.length > 0 && (
             <div className="rounded-xl border border-border bg-surface-subtle/35 p-3">
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1 font-medium text-foreground">
                   <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  识别到 {extractedCodes.length} 个课号（点击 × 可剔除）
+                  {fileName ? "文件" : "课号文本"} · {initialTermId || selectedTerm || "最新学期"} · {extractedCodes.length} 个课号（点 × 移除）
                 </span>
                 <button
                   type="button"
