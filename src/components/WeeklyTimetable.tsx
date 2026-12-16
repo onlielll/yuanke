@@ -32,6 +32,7 @@ import {
   conflictsWithHoveredStack,
   parityBadge,
   placeholderMatchesWeekScope,
+  selectComparableCourses,
   weekScopeLabel,
   type WeekScope,
   type ConflictStack,
@@ -1916,16 +1917,10 @@ function CourseSlotInspector({
     return first?.lesson.timeSlots[0] ?? null;
   }, [entry.offeredClasses, majorOffered]);
 
-  const comparableCourses = React.useMemo(() => {
-    const map = new Map<number, CourseItem>();
-    for (const oc of entry.offeredClasses) {
-      if (oc.matchedCourse) map.set(oc.matchedCourse.id, oc.matchedCourse);
-    }
-    if (map.size === 0) {
-      for (const c of entry.allCachedCourses) map.set(c.id, c);
-    }
-    return Array.from(map.values()).slice(0, 8);
-  }, [entry]);
+  const comparableCourses = React.useMemo(
+    () => selectComparableCourses(entry, majorOffered, otherOffered, showOtherGroups),
+    [entry, majorOffered, otherOffered, showOtherGroups]
+  );
 
   const communityCategories = React.useMemo(() => {
     const set = new Set<string>();

@@ -1,4 +1,4 @@
-import type { BlockPlaceholder, OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
+import type { BlockPlaceholder, CourseItem, OfferedClassView, ScheduleCourseEntry, TimeSlot, WatchlistSchedulePayload } from "../types/ipc.ts";
 import { lessonMatchesGroup, ownMajorClasses, addSlotsToBoard, lessonConflictsWithBoard, slotsOverlap, timePattern } from "./scheduleEngine.ts";
 
 export type WeekScope = "all" | "odd" | "even" | "first_half" | "second_half";
@@ -25,6 +25,42 @@ export function slotMatchesWeekScope(weekMask: number, scope: WeekScope): boolea
 
 export function placeholderMatchesWeekScope(block: BlockPlaceholder, scope: WeekScope): boolean {
   return slotMatchesWeekScope(block.weekMask, scope);
+}
+
+/**
+ * Pick courses to pass into CompareModal from the timetable inspector:
+ * strictly prefer the visible eligible classes (`majorOffered`), keeping their
+ * sorted order so recommended/own-major teachers are never displaced by other-college
+ * teachers. Only append `otherOffered` when the user explicitly expanded them, and
+ * only fall back to `allCachedCourses` when the term has no offered classes at all.
+ */
+export function selectComparableCourses(
+  entry: Pick<ScheduleCourseEntry, "offeredClasses" | "allCachedCourses">,
+  majorOffered: OfferedClassView[],
+  otherOffered: OfferedClassView[],
+  includeOtherGroups: boolean,
+  limit = 8
+): CourseItem[] {
+  const map = new Map<number, CourseItem>();
+  const sources = includeOtherGroups ? [...majorOffered, ...otherOffered] : majorOffered;
+  for (const oc of sources) {
+    if (oc.matchedCourse && !map.has(oc.matchedCourse.id)) {
+      map.set(oc.matchedCourse.id, oc.matchedCourse);
+      if (map.size >= limit) break;
+    }
+  }
+  if (map.size === 0 && entry.offeredClasses.length === 0) {
+    const sorted = [...entry.allCachedCourses].sort(
+      (a, b) => (b.rating.score - a.rating.score) || (b.rating.count - a.rating.count)
+    );
+    for (const c of sorted) {
+      if (!map.has(c.id)) {
+        map.set(c.id, c);
+        if (map.size >= limit) break;
+      }
+    }
+  }
+  return Array.from(map.values());
 }
 
 export function shouldAutoCollapseSidebar(viewportWidth: number, inspectorOpen: boolean): boolean {

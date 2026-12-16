@@ -5,7 +5,7 @@ import { db } from "./web-test-env.mjs";
 import { parseJwPaste, parseJwStructuredExtract, matchJwPasteWithCatalog } from "../src/lib/jwPasteParser.ts";
 import { parseCatalogRows } from "../src/lib/catalogParser.ts";
 import { defaultRankedClasses } from "../src/lib/rushOrder.ts";
-import { countCourseTimePatterns, buildScheduleGridBlocks } from "../src/lib/timetable.ts";
+import { countCourseTimePatterns, buildScheduleGridBlocks, selectComparableCourses } from "../src/lib/timetable.ts";
 import { collectOccupiedSlots, generateAutoSchedules } from "../src/lib/scheduleEngine.ts";
 const { webApi: api } = await import("../src/lib/webApi.ts");
 
@@ -213,6 +213,28 @@ test("真实推荐课表无中文学期标题、周五无课时不误报残缺�
   assert.equal(res.termId, "2026-2027_2");
   assert.equal(res.isPartialCopy, false);
   assert.equal(res.entries[0].courseName, "系统模型&控制");
+});
+
+test("对比老师默认只对比当前可选的推荐/本专业老师，不混入外院且不漏选", () => {
+  const mk = (id, name, score) => ({
+    lesson: { jxbId: `j${id}`, code: "MARX1204", timeSlots: [] },
+    matchedCourse: { id, code: "MARX1204", name: "马原", mainTeacher: { name }, rating: { score, count: 20 } },
+    picked: false,
+    conflictsWith: [],
+  });
+  const others = Array.from({ length: 8 }, (_, i) => mk(100 + i, `外院${i}`, 4.8 - i * 0.1));
+  const major = [mk(1, "祝薇", 4.73), mk(2, "钟晨宁", 4.70), mk(3, "鲍金", 3.46)];
+  const entry = { offeredClasses: [...others, ...major], allCachedCourses: [...others, ...major].map(x => x.matchedCourse) };
+
+  // 未展开其他学院时：严格只返回本专业/教务推荐的 3 位老师
+  assert.deepEqual(selectComparableCourses(entry, major, others, false).map(c => c.id), [1, 2, 3]);
+  // 展开其他学院时：推荐的 3 位必须全部保留在前面，再补足至最多 8 位
+  assert.deepEqual(selectComparableCourses(entry, major, others, true).map(c => c.id), [1, 2, 3, 100, 101, 102, 103, 104]);
+  // 本学期有开课但可选老师均无社区条目时：不拿外院往年老师冒充
+  const noMatch = [{ lesson: { jxbId: "j999", code: "MARX1204", timeSlots: [] }, matchedCourse: null, picked: false, conflictsWith: [] }];
+  assert.deepEqual(selectComparableCourses(entry, noMatch, others, false), []);
+  // 本学期无开课记录时：仍回退历史缓存按分排序
+  assert.deepEqual(selectComparableCourses({ offeredClasses: [], allCachedCourses: entry.allCachedCourses }, [], [], false, 3).map(c => c.id), [100, 1, 101]);
 });
 
 const direct = data => parseJwStructuredExtract(JSON.stringify(data));
