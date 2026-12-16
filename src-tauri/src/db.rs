@@ -1299,10 +1299,6 @@ impl Db {
         }
         tx.execute("DELETE FROM reviews WHERE course_id=?1", [id])?;
         tx.execute("DELETE FROM review_trends WHERE course_id=?1", [id])?;
-        tx.execute(
-            "DELETE FROM ai_summaries WHERE scope_key=?1",
-            [format!("course:{id}")],
-        )?;
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO reviews (id,course_id,semester,score,rating,content,moderator_remark,
@@ -1430,18 +1426,36 @@ impl Db {
                 .collect(),
             None => Vec::new(),
         };
+        let reviews = self.reviews(id)?;
+        let mut ai_summary = self.latest_summary(id)?;
+        if let Some(ref mut summary) = ai_summary {
+            if course.reviews_fetched_at.is_some() {
+                let data = vec![CourseData {
+                    course: course.clone(),
+                    reviews: reviews.clone(),
+                    ai_summary: None,
+                }];
+                if crate::ai::is_summary_stale(summary, &data) {
+                    summary.is_stale = Some(true);
+                }
+            }
+        }
         Ok(CourseDetailPayload {
             course,
-            reviews: self.reviews(id)?,
+            reviews,
             trends,
             same_code_courses,
             same_teacher_courses,
             offered_semesters: semesters.into_iter().rev().collect(),
-            ai_summary: self.latest_summary(id)?,
+            ai_summary,
         })
     }
 
     pub fn latest_summary(&self, id: i64) -> Result<Option<AiSummaryRecord>> {
+        self.latest_summary_by_scope(&format!("course:{id}"))
+    }
+
+    pub fn latest_summary_by_scope(&self, scope_key: &str) -> Result<Option<AiSummaryRecord>> {
         Ok(self
             .connection
             .query_row(
@@ -1449,7 +1463,7 @@ impl Db {
                     "SELECT {AI_COLUMNS} FROM ai_summaries
             WHERE scope_key=?1 ORDER BY created_at DESC, rowid DESC LIMIT 1"
                 ),
-                [format!("course:{id}")],
+                [scope_key],
                 summary_from_row,
             )
             .optional()?)
@@ -1778,6 +1792,7 @@ fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<AiSummaryRecord> {
         content: row.get(5)?,
         created_at: row.get(6)?,
         from_cache: true,
+        is_stale: None,
     })
 }
 
@@ -2729,5 +2744,107 @@ mod tests {
         assert_eq!(db.list_watchlists().unwrap().len(), 1);
         assert!(db.remove_codes(&id, &codes, None).is_err());
         assert_eq!(db.watchlist_codes(&id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn latest_summary_by_scope_and_detail_staleness() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        db.store_courses(vec![api_item(json!({
+            "id": 1,
+            "code": "MARX1204",
+            "name": "马克思主义基本原理",
+            "rating": {"score": 4.7, "avg": 4.8, "count": 1},
+        }))])
+        .unwrap();
+        let initial_reviews = vec![ReviewItem {
+            id: 101,
+            course_id: 1,
+            rating: 5,
+            content: "给分很好".into(),
+            updated_at: "2026-12-10T00:00:00Z".into(),
+            ..ReviewItem::default()
+        }];
+        db.store_reviews(1, &initial_reviews, &[]).unwrap();
+        let loaded = CourseData {
+            course: db.course(1).unwrap().unwrap(),
+            reviews: db.reviews(1).unwrap(),
+            ai_summary: None,
+        };
+        let mut rec = crate::ai::summary_record(
+            "course:1".into(),
+            &[loaded],
+            crate::models::Provider::Deepseek,
+            "deepseek-chat",
+        );
+        rec.content = "单课 AI 总结".into();
+        rec.sample_count = 1;
+        db.store_summary(&rec).unwrap();
+
+        // Unchanged reviews (even after re-storing the exact same reviews) => not stale
+        db.store_reviews(1, &initial_reviews, &[]).unwrap();
+        let detail = db.detail(1).unwrap();
+        let summary = detail.ai_summary.unwrap();
+        assert_eq!(summary.content, "单课 AI 总结");
+        assert_eq!(summary.is_stale, None);
+
+        // New review added => still returns saved summary, flagged is_stale = Some(true)
+        let mut updated_reviews = initial_reviews.clone();
+        updated_reviews.push(ReviewItem {
+            id: 102,
+            course_id: 1,
+            rating: 4,
+            content: "作业略多".into(),
+            updated_at: "2026-12-16T00:00:00Z".into(),
+            ..ReviewItem::default()
+        });
+        db.store_reviews(1, &updated_reviews, &[]).unwrap();
+        let detail_after = db.detail(1).unwrap();
+        let stale_summary = detail_after.ai_summary.unwrap();
+        assert_eq!(stale_summary.content, "单课 AI 总结");
+        assert_eq!(stale_summary.is_stale, Some(true));
+
+        // Same count & same updated_at, but edited review content => still flagged is_stale
+        let edited_reviews = vec![ReviewItem {
+            id: 101,
+            course_id: 1,
+            rating: 2,
+            content: "给分变严格了".into(),
+            updated_at: "2026-12-10T00:00:00Z".into(),
+            ..ReviewItem::default()
+        }];
+        db.store_reviews(1, &edited_reviews, &[]).unwrap();
+        assert_eq!(db.detail(1).unwrap().ai_summary.unwrap().is_stale, Some(true));
+
+        // Successfully fetched empty reviews => still flagged is_stale
+        db.store_reviews(1, &[], &[]).unwrap();
+        assert_eq!(db.detail(1).unwrap().ai_summary.unwrap().is_stale, Some(true));
+
+        // Compare scope returns latest summary by scope_key
+        db.store_summary(&AiSummaryRecord {
+            cache_key: "cmp-old".into(),
+            scope_key: "compare:1,2".into(),
+            provider: "deepseek".into(),
+            model: "deepseek-chat".into(),
+            sample_count: 2,
+            content: "旧对比".into(),
+            created_at: "2026-12-15T00:00:00Z".into(),
+            ..AiSummaryRecord::default()
+        })
+        .unwrap();
+        db.store_summary(&AiSummaryRecord {
+            cache_key: "cmp-new".into(),
+            scope_key: "compare:1,2".into(),
+            provider: "gemini".into(),
+            model: "gemini-2.5-flash".into(),
+            sample_count: 3,
+            content: "新对比".into(),
+            created_at: "2026-12-16T00:00:00Z".into(),
+            ..AiSummaryRecord::default()
+        })
+        .unwrap();
+        let latest_cmp = db.latest_summary_by_scope("compare:1,2").unwrap().unwrap();
+        assert_eq!(latest_cmp.content, "新对比");
+        assert_eq!(latest_cmp.model, "gemini-2.5-flash");
     }
 }

@@ -63,6 +63,8 @@ export interface AiSummaryRecord {
   content: string;
   createdAt: string;
   fromCache: boolean;
+  isStale?: boolean;
+  contentFingerprint?: string;
 }
 
 export interface CourseDetailPayload {

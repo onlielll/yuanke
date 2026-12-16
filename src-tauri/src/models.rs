@@ -79,6 +79,8 @@ pub struct AiSummaryRecord {
     pub content: String,
     pub created_at: String,
     pub from_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_stale: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -488,6 +490,15 @@ impl Provider {
             Self::Deepseek => "deepseek",
             Self::Gemini => "gemini",
             Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "deepseek" => Some(Self::Deepseek),
+            "gemini" => Some(Self::Gemini),
+            "custom" => Some(Self::Custom),
+            _ => None,
         }
     }
 

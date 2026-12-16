@@ -146,12 +146,7 @@ fn timestamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub fn summary_record(
-    scope_key: String,
-    data: &[CourseData],
-    provider: Provider,
-    model: &str,
-) -> AiSummaryRecord {
+pub fn legacy_summary_cache_key(scope_key: &str, data: &[CourseData], model: &str) -> String {
     let updated = data
         .iter()
         .flat_map(|course| &course.reviews)
@@ -164,8 +159,65 @@ pub fn summary_record(
     } else {
         PROMPT_VERSION
     };
-    let cache_key = hex::encode(Sha256::digest(
+    hex::encode(Sha256::digest(
         format!("{scope_key}|{updated}|{count}|{model}|{prompt_version}").as_bytes(),
+    ))
+}
+
+fn content_fingerprint(scope_key: &str, data: &[CourseData]) -> String {
+    let comparison = scope_key.starts_with("compare:");
+    let mut ordered: Vec<&CourseData> = data.iter().collect();
+    ordered.sort_by_key(|item| item.course.id);
+    let mut hasher = Sha256::new();
+    for item in ordered {
+        let c = &item.course;
+        let teacher = c
+            .main_teacher
+            .as_ref()
+            .map(|t| t.name.as_str())
+            .unwrap_or_default();
+        let meta = serde_json::json!([
+            c.id,
+            c.code,
+            c.name,
+            teacher,
+            c.last_semester,
+            c.rating.score,
+            c.rating.avg,
+            c.rating.count,
+            c.rating.distribution,
+        ]);
+        hasher.update(meta.to_string().as_bytes());
+        hasher.update(b"\n");
+        for rev in review_sample(&item.reviews, comparison) {
+            let entry = serde_json::json!([
+                rev.id,
+                rev.semester,
+                rev.rating,
+                rev.score,
+                plain_line(&rev.content),
+            ]);
+            hasher.update(entry.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+    }
+    hex::encode(hasher.finalize())
+}
+
+pub fn summary_record(
+    scope_key: String,
+    data: &[CourseData],
+    provider: Provider,
+    model: &str,
+) -> AiSummaryRecord {
+    let prompt_version = if scope_key.starts_with("compare:") && has_mixed_codes(data) {
+        CROSS_COURSE_PROMPT_VERSION
+    } else {
+        PROMPT_VERSION
+    };
+    let fp = content_fingerprint(&scope_key, data);
+    let cache_key = hex::encode(Sha256::digest(
+        format!("v2|{scope_key}|{}|{model}|{prompt_version}|{fp}", provider.id()).as_bytes(),
     ));
     AiSummaryRecord {
         cache_key,
@@ -175,6 +227,22 @@ pub fn summary_record(
         created_at: timestamp(),
         ..AiSummaryRecord::default()
     }
+}
+
+pub fn is_summary_stale(summary: &AiSummaryRecord, data: &[CourseData]) -> bool {
+    let provider = Provider::from_id(&summary.provider).unwrap_or(Provider::Deepseek);
+    let current_key = summary_record(
+        summary.scope_key.clone(),
+        data,
+        provider,
+        &summary.model,
+    )
+    .cache_key;
+    if summary.cache_key == current_key {
+        return false;
+    }
+    let legacy_key = legacy_summary_cache_key(&summary.scope_key, data, &summary.model);
+    summary.cache_key != legacy_key
 }
 
 fn review_sample(reviews: &[ReviewItem], comparison: bool) -> Vec<&ReviewItem> {
@@ -643,9 +711,15 @@ mod tests {
         assert_eq!(same_count, 8);
         let same_cache = summary_record("compare:1,2".into(), &data, Provider::Deepseek, "model");
         assert_eq!(
-            same_cache.cache_key,
+            legacy_summary_cache_key("compare:1,2", &data, "model"),
             hex::encode(Sha256::digest(b"compare:1,2||20|model|1"))
         );
+        assert!(!is_summary_stale(&same_cache, &data));
+        let custom_cache = summary_record("compare:1,2".into(), &data, Provider::Custom, "model");
+        assert_ne!(custom_cache.cache_key, same_cache.cache_key);
+        let mut legacy_record = same_cache.clone();
+        legacy_record.cache_key = legacy_summary_cache_key("compare:1,2", &data, "model");
+        assert!(!is_summary_stale(&legacy_record, &data));
 
         data[1] = data_item(2, "MATH1205H", false);
         let (cross, cross_count) = prompt(&data, true, &keys);

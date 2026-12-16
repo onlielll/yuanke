@@ -10,9 +10,16 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { api, copyTextSafe, onAiChunk, pickSaveFile } from "@/lib/tauri";
+import { api, copyTextSafe, pickSaveFile } from "@/lib/tauri";
+import {
+  aiScopeKey,
+  pickLatestSummary,
+  startCompareAiTask,
+  subscribeAiTask,
+  type AiTaskSnapshot,
+} from "@/lib/aiTaskManager";
 import { extractErrorMessage } from "@/lib/utils";
-import type { CourseItem } from "@/types/ipc";
+import type { AiSummaryRecord, CourseItem } from "@/types/ipc";
 import { Badge, Button, Modal } from "@/components/ui/primitives";
 import { MiniDistributionBar, RatingBadge } from "@/components/RatingBadge";
 import { MarkdownView } from "@/components/MarkdownView";
@@ -33,64 +40,18 @@ export function CompareModal({
   onOpenSettings: () => void;
 }) {
   const viewSignal = useViewSignal();
-  const [aiContent, setAiContent] = React.useState("");
-  const [aiMeta, setAiMeta] = React.useState<{
-    model: string;
-    sampleCount: number;
-    fromCache: boolean;
-  } | null>(null);
-  const [streaming, setStreaming] = React.useState(false);
+  const [taskSnapshot, setTaskSnapshot] = React.useState<AiTaskSnapshot | null>(null);
+  const [cachedSummary, setCachedSummary] = React.useState<AiSummaryRecord | null>(null);
   const [packBusy, setPackBusy] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [packError, setPackError] = React.useState<string | null>(null);
   const [removedIds, setRemovedIds] = React.useState<Set<number>>(new Set());
-  const activeReqRef = React.useRef<string | null>(null);
 
+  const inputIdsKey = courses.map((c) => c.id).join(",");
   React.useEffect(() => {
     setRemovedIds(new Set());
-  }, [open, courses.map((c) => c.id).join(",")]);
-
-  const activeIdsKey = courses
-    .filter((c) => !removedIds.has(c.id))
-    .map((c) => c.id)
-    .join(",");
-
-  React.useEffect(() => {
-    activeReqRef.current = null;
-    setAiContent("");
-    setAiMeta(null);
-    setError(null);
-    setNotice(null);
-    setStreaming(false);
-  }, [open, activeIdsKey]);
-
-  React.useEffect(() => {
-    if (!open) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    onAiChunk((chunk) => {
-      if (disposed || chunk.requestId !== activeReqRef.current) return;
-      if (chunk.error) {
-        setError(chunk.error);
-        setStreaming(false);
-        return;
-      }
-      if (chunk.delta) {
-        setAiContent((prev) => prev + chunk.delta);
-      }
-      if (chunk.done) {
-        setStreaming(false);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [open]);
+  }, [open, inputIdsKey]);
 
   const sorted = React.useMemo(
     () =>
@@ -103,38 +64,88 @@ export function CompareModal({
     [courses, removedIds]
   );
 
+  const compareIds = React.useMemo(
+    () => sorted.slice(0, 8).map((c) => c.id),
+    [sorted]
+  );
+
+  const scopeKey = React.useMemo(
+    () => (compareIds.length > 0 ? aiScopeKey("compare", compareIds) : null),
+    [compareIds]
+  );
+
+  React.useEffect(() => {
+    if (!open || !scopeKey) {
+      setTaskSnapshot(null);
+      return;
+    }
+    return subscribeAiTask(scopeKey, setTaskSnapshot);
+  }, [open, scopeKey]);
+
+  React.useEffect(() => {
+    setPackError(null);
+    setNotice(null);
+    setCachedSummary(null);
+    if (!open || !scopeKey || compareIds.length === 0) return;
+    let cancelled = false;
+    api
+      .getCachedAiSummary("compare", compareIds)
+      .then((rec) => {
+        if (!cancelled) setCachedSummary(rec);
+      })
+      .catch(() => {
+        if (!cancelled) setCachedSummary(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, scopeKey]);
+
+  React.useEffect(() => {
+    if (taskSnapshot?.status === "done" && taskSnapshot.record && taskSnapshot.scopeKey === scopeKey) {
+      setCachedSummary((prev) => pickLatestSummary(prev, taskSnapshot.record));
+    }
+  }, [taskSnapshot, scopeKey]);
+
   const uniqueCodes = React.useMemo(
     () => Array.from(new Set(sorted.map((c) => c.code))),
     [sorted]
   );
   const isSameCourse = uniqueCodes.length === 1;
 
-  const runBuiltInAi = async (forceRefresh: boolean) => {
-    const ids = sorted.slice(0, 8).map((c) => c.id);
-    if (ids.length === 0) return;
-    setError(null);
+  const streaming = taskSnapshot?.status === "running";
+  const resolvedSummary = React.useMemo(() => {
+    if (streaming) return null;
+    const taskRecord =
+      taskSnapshot?.status === "done" || taskSnapshot?.status === "error"
+        ? taskSnapshot.record
+        : null;
+    return pickLatestSummary(cachedSummary, taskRecord);
+  }, [streaming, cachedSummary, taskSnapshot]);
+
+  const aiContent = streaming
+    ? (taskSnapshot?.content ?? "")
+    : (resolvedSummary?.content ?? "");
+  const aiMeta = resolvedSummary
+    ? {
+        model: resolvedSummary.model,
+        sampleCount: resolvedSummary.sampleCount,
+        savedLocally: resolvedSummary.sampleCount > 0,
+        isStale: Boolean(resolvedSummary.isStale),
+      }
+    : null;
+  const error = packError || (taskSnapshot?.status === "error" ? taskSnapshot.error : null);
+
+  const runBuiltInAi = (forceRefresh: boolean) => {
+    if (compareIds.length < 2) return;
+    setPackError(null);
     setNotice(null);
-    setAiContent("");
-    setAiMeta(null);
-    setStreaming(true);
-    const reqId = `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    activeReqRef.current = reqId;
-    try {
-      const rec = await api.compareCoursesAi(reqId, ids, forceRefresh, viewSignal.current);
-      if (activeReqRef.current !== reqId) return;
-      setAiContent(rec.content);
-      setAiMeta({ model: rec.model, sampleCount: rec.sampleCount, fromCache: rec.fromCache });
-    } catch (e) {
-      if (activeReqRef.current !== reqId) return;
-      setError(extractErrorMessage(e));
-    } finally {
-      if (activeReqRef.current === reqId) setStreaming(false);
-    }
+    void startCompareAiTask(compareIds, forceRefresh);
   };
 
   const handleWebAiPack = async (mode: "copy" | "save") => {
     setPackBusy(true);
-    setError(null);
+    setPackError(null);
     setNotice(null);
     try {
       const title = isSameCourse
@@ -162,7 +173,7 @@ export function CompareModal({
         }
       }
     } catch (e) {
-      setError(extractErrorMessage(e));
+      setPackError(extractErrorMessage(e));
     } finally {
       setPackBusy(false);
     }
@@ -264,7 +275,7 @@ export function CompareModal({
                     >
                       看评价 →
                     </Button>
-                    {sorted.length > 1 && (
+                    {sorted.length > 2 && (
                       <button
                         type="button"
                         aria-label={`移出 ${c.mainTeacher?.name || c.code}`}
@@ -292,43 +303,46 @@ export function CompareModal({
       {/* AI Comparison */}
       <div className="mt-4 rounded-xl border border-border bg-surface-subtle/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="h-4 w-4 text-accent" />
             <h3 className="text-[13.5px] font-semibold text-foreground">AI 选课对比建议</h3>
             {aiMeta && (
               <Badge tone="neutral">
-                {aiMeta.model} · {aiMeta.sampleCount} 条评价
+                {aiMeta.model} · {aiMeta.sampleCount} 条评价{aiMeta.savedLocally ? " · 已本地保存" : ""}
               </Badge>
+            )}
+            {aiMeta?.isStale && (
+              <Badge tone="warn">评论有更新</Badge>
             )}
           </div>
           <div className="flex items-center gap-2">
             {hasAiKey ? (
-              <>
-                {aiContent && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={streaming}
-                    onClick={() => runBuiltInAi(true)}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    重新生成
-                  </Button>
-                )}
+              streaming ? (
+                <Button variant="primary" size="sm" disabled>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  正在生成…
+                </Button>
+              ) : aiContent ? (
+                <Button
+                  variant={aiMeta?.isStale ? "primary" : "outline"}
+                  size="sm"
+                  disabled={compareIds.length < 2}
+                  onClick={() => runBuiltInAi(true)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重新生成
+                </Button>
+              ) : (
                 <Button
                   variant="primary"
                   size="sm"
-                  disabled={streaming || sorted.length === 0}
+                  disabled={compareIds.length < 2}
                   onClick={() => runBuiltInAi(false)}
                 >
-                  {streaming ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
-                  {streaming ? "正在生成…" : "开始对比"}
+                  <Bot className="h-3.5 w-3.5" />
+                  开始对比
                 </Button>
-              </>
+              )
             ) : (
               <Button variant="outline" size="sm" onClick={onOpenSettings}>
                 配置 AI 服务
@@ -337,11 +351,17 @@ export function CompareModal({
           </div>
         </div>
 
+        {streaming && !aiContent && (
+          <p className="mt-2 text-xs text-muted leading-relaxed">
+            正在汇总评价并生成对比建议，关闭此窗口也会在后台继续并自动保存。
+          </p>
+        )}
+
         {!aiContent && !streaming && (
           <p className="mt-2 text-xs text-muted leading-relaxed">
             {hasAiKey
-              ? "点「开始对比」自动生成选课建议，也可点左下角直接复制给网页 AI。"
-              : "点左下角「复制给 AI」，粘贴到 DeepSeek、豆包、Kimi 等聊天框即可对比各位老师。"}
+              ? "点「开始对比」自动生成选课建议（结果会自动保存在本地），也可点左下角直接复制给网页 AI。"
+              : "点左下角「复制给网页 AI」，粘贴到 DeepSeek、豆包、Kimi 等聊天框即可对比各位老师。"}
           </p>
         )}
 

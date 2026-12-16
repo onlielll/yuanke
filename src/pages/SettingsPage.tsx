@@ -26,6 +26,7 @@ import {
   setWebReviewApiBaseUrl,
 } from "@/lib/tauri";
 import { cn, extractErrorMessage, formatBytes } from "@/lib/utils";
+import { clearAiTasks } from "@/lib/aiTaskManager";
 import type { AiProviderId } from "@/types/ipc";
 import { checkWebVersion } from "@/lib/webVersionCheck";
 import {
@@ -236,6 +237,9 @@ export function SettingsPage({ desktopUpdates, onWebUpdate, focusKey, onReturn }
         queryClient.removeQueries({ queryKey: ["starred-summaries"] });
       }
       await api.clearCache(scope);
+      if (scope === "ai" || scope === "all") {
+        clearAiTasks();
+      }
       setCacheMsg("缓存已清理。");
       queryClient.invalidateQueries({ queryKey: ["cache-stats"] });
       queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });

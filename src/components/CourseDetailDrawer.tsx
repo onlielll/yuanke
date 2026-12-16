@@ -25,9 +25,15 @@ import {
 import {
   api,
   copyTextSafe,
-  onAiChunk,
   openExternalSafe,
 } from "@/lib/tauri";
+import {
+  aiScopeKey,
+  pickLatestSummary,
+  startCourseAiTask,
+  subscribeAiTask,
+  type AiTaskSnapshot,
+} from "@/lib/aiTaskManager";
 import { extractCourseInsights } from "@/lib/courseInsights";
 import { LOW_REVIEW_THRESHOLD, summarizeOtherTeacherCourses } from "@/lib/teacherReference";
 import { cn, extractErrorMessage, formatRelativeTime } from "@/lib/utils";
@@ -114,7 +120,6 @@ export function CourseDetailDrawer({
   const [reviewsPageError, setReviewsPageError] = React.useState<string | null>(null);
   const reviewsPageReqRef = React.useRef<AbortController | null>(null);
 
-  const [aiContent, setAiContent] = React.useState("");
   const [otherCoursesExpanded, setOtherCoursesExpanded] = React.useState(false);
   const [showAllOtherCourses, setShowAllOtherCourses] = React.useState(false);
 
@@ -122,18 +127,14 @@ export function CourseDetailDrawer({
     setOtherCoursesExpanded(false);
     setShowAllOtherCourses(false);
   }, [courseId]);
-  const [aiModelLabel, setAiModelLabel] = React.useState<string | null>(null);
-  const [aiSampleCount, setAiSampleCount] = React.useState<number | null>(null);
-  const [aiFromCache, setAiFromCache] = React.useState(false);
-  const [streaming, setStreaming] = React.useState(false);
-  const [aiError, setAiError] = React.useState<string | null>(null);
+  const [taskSnapshot, setTaskSnapshot] = React.useState<AiTaskSnapshot | null>(null);
+  const [packError, setPackError] = React.useState<string | null>(null);
   const [copiedPack, setCopiedPack] = React.useState(false);
   const [packBusy, setPackBusy] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const [refreshError, setRefreshError] = React.useState<string | null>(null);
   const refreshRequest = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => refreshRequest.current?.abort(), [courseId, hasJcourseKey]);
-  const activeReqRef = React.useRef<string | null>(null);
 
   const placeholderPayload = React.useMemo<CourseDetailPayload | undefined>(() => {
     if (courseId === null || !hasJcourseKey) return undefined;
@@ -198,10 +199,8 @@ export function CourseDetailDrawer({
   const data = hasJcourseKey ? result : undefined;
 
   React.useEffect(() => {
-    activeReqRef.current = null;
     reviewsPageReqRef.current?.abort();
-    setStreaming(false);
-    setAiError(null);
+    setPackError(null);
     setRefreshError(null);
     setSortBy("likes");
     setPendingSort(null);
@@ -293,46 +292,46 @@ export function CourseDetailDrawer({
     }
   };
 
-  React.useEffect(() => {
-    if (data?.aiSummary) {
-      setAiContent(data.aiSummary.content);
-      setAiModelLabel(data.aiSummary.model);
-      setAiSampleCount(data.aiSummary.sampleCount);
-      setAiFromCache(true);
-    } else if (!streaming) {
-      setAiContent("");
-      setAiModelLabel(null);
-      setAiSampleCount(null);
-      setAiFromCache(false);
-    }
-  }, [courseId, data?.aiSummary?.cacheKey]);
+  const aiTaskScopeKey = React.useMemo(
+    () => (courseId !== null ? aiScopeKey("course", [courseId]) : null),
+    [courseId]
+  );
 
   React.useEffect(() => {
-    if (courseId === null) return;
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    onAiChunk((chunk) => {
-      if (disposed || chunk.requestId !== activeReqRef.current) return;
-      if (chunk.error) {
-        setAiError(chunk.error);
-        setStreaming(false);
-        return;
+    if (!aiTaskScopeKey) {
+      setTaskSnapshot(null);
+      return;
+    }
+    return subscribeAiTask(aiTaskScopeKey, setTaskSnapshot);
+  }, [aiTaskScopeKey]);
+
+  React.useEffect(() => {
+    if (courseId === null || taskSnapshot?.status !== "done" || !taskSnapshot.record) return;
+    if (taskSnapshot.scopeKey !== aiTaskScopeKey) return;
+    const rec = taskSnapshot.record;
+    queryClient.setQueryData(["course-detail", courseId], (prev: CourseDetailPayload | undefined) => {
+      if (!prev) return prev;
+      if (prev.aiSummary && (prev.aiSummary.createdAt || "") >= (rec.createdAt || "")) {
+        return prev;
       }
-      if (chunk.delta) {
-        setAiContent((prev) => prev + chunk.delta);
-      }
-      if (chunk.done) {
-        setStreaming(false);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
+      return { ...prev, aiSummary: rec };
     });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [courseId]);
+    void queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
+  }, [courseId, aiTaskScopeKey, taskSnapshot, queryClient]);
+
+  const streaming = taskSnapshot?.status === "running";
+  const resolvedSummary = React.useMemo(() => {
+    if (streaming) return null;
+    const taskRecord =
+      taskSnapshot?.status === "done" || taskSnapshot?.status === "error"
+        ? taskSnapshot.record
+        : null;
+    return pickLatestSummary(data?.aiSummary, taskRecord);
+  }, [streaming, data?.aiSummary, taskSnapshot]);
+  const aiContent = streaming
+    ? (taskSnapshot?.content ?? "")
+    : (resolvedSummary?.content ?? "");
+  const aiError = packError || (taskSnapshot?.status === "error" ? taskSnapshot.error : null);
 
   const drawerRef = useOverlay(courseId !== null, onClose);
 
@@ -379,35 +378,16 @@ export function CourseDetailDrawer({
     }
   };
 
-  const handleSummarize = async (forceRefresh: boolean) => {
+  const handleSummarize = (forceRefresh: boolean) => {
     if (!courseId) return;
-    setAiError(null);
-    setAiContent("");
-    setStreaming(true);
-    const reqId = `sum-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    activeReqRef.current = reqId;
-    try {
-      const rec = await api.summarizeCourseAi(reqId, courseId, forceRefresh, viewSignal.current);
-      if (activeReqRef.current !== reqId) return;
-      setAiContent(rec.content);
-      setAiModelLabel(rec.model);
-      setAiSampleCount(rec.sampleCount);
-      setAiFromCache(rec.fromCache);
-      queryClient.setQueryData(["course-detail", courseId], (prev: typeof data) =>
-        prev ? { ...prev, aiSummary: rec } : prev
-      );
-      queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] });
-    } catch (e) {
-      if (activeReqRef.current !== reqId) return;
-      setAiError(extractErrorMessage(e));
-    } finally {
-      if (activeReqRef.current === reqId) setStreaming(false);
-    }
+    setPackError(null);
+    void startCourseAiTask(courseId, forceRefresh);
   };
 
   const handleCopyWebAiPack = async () => {
     if (!courseId || !data) return;
     setPackBusy(true);
+    setPackError(null);
     try {
       const pack = await api.generateAiChatPack({
         courseIds: [courseId],
@@ -420,7 +400,7 @@ export function CourseDetailDrawer({
       setCopiedPack(true);
       setTimeout(() => setCopiedPack(false), 2500);
     } catch (e) {
-      setAiError(extractErrorMessage(e));
+      setPackError(extractErrorMessage(e));
     } finally {
       setPackBusy(false);
     }
@@ -932,15 +912,17 @@ export function CourseDetailDrawer({
               {/* AI Summary card */}
               <Card className="overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/40 px-4 py-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Sparkles className="h-4 w-4 text-accent" />
                     <span className="text-[13.5px] font-semibold text-foreground">AI 评价总结</span>
-                    {aiModelLabel && (
+                    {resolvedSummary && (
                       <Badge tone="neutral">
-                        {aiModelLabel}
-                        {aiSampleCount !== null ? ` · ${aiSampleCount} 条样本` : ""}
-                        {aiFromCache ? " · 已缓存" : ""}
+                        {resolvedSummary.model} · {resolvedSummary.sampleCount} 条样本
+                        {resolvedSummary.sampleCount > 0 ? " · 已本地保存" : ""}
                       </Badge>
+                    )}
+                    {resolvedSummary?.isStale && (
+                      <Badge tone="warn">评论有更新</Badge>
                     )}
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -960,32 +942,32 @@ export function CourseDetailDrawer({
                       {copiedPack ? "已复制" : "复制给网页 AI"}
                     </Button>
                     {hasAiKey ? (
-                      <>
-                        {aiContent && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={streaming}
-                            onClick={() => handleSummarize(true)}
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            重新生成
-                          </Button>
-                        )}
+                      streaming ? (
+                        <Button variant="primary" size="sm" disabled>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          生成中…
+                        </Button>
+                      ) : aiContent ? (
+                        <Button
+                          variant={resolvedSummary?.isStale ? "primary" : "outline"}
+                          size="sm"
+                          disabled={data.reviews.length === 0}
+                          onClick={() => handleSummarize(true)}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          重新生成
+                        </Button>
+                      ) : (
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={streaming || data.reviews.length === 0}
+                          disabled={data.reviews.length === 0}
                           onClick={() => handleSummarize(false)}
                         >
-                          {streaming ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Bot className="h-3.5 w-3.5" />
-                          )}
-                          {streaming ? "生成中…" : aiContent ? "刷新" : "生成总结"}
+                          <Bot className="h-3.5 w-3.5" />
+                          生成总结
                         </Button>
-                      </>
+                      )
                     ) : (
                       <Button variant="ghost" size="sm" onClick={onOpenSettings}>
                         配置 AI
@@ -995,15 +977,21 @@ export function CourseDetailDrawer({
                 </div>
 
                 <div className="p-4">
-                  {data.reviews.length === 0 ? (
-                    <p className="text-xs text-muted">
-                      有学生评价后可生成总结。
+                  {streaming && !aiContent ? (
+                    <p className="text-xs text-muted leading-relaxed">
+                      正在汇总评价并生成总结，关闭抽屉也会在后台继续并自动保存。
                     </p>
                   ) : aiContent ? (
                     <MarkdownView content={aiContent} />
+                  ) : data.reviews.length === 0 ? (
+                    <p className="text-xs text-muted">
+                      有学生评价后可生成总结。
+                    </p>
                   ) : (
                     <p className="text-xs text-muted leading-relaxed">
-                      点右上角「复制给 AI」，发给 DeepSeek、豆包、Kimi 等帮你分析给分和作业量。
+                      {hasAiKey
+                        ? "点右上角「生成总结」自动归纳给分和作业量（结果会自动保存在本地），或复制给网页 AI。"
+                        : "点右上角「复制给网页 AI」，发给 DeepSeek、豆包、Kimi 等帮你分析给分和作业量。"}
                     </p>
                   )}
                   {aiError && (

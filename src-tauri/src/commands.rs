@@ -1669,7 +1669,13 @@ async fn summary_task(
     let _guard = state.ai_summary.lock().await;
     let mut data = state.cached_data(&ids)?;
     let scope_key = if comparison {
-        let sorted_ids = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        let sorted_ids = sorted
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         format!("compare:{sorted_ids}")
     } else {
         format!("course:{}", ids[0])
@@ -1710,10 +1716,13 @@ async fn summary_task(
             return Ok((settings, record, None));
         }
         if !force_refresh {
-            if let Some(cached) = db
+            let legacy_key =
+                ai::legacy_summary_cache_key(&record.scope_key, &data, &settings.get(provider).model);
+            let cached = db
                 .summary(&record.cache_key)?
-                .filter(|cached| cached.provider == provider.id())
-            {
+                .or(db.summary(&legacy_key)?)
+                .filter(|cached| cached.provider == provider.id());
+            if let Some(cached) = cached {
                 return Ok((settings, cached, None));
             }
         }
@@ -1772,6 +1781,43 @@ async fn run_ai(
         result.as_ref().err().map(ToString::to_string),
     );
     result
+}
+
+#[tauri::command]
+pub async fn get_cached_ai_summary(
+    state: AppStateRef<'_>,
+    course_ids: Vec<i64>,
+    comparison: bool,
+) -> Result<Option<AiSummaryRecord>, String> {
+    let mut ids = self::course_ids(course_ids)?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    if !comparison {
+        ids.truncate(1);
+    }
+    let scope_key = if comparison {
+        let sorted_ids = ids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("compare:{sorted_ids}")
+    } else {
+        format!("course:{}", ids[0])
+    };
+    let mut summary = match state.db(|db| db.latest_summary_by_scope(&scope_key))? {
+        Some(record) => record,
+        None => return Ok(None),
+    };
+    if let Ok(data) = state.cached_data(&ids) {
+        let all_fetched = data.len() == ids.len()
+            && data.iter().all(|item| item.course.reviews_fetched_at.is_some());
+        if all_fetched && ai::is_summary_stale(&summary, &data) {
+            summary.is_stale = Some(true);
+        }
+    }
+    Ok(Some(summary))
 }
 
 #[tauri::command]

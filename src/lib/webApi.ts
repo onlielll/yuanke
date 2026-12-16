@@ -52,7 +52,7 @@ import {
   scopedClasses,
 } from "./scheduleEngine.ts";
 
-import { aiSample, aiSettings, createAiSummaries, loadAiConfig, sampleVersion, summaryKey } from "./web/ai.ts";
+import { aiSample, aiSettings, buildAiScopeKey, createAiSummaries, legacySampleVersion, loadAiConfig, sampleVersion, summaryKey } from "./web/ai.ts";
 import {
   apiUrl, communityOrigin, createConnection, getWebWorkerBaseUrl,
   hasWebJcourseKey, keyFingerprint, loadStoredJcourseKey, MISSING_JCOURSE_KEY_MSG,
@@ -76,7 +76,7 @@ const { beginValidation, connectionChanged, renewCommunitySession } = connection
 export const { onWebConnectionChange, setWebReviewApiBaseUrl, setWebWorkerBaseUrl } = connection;
 
 const storage = createStorage();
-const { summarizePack, onWebAiChunk } = createAiSummaries(storage, connection);
+const { summarizePack, findCachedSummary, captureAiCacheToken, invalidateAiCache, onWebAiChunk } = createAiSummaries(storage, connection);
 export { onWebAiChunk };
 const { openIdb, transact, idbGet, idbGetAll } = storage;
 
@@ -1299,6 +1299,9 @@ export const webApi = {
   },
 
   async clearCache(scope: "reviews" | "ai" | "all"): Promise<CacheStats> {
+    if (scope === "ai" || scope === "all") {
+      invalidateAiCache();
+    }
     if (scope !== "ai") {
       connection.session.abort();
       renewCommunitySession();
@@ -1934,9 +1937,14 @@ export const webApi = {
     );
     const offeredSemesters = [...new Set([...(sample?.offeredSemesters ?? []), course.lastSemester,
       ...reviews.map(r => r.semester)].filter(Boolean))].sort((a, b) => b.localeCompare(a));
-    const version = sampleVersion(course, reviews);
-    const aiSummary = reviews.length && crypto.subtle ? await idbGet<AiSummaryRecord>(STORE_AI,
-      await summaryKey("course", [version], loadAiConfig())) : null;
+    const scopeKey = buildAiScopeKey("course", [courseId]);
+    const canVerifyStale = !reviewError && course.reviewsFetchedAt != null;
+    const versions = canVerifyStale ? [sampleVersion(course, reviews)] : [];
+    const legacyVersions = canVerifyStale ? [legacySampleVersion(course, reviews)] : [];
+    const legacyKey = legacyVersions.length > 0 && globalThis.crypto?.subtle
+      ? await summaryKey("course", legacyVersions, loadAiConfig())
+      : null;
+    const aiSummary = await findCachedSummary(scopeKey, versions, legacyKey);
     return {
       course: { ...course, starred: stars.has(courseId) }, reviews, trends: sample?.trends ?? [],
       sameCodeCourses: [...byId.values()].sort((a, b) => b.rating.score - a.rating.score),
@@ -2112,19 +2120,50 @@ export const webApi = {
     };
   },
 
+  async getCachedAiSummary(
+    scope: "course" | "compare",
+    courseIds: number[]
+  ): Promise<AiSummaryRecord | null> {
+    const ids = [...new Set(courseIds.filter((id) => Number.isSafeInteger(id) && id > 0))];
+    if (ids.length === 0) return null;
+    if (scope === "compare") ids.sort((a, b) => a - b);
+    const scopeKey = buildAiScopeKey(scope, ids);
+    const versions: string[] = [];
+    const legacyVersions: string[] = [];
+    let allHaveCachedReviews = true;
+    for (const id of ids) {
+      const { course, sample } = await cachedSample(id);
+      if (course && sample && course.reviewsFetchedAt != null) {
+        versions.push(sampleVersion(course, sample.reviews));
+        legacyVersions.push(legacySampleVersion(course, sample.reviews));
+      } else {
+        allHaveCachedReviews = false;
+      }
+    }
+    const effectiveVersions = allHaveCachedReviews ? versions : [];
+    const effectiveLegacyVersions = allHaveCachedReviews ? legacyVersions : [];
+    const legacyKey =
+      effectiveLegacyVersions.length > 0 && globalThis.crypto?.subtle
+        ? await summaryKey(scope, effectiveLegacyVersions, loadAiConfig())
+        : null;
+    return findCachedSummary(scopeKey, effectiveVersions, legacyKey);
+  },
+
   async summarizeCourseAi(
     requestId: string,
     courseId: number,
     forceRefresh = false, signal?: AbortSignal
   ): Promise<AiSummaryRecord> {
+    const token = captureAiCacheToken();
+    const prepSignal = signal ? AbortSignal.any([token.signal, signal]) : token.signal;
     const versions: string[] = [];
     const pack = await this.generateAiChatPack({
       courseIds: [courseId],
       title: "单门课程深度总结",
       userPreference: "请简明分点总结给分、作业量、点名考勤、考核方式与避坑建议",
       ensureReviews: true,
-    }, signal, versions);
-    return summarizePack("course", versions, pack, requestId, forceRefresh, signal);
+    }, prepSignal, versions);
+    return summarizePack("course", buildAiScopeKey("course", [courseId]), versions, pack, requestId, forceRefresh, signal, token);
   },
 
   async compareCoursesAi(
@@ -2132,14 +2171,17 @@ export const webApi = {
     courseIds: number[],
     forceRefresh = false, signal?: AbortSignal
   ): Promise<AiSummaryRecord> {
+    const token = captureAiCacheToken();
+    const prepSignal = signal ? AbortSignal.any([token.signal, signal]) : token.signal;
+    const sorted = [...new Set(courseIds)].sort((a, b) => a - b);
     const versions: string[] = [];
     const pack = await this.generateAiChatPack({
-      courseIds: [...courseIds].sort((a, b) => a - b),
+      courseIds: sorted,
       title: "多课程/同课老师横向对比",
       userPreference: "请制作对比表格并给出明确推荐顺序",
       ensureReviews: true,
-    }, signal, versions);
-    return summarizePack("compare", versions, pack, requestId, forceRefresh, signal);
+    }, prepSignal, versions);
+    return summarizePack("compare", buildAiScopeKey("compare", sorted), versions, pack, requestId, forceRefresh, signal, token);
   },
 
   async exportExcel(params: {

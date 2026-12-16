@@ -46,6 +46,7 @@ import {
   getWebReviewApiBaseUrl,
   getWebWorkerBaseUrl,
   onWebAiChunk,
+  onWebConnectionChange,
   onWebSyncProgress,
   setWebReviewApiBaseUrl,
   setWebWorkerBaseUrl,
@@ -120,17 +121,43 @@ function clearScope(id: string, codes?: string[]) {
   });
 }
 
+const desktopConnectionListeners = new Set<() => void>();
+function notifyDesktopConnectionChange() {
+  for (const cb of desktopConnectionListeners) cb();
+}
+
+export function onAppConnectionChange(cb: () => void): () => void {
+  if (!isTauriRuntime()) {
+    return onWebConnectionChange(cb);
+  }
+  desktopConnectionListeners.add(cb);
+  return () => {
+    desktopConnectionListeners.delete(cb);
+  };
+}
+
 const tauriApi = {
   // Auth, secrets & settings
   getAppStatus: () => invoke<AppStatus>("get_app_status"),
-  saveJcourseKey: (apiKey: string, _signal?: AbortSignal) => invoke<VerifyKeyResult>("save_jcourse_key", { apiKey }),
+  saveJcourseKey: async (apiKey: string, _signal?: AbortSignal) => {
+    const res = await invoke<VerifyKeyResult>("save_jcourse_key", { apiKey });
+    if (res.valid) notifyDesktopConnectionChange();
+    return res;
+  },
   verifyJcourseKey: (_signal?: AbortSignal) => invoke<VerifyKeyResult>("verify_jcourse_key"),
-  deleteJcourseKey: () => invoke<void>("delete_jcourse_key"),
+  deleteJcourseKey: async () => {
+    await invoke<void>("delete_jcourse_key");
+    notifyDesktopConnectionChange();
+  },
   getAiConfig: () => invoke<AiConfigView>("get_ai_config"),
   saveAiConfig: (config: SaveAiConfigInput) => invoke<AiConfigView>("save_ai_config", { config }),
   deleteAiKey: (provider: AiProviderId) => invoke<AiConfigView>("delete_ai_key", { provider }),
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
-  clearCache: (scope: "reviews" | "ai" | "all") => invoke<CacheStats>("clear_cache", { scope }),
+  clearCache: async (scope: "reviews" | "ai" | "all") => {
+    const res = await invoke<CacheStats>("clear_cache", { scope });
+    if (scope === "ai" || scope === "all") notifyDesktopConnectionChange();
+    return res;
+  },
 
   readSyncPlans: () => invoke<RawSyncPlan[]>("read_sync_plans"),
   readStarIds: () => invoke<number[]>("read_star_ids"),
@@ -240,6 +267,11 @@ const tauriApi = {
     invoke<TeacherCoursesPayload>("get_teacher_courses", { teacherId }),
 
   // AI summaries & zero-API chat pack
+  getCachedAiSummary: (scope: "course" | "compare", courseIds: number[]) =>
+    invoke<AiSummaryRecord | null>("get_cached_ai_summary", {
+      courseIds,
+      comparison: scope === "compare",
+    }),
   summarizeCourseAi: (requestId: string, courseId: number, forceRefresh = false, _signal?: AbortSignal) =>
     invoke<AiSummaryRecord>("summarize_course_ai", { requestId, courseId, forceRefresh }),
   compareCoursesAi: (requestId: string, courseIds: number[], forceRefresh = false, _signal?: AbortSignal) =>

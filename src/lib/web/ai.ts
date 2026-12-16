@@ -215,13 +215,56 @@ export const aiSettings = {
   },
 };
 
+export function buildAiScopeKey(scope: "course" | "compare", courseIds: number[]): string {
+  const unique = [...new Set(courseIds.filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (scope === "compare") {
+    unique.sort((a, b) => a - b);
+    return `compare:${unique.join(",")}`;
+  }
+  return `course:${unique[0] ?? 0}`;
+}
+
 export function aiSample(reviews: ReviewItem[]) {
   return reviews.filter(review => review.content.trim()).slice(0, 12);
 }
 
 export function sampleVersion(course: CourseItem, reviews: ReviewItem[]): string {
-  return JSON.stringify([course.id, course.code, course.name, course.mainTeacher?.name, course.rating,
-    course.reviewsFetchedAt, aiSample(reviews)]);
+  const sample = aiSample(reviews).map((r) => [
+    r.id,
+    r.semester,
+    r.rating,
+    r.score,
+    r.content.replace(/\s+/g, " ").trim(),
+  ]);
+  return JSON.stringify([
+    course.id,
+    course.code,
+    course.name,
+    course.mainTeacher?.name ?? "",
+    course.rating.score,
+    course.rating.avg,
+    course.rating.count,
+    sample,
+  ]);
+}
+
+export function legacySampleVersion(course: CourseItem, reviews: ReviewItem[]): string {
+  return JSON.stringify([
+    course.id,
+    course.code,
+    course.name,
+    course.mainTeacher?.name,
+    course.rating,
+    course.reviewsFetchedAt,
+    aiSample(reviews),
+  ]);
+}
+
+export async function contentFingerprint(versions: string[]): Promise<string> {
+  const input = JSON.stringify(versions);
+  if (!globalThis.crypto?.subtle) return input;
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function summaryKey(scope: string, versions: string[], cfg: StoredAiConfig) {
@@ -233,20 +276,89 @@ export async function summaryKey(scope: string, versions: string[], cfg: StoredA
 
 export function createAiSummaries(storage: WebStorage, connection: WebConnection) {
   const aiListeners = new Set<(ev: AiChunkEvent) => void>();
+  let aiEpoch = 0;
+  let aiAbort = new AbortController();
+
+  function captureAiCacheToken(): { epoch: number; signal: AbortSignal } {
+    return { epoch: aiEpoch, signal: aiAbort.signal };
+  }
+
+  function invalidateAiCache(): void {
+    aiEpoch += 1;
+    aiAbort.abort();
+    aiAbort = new AbortController();
+  }
+
+  async function findCachedSummary(
+    scopeKey: string,
+    versions: string[],
+    legacyCacheKey?: string | null
+  ): Promise<AiSummaryRecord | null> {
+    const epoch = aiEpoch;
+    const all = await storage.idbGetAll<AiSummaryRecord>(STORE_AI);
+    const matches = all
+      .filter((rec) => rec && rec.scopeKey === scopeKey && typeof rec.content === "string" && rec.content.trim().length > 0)
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    let latest: AiSummaryRecord | null = matches[0] ?? null;
+    if (!latest && legacyCacheKey) {
+      const legacy = await storage.idbGet<AiSummaryRecord>(STORE_AI, legacyCacheKey);
+      if (legacy && typeof legacy.content === "string" && legacy.content.trim().length > 0) {
+        const fp = versions.length > 0 ? await contentFingerprint(versions) : legacy.contentFingerprint;
+        const migrated: AiSummaryRecord = {
+          ...legacy,
+          scopeKey,
+          ...(fp ? { contentFingerprint: fp } : {}),
+        };
+        if (epoch === aiEpoch) {
+          try {
+            await storage.idbPut(STORE_AI, legacy.cacheKey || legacyCacheKey, migrated);
+          } catch {
+            // Best-effort in-place migration; still return the matched summary.
+          }
+        }
+        latest = migrated;
+      }
+    }
+    if (!latest) return null;
+    let isStale = false;
+    if (versions.length > 0 && latest.contentFingerprint) {
+      const currentFp = await contentFingerprint(versions);
+      if (currentFp !== latest.contentFingerprint) isStale = true;
+    }
+    return { ...latest, fromCache: true, isStale };
+  }
 
   async function summarizePack(
-    scope: string, versions: string[], pack: AiChatPackResult, requestId: string, force: boolean, signal?: AbortSignal) {
+    scope: string,
+    scopeKey: string,
+    versions: string[],
+    pack: AiChatPackResult,
+    requestId: string,
+    force: boolean,
+    signal?: AbortSignal,
+    token?: { epoch: number; signal: AbortSignal }
+  ) {
     const session = connection.session.signal;
+    const epoch = token?.epoch ?? aiEpoch;
+    const clearSignal = token?.signal ?? aiAbort.signal;
     const owner = loadStoredJcourseKey()?.key;
+    if (epoch !== aiEpoch || clearSignal.aborted) {
+      throw new Error("AI 缓存已清理，本次生成已取消。");
+    }
     if (!pack.reviewCount) throw new Error("这些课程还没有可供总结的评价。");
     const cfg = loadAiConfig();
     const key = await summaryKey(scope, versions, cfg);
+    const fp = await contentFingerprint(versions);
     if (!force) {
       const cached = await storage.idbGet<AiSummaryRecord>(STORE_AI, key);
-      if (cached) return { ...cached, fromCache: true };
+      if (cached) return { ...cached, scopeKey, contentFingerprint: cached.contentFingerprint ?? fp, fromCache: true, isStale: false };
     }
-    const rec = await runBrowserOpenAiStream(requestId, key, pack.markdown, pack.reviewCount, cfg, signal);
+    const mergedSignal = signal ? AbortSignal.any([clearSignal, signal]) : clearSignal;
+    const rec = await runBrowserOpenAiStream(requestId, key, scopeKey, fp, pack.markdown, pack.reviewCount, cfg, mergedSignal);
     session.throwIfAborted();
+    if (epoch !== aiEpoch || clearSignal.aborted) {
+      throw new Error("AI 缓存已清理，本次生成已取消。");
+    }
     if (!owner || owner !== loadStoredJcourseKey()?.key) throw new Error("连接设置已更改，请重新生成。");
     await storage.idbPut(STORE_AI, key, rec);
     return rec;
@@ -255,6 +367,8 @@ export function createAiSummaries(storage: WebStorage, connection: WebConnection
   async function runBrowserOpenAiStream(
     requestId: string,
     cacheKey: string,
+    scopeKey: string,
+    fingerprint: string,
     prompt: string,
     sampleCount: number,
     cfg: StoredAiConfig, signal?: AbortSignal
@@ -301,13 +415,15 @@ export function createAiSummaries(storage: WebStorage, connection: WebConnection
     aiListeners.forEach((cb) => cb({ requestId, delta: content, done: true, error: null }));
     return {
       cacheKey,
-      scopeKey: cacheKey,
+      scopeKey,
       provider: provider.provider,
       model: provider.model,
       sampleCount,
       content,
       createdAt: nowIso(),
       fromCache: false,
+      isStale: false,
+      contentFingerprint: fingerprint,
     };
   }
 
@@ -316,5 +432,5 @@ export function createAiSummaries(storage: WebStorage, connection: WebConnection
     return () => aiListeners.delete(cb);
   }
 
-  return { summarizePack, onWebAiChunk };
+  return { summarizePack, findCachedSummary, captureAiCacheToken, invalidateAiCache, onWebAiChunk };
 }

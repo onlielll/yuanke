@@ -27,13 +27,13 @@ import {
   computeSharedFreeWindows,
   decodeBuddySchedule,
   encodeBuddySchedule,
+  filterSmartPickLessons,
   generateAutoSchedules,
   type GeneratedSchedulePlan,
   type AutoScheduleResult,
   isPeCourse,
   lessonConflictsWithBoard,
   matchesGenedModule,
-  matchLessonTeacher,
 } from "@/lib/scheduleEngine";
 import { Badge, Button, Card, Input, Modal, SegmentedControl, Select } from "@/components/ui/primitives";
 import { RatingBadge } from "@/components/RatingBadge";
@@ -133,8 +133,14 @@ export function ScheduleToolsModal({
   const catalogReqSeqRef = React.useRef(0);
   const [error, setError] = React.useState<string | null>(null);
   const [addedPickByCode, setAddedPickByCode] = React.useState<Record<string, string>>({});
+  const planScopeRef = React.useRef("");
+  const smartPickListRef = React.useRef<HTMLDivElement | null>(null);
+  const currentPlanScope = `${watchlistId ?? ""}:${schedule?.termId ?? ""}`;
+  planScopeRef.current = currentPlanScope;
   React.useEffect(() => {
     setAddedPickByCode({});
+    setShowExistingCourses(false);
+    setVisibleLimit(80);
   }, [open, watchlistId, schedule?.termId]);
 
   // Tab 1: Smart Pick filters
@@ -145,6 +151,8 @@ export function ScheduleToolsModal({
   const [keyword, setKeyword] = React.useState("");
   const [avoidEarly8Pick, setAvoidEarly8Pick] = React.useState(false);
   const [onlyNonConflict, setOnlyNonConflict] = React.useState(true);
+  const [showExistingCourses, setShowExistingCourses] = React.useState(false);
+  const [visibleLimit, setVisibleLimit] = React.useState(80);
   const [categoryLoading, setCategoryLoading] = React.useState(false);
   const [categoryFallbackNote, setCategoryFallbackNote] = React.useState<string | null>(null);
   const [categoryCourses, setCategoryCourses] = React.useState<CourseItem[] | null>(null);
@@ -176,6 +184,8 @@ export function ScheduleToolsModal({
       setTab(initialTab);
       setError(null);
       setGenedCategory(initialCategory);
+      setShowExistingCourses(false);
+      setVisibleLimit(80);
       if (initialSlotFilter) {
         setDayFilter(String(initialSlotFilter.day));
         setPeriodBand(periodToBand(initialSlotFilter.period));
@@ -273,9 +283,15 @@ export function ScheduleToolsModal({
     [myOccupiedSlots]
   );
 
+  const activeLessons = React.useMemo(() => {
+    const expected = schedule?.termId || termId;
+    if (expected && loadedTermId !== expected) return [];
+    return allLessons;
+  }, [allLessons, loadedTermId, schedule?.termId, termId]);
+
   const indexedLessons = React.useMemo(
     () =>
-      allLessons.map((lesson) => {
+      activeLessons.map((lesson) => {
         let dayBits = 0;
         let hasEarly8 = false;
         for (const s of lesson.timeSlots) {
@@ -290,7 +306,7 @@ export function ScheduleToolsModal({
           searchHay: `${lesson.code} ${lesson.name} ${lesson.mainTeacher} ${lesson.teachers} ${lesson.department} ${lesson.scheduleText} ${lesson.note}`.toLowerCase(),
         };
       }),
-    [allLessons]
+    [activeLessons]
   );
 
   // Fetch official community category list when user picks a precise gen-ed module
@@ -370,122 +386,58 @@ export function ScheduleToolsModal({
     return activeJxb === lesson.jxbId;
   };
 
-  // Tab 1 filtered lessons (with official category intersection + live ratings)
-  const smartPickResults = React.useMemo(() => {
-    const q = keyword.trim().toLowerCase();
-    const existingCodes = new Set(schedule?.entries.map((e) => e.code) ?? []);
-    const boardExcludingCode = new Map<string, Uint32Array>();
-    const getBoardExcluding = (code: string) => {
-      let cached = boardExcludingCode.get(code);
-      if (!cached) {
-        const others = (schedule?.entries ?? []).filter((e) => e.code !== code);
-        cached = buildOccupancyBoard(collectOccupiedSlots(others, schedule?.groupName));
-        boardExcludingCode.set(code, cached);
-      }
-      return cached;
-    };
-    const targetDay = Number(dayFilter);
+  React.useEffect(() => {
+    setVisibleLimit(80);
+    if (smartPickListRef.current) smartPickListRef.current.scrollTop = 0;
+  }, [genedCategory, campus, dayFilter, periodBand, keyword, onlyNonConflict, avoidEarly8Pick, showExistingCourses]);
+
+  // Tab 1 filtered lessons (with official category intersection, conflict labeling & accurate diagnostics)
+  const smartPick = React.useMemo(() => {
     const band = PERIOD_BANDS.find((b) => b.value === periodBand) ?? PERIOD_BANDS[0];
-
-    const communityByCode = new Map<string, CourseItem[]>();
-    if (categoryCourses) {
-      for (const c of categoryCourses) {
-        const arr = communityByCode.get(c.code) ?? [];
-        arr.push(c);
-        communityByCode.set(c.code, arr);
-      }
-    }
-
-    const matched: Array<{
-      lesson: CatalogLesson;
-      exactBand: boolean;
-      matchedCourse: CourseItem | null;
-      score: number;
-      reviewCount: number;
-    }> = [];
-
-    for (const item of indexedLessons) {
-      const l = item.lesson;
-      if (genedCategory !== "__PE__" && existingCodes.has(l.code)) continue;
-      if (campus && !l.campus.includes(campus)) continue;
-
-      let matchedCourse: CourseItem | null = null;
-      if (genedCategory === "__PE__") {
-        if (!item.isPe) continue;
-        matchedCourse = matchLessonTeacher(l, communityByCode.get(l.code) ?? []);
-        if (initialSlotFilter?.initialQuery?.toLowerCase() === q && !l.code.toLowerCase().startsWith(q)) continue;
-      } else if (OFFICIAL_COMMUNITY_CATEGORIES.has(genedCategory) && categoryCourses) {
-        const candidates = communityByCode.get(l.code);
-        if (!candidates || candidates.length === 0) continue;
-        matchedCourse = matchLessonTeacher(l, candidates);
-      } else if (genedCategory) {
-        if (!matchesGenedModule(l, genedCategory)) continue;
-      }
-
-      if (initialSlotFilter?.endPeriod && targetDay === initialSlotFilter.day &&
-          periodBand === periodToBand(initialSlotFilter.period) &&
-          !l.timeSlots.some(s => s.day === targetDay && s.startPeriod === initialSlotFilter.period && s.endPeriod === initialSlotFilter.endPeriod)) continue;
-      if (targetDay > 0) {
-        if ((item.dayBits & (1 << targetDay)) === 0) continue;
-        if (periodBand) {
-          const overlapsBand = l.timeSlots.some(
-            (s) => s.day === targetDay && s.endPeriod >= band.start && s.startPeriod <= band.end
-          );
-          if (!overlapsBand) continue;
-        }
-      } else if (periodBand) {
-        const overlapsBand = l.timeSlots.some(
-          (s) => s.endPeriod >= band.start && s.startPeriod <= band.end
-        );
-        if (!overlapsBand) continue;
-      }
-
-      if (avoidEarly8Pick && item.hasEarly8) {
-        continue;
-      }
-      if (onlyNonConflict) {
-        const board =
-          genedCategory === "__PE__" && existingCodes.has(l.code)
-            ? getBoardExcluding(l.code)
-            : myOccupiedBoard;
-        if (lessonConflictsWithBoard(l, board)) continue;
-      }
-      if (q && !item.searchHay.includes(q)) continue;
-
-      const exactBand =
-        !periodBand ||
-        l.timeSlots.some(
-          (s) =>
-            (targetDay === 0 || s.day === targetDay) &&
-            s.startPeriod >= band.start &&
-            s.endPeriod <= band.end
-        );
-
-      const score = matchedCourse && matchedCourse.rating.count > 0 ? matchedCourse.rating.score : -1;
-      const reviewCount = matchedCourse?.rating.count ?? 0;
-      matched.push({ lesson: l, exactBand, matchedCourse, score, reviewCount });
-    }
-
-    matched.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
-      return Number(b.exactBand) - Number(a.exactBand);
+    return filterSmartPickLessons({
+      indexedLessons,
+      entries: schedule?.entries ?? [],
+      groupName: schedule?.groupName,
+      myOccupiedBoard,
+      genedCategory,
+      officialCommunityCategories: OFFICIAL_COMMUNITY_CATEGORIES,
+      categoryCourses,
+      campus,
+      dayFilter: Number(dayFilter),
+      periodBand,
+      bandStart: band.start,
+      bandEnd: band.end,
+      initialSlotFilter,
+      initialSlotBand: initialSlotFilter ? periodToBand(initialSlotFilter.period) : undefined,
+      avoidEarly8: avoidEarly8Pick,
+      onlyNonConflict,
+      showExisting: showExistingCourses,
+      keyword,
     });
-    return matched.slice(0, 80);
   }, [
     indexedLessons,
     initialSlotFilter,
     categoryCourses,
     schedule?.entries,
+    schedule?.groupName,
     campus,
     genedCategory,
     dayFilter,
     periodBand,
     avoidEarly8Pick,
     onlyNonConflict,
+    showExistingCourses,
     myOccupiedBoard,
     keyword,
   ]);
+  const smartPickResults = React.useMemo(
+    () => smartPick.items.slice(0, visibleLimit),
+    [smartPick.items, visibleLimit]
+  );
+  const activeTermLabel = React.useMemo(() => {
+    const raw = schedule?.termId || termId;
+    return raw ? `${raw.replace("_", " 第")}学期` : "";
+  }, [schedule?.termId, termId]);
 
   // Tab 3 buddy calculations
   const myShareToken = React.useMemo(() => {
@@ -530,6 +482,9 @@ export function ScheduleToolsModal({
 
   const handleAddLessonToWatchlist = async (lesson: CatalogLesson) => {
     if (!watchlistId) return;
+    const expected = schedule?.termId || termId;
+    if (expected && loadedTermId !== expected) return;
+    const scopeAtStart = planScopeRef.current;
     try {
       setError(null);
       await api.addCodesToWatchlist(watchlistId, [lesson.code]);
@@ -540,7 +495,9 @@ export function ScheduleToolsModal({
         }
         await api.setWatchlistPick(watchlistId, lesson.code, targetTerm, lesson.jxbId);
       }
-      setAddedPickByCode((prev) => ({ ...prev, [lesson.code]: lesson.jxbId }));
+      if (planScopeRef.current === scopeAtStart) {
+        setAddedPickByCode((prev) => ({ ...prev, [lesson.code]: lesson.jxbId }));
+      }
       await onApplied();
       if (hasJcourseKey && !viewSignal.current?.aborted) {
         void api.syncWatchlistCodes(watchlistId, [lesson.code], false, viewSignal.current, true)
@@ -748,7 +705,11 @@ export function ScheduleToolsModal({
                   </label>
                 </div>
                 <span className="text-[11px] text-muted">
-                  当前已占 {myOccupiedSlots.length} 个时段 · 匹配 {smartPickResults.length} 班
+                  {activeTermLabel ? `${activeTermLabel} · ` : ""}
+                  当前已占 {myOccupiedSlots.length} 个时段 · 匹配 {smartPick.items.length} 班
+                  {smartPick.items.length > smartPickResults.length
+                    ? `（展示前 ${smartPickResults.length} 班）`
+                    : ""}
                 </span>
               </div>
             </Card>
@@ -768,12 +729,88 @@ export function ScheduleToolsModal({
                 正在加载本学期全校开课目录…
               </div>
             ) : smartPickResults.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-border py-12 text-center text-xs text-muted">
-                没有找到符合条件的班次，可以放宽通识类别或取消“避开早八”试试。
+              <div className="rounded-xl border border-dashed border-border px-4 py-10 text-center text-xs text-muted space-y-2.5">
+                {smartPick.hidden.conflict > 0 ? (
+                  <>
+                    <p>找到 {smartPick.hidden.conflict} 个匹配班次，但均与当前课表时间冲突而被隐藏。</p>
+                    <Button variant="outline" size="sm" onClick={() => setOnlyNonConflict(false)}>
+                      显示冲突班次
+                    </Button>
+                  </>
+                ) : smartPick.hidden.early8 > 0 ? (
+                  <>
+                    <p>找到 {smartPick.hidden.early8} 个匹配班次，但均包含早八（1-2 节）而被隐藏。</p>
+                    <Button variant="outline" size="sm" onClick={() => setAvoidEarly8Pick(false)}>
+                      取消“避开早八”
+                    </Button>
+                  </>
+                ) : smartPick.hidden.campus > 0 ? (
+                  <>
+                    <p>当前校区无匹配班次，其他校区另有 {smartPick.hidden.campus} 个匹配班次。</p>
+                    <Button variant="outline" size="sm" onClick={() => setCampus("")}>
+                      查看全部校区
+                    </Button>
+                  </>
+                ) : smartPick.hidden.category > 0 ? (
+                  <>
+                    <p>当前类别下无匹配班次，其他类别下另有 {smartPick.hidden.category} 个匹配班次。</p>
+                    <Button variant="outline" size="sm" onClick={() => setGenedCategory("")}>
+                      切换全部类别
+                    </Button>
+                  </>
+                ) : smartPick.hidden.dayPeriod > 0 ? (
+                  <>
+                    <p>当前星期/时段无匹配班次，其他时间另有 {smartPick.hidden.dayPeriod} 个匹配班次。</p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setDayFilter("0");
+                        setPeriodBand("");
+                      }}
+                    >
+                      查看全部星期与时段
+                    </Button>
+                  </>
+                ) : smartPick.hidden.existing > 0 ? (
+                  <>
+                    <p>找到 {smartPick.hidden.existing} 个匹配班次，对应课程已在当前选课方案中。</p>
+                    <Button variant="outline" size="sm" onClick={() => setShowExistingCourses(true)}>
+                      显示已在方案中的课
+                    </Button>
+                  </>
+                ) : smartPick.hidden.keywordTotal > 0 ? (
+                  <>
+                    <p>
+                      本学期开课库中共找到 {smartPick.hidden.keywordTotal} 个匹配班次，被当前多项筛选条件过滤。
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setGenedCategory("");
+                        setCampus("");
+                        setDayFilter("0");
+                        setPeriodBand("");
+                        setOnlyNonConflict(false);
+                        setAvoidEarly8Pick(false);
+                        setShowExistingCourses(true);
+                      }}
+                    >
+                      重置筛选查看全部
+                    </Button>
+                  </>
+                ) : (
+                  <p>
+                    {keyword.trim()
+                      ? `在${activeTermLabel || "本学期"}全校开课目录中未找到包含「${keyword.trim()}」的班次。`
+                      : "没有找到符合条件的班次，可放宽类别、校区或时间筛选试试。"}
+                  </p>
+                )}
               </div>
             ) : (
-              <div className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
-                {smartPickResults.map(({ lesson: l, matchedCourse }) => {
+              <div ref={smartPickListRef} className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
+                {smartPickResults.map(({ lesson: l, matchedCourse, inWatchlist, hasConflict, conflictNames }) => {
                   const added = isLessonPicked(l);
                   return (
                     <div
@@ -785,6 +822,14 @@ export function ScheduleToolsModal({
                           <span className="font-mono font-semibold text-accent">{l.code}</span>
                           <span className="font-semibold text-foreground truncate">{l.name}</span>
                           <Badge tone="neutral">{l.credit} 学分</Badge>
+                          {inWatchlist && <Badge tone="accent">已在方案</Badge>}
+                          {hasConflict && (
+                            <Badge tone="warn">
+                              {conflictNames.length > 0
+                                ? `与 ${conflictNames.join("、")} 冲突`
+                                : "与当前课表冲突"}
+                            </Badge>
+                          )}
                           {matchedCourse && matchedCourse.categories.length > 0 ? (
                             matchedCourse.categories.slice(0, 2).map((cat) => (
                               <Badge key={cat} tone="warn">
@@ -846,7 +891,12 @@ export function ScheduleToolsModal({
                           {added ? (
                             <>
                               <Check className="h-3.5 w-3.5 text-ok" />
-                              已加入
+                              已选定
+                            </>
+                          ) : inWatchlist ? (
+                            <>
+                              <Plus className="h-3.5 w-3.5" />
+                              换选此班
                             </>
                           ) : (
                             <>
@@ -859,6 +909,17 @@ export function ScheduleToolsModal({
                     </div>
                   );
                 })}
+                {smartPick.items.length > smartPickResults.length && (
+                  <div className="pt-1 text-center">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setVisibleLimit((prev) => prev + 80)}
+                    >
+                      加载更多（还有 {smartPick.items.length - smartPickResults.length} 班）
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -70,6 +70,7 @@ pub fn run() {
             commands::search_courses,
             commands::search_teachers,
             commands::get_teacher_courses,
+            commands::get_cached_ai_summary,
             commands::summarize_course_ai,
             commands::compare_courses_ai,
             commands::generate_ai_chat_pack,

@@ -709,3 +709,294 @@ export function computeSharedFreeWindows(
   }
   return free;
 }
+
+export interface IndexedSmartPickLesson {
+  lesson: CatalogLesson;
+  isPe: boolean;
+  dayBits: number;
+  hasEarly8: boolean;
+  searchHay: string;
+}
+
+export interface SmartPickMatch {
+  lesson: CatalogLesson;
+  exactBand: boolean;
+  matchedCourse: CourseItem | null;
+  score: number;
+  reviewCount: number;
+  inWatchlist: boolean;
+  hasConflict: boolean;
+  conflictNames: string[];
+}
+
+export interface SmartPickHiddenCounts {
+  conflict: number;
+  early8: number;
+  existing: number;
+  campus: number;
+  category: number;
+  dayPeriod: number;
+  keywordTotal: number;
+}
+
+export interface SmartPickFilterInput {
+  indexedLessons: IndexedSmartPickLesson[];
+  entries: ScheduleCourseEntry[];
+  groupName?: string | null;
+  myOccupiedBoard: OccupancyBoard;
+  genedCategory: string;
+  officialCommunityCategories: ReadonlySet<string>;
+  categoryCourses: CourseItem[] | null;
+  campus: string;
+  dayFilter: number;
+  periodBand: string;
+  bandStart: number;
+  bandEnd: number;
+  initialSlotFilter?: { day: number; period: number; endPeriod?: number; initialQuery?: string } | null;
+  initialSlotBand?: string;
+  avoidEarly8: boolean;
+  onlyNonConflict: boolean;
+  showExisting?: boolean;
+  keyword: string;
+}
+
+export interface SmartPickFilterResult {
+  items: SmartPickMatch[];
+  hidden: SmartPickHiddenCounts;
+}
+
+export function filterSmartPickLessons(input: SmartPickFilterInput): SmartPickFilterResult {
+  const {
+    indexedLessons,
+    entries,
+    groupName,
+    myOccupiedBoard,
+    genedCategory,
+    officialCommunityCategories,
+    categoryCourses,
+    campus,
+    dayFilter,
+    periodBand,
+    bandStart,
+    bandEnd,
+    initialSlotFilter,
+    initialSlotBand,
+    avoidEarly8,
+    onlyNonConflict,
+    showExisting = false,
+    keyword,
+  } = input;
+
+  const q = keyword.trim().toLowerCase();
+  const existingCodes = new Set(entries.map((e) => e.code));
+  const boardExcludingCode = new Map<string, OccupancyBoard>();
+  const getBoardExcluding = (code: string): OccupancyBoard => {
+    let cached = boardExcludingCode.get(code);
+    if (!cached) {
+      const others = entries.filter((e) => e.code !== code);
+      cached = buildOccupancyBoard(collectOccupiedSlots(others, groupName ?? undefined));
+      boardExcludingCode.set(code, cached);
+    }
+    return cached;
+  };
+
+  // Precompute occupied entries with their effective slots so conflict names are fast & exact.
+  const targetGroup = groupName?.trim() || "";
+  const occupiedEntries: Array<{ code: string; label: string; slots: TimeSlot[] }> = [];
+  for (const entry of entries) {
+    const picked = entry.offeredClasses.find((c) => c.picked);
+    if (picked) {
+      if (picked.lesson.timeSlots.length > 0) {
+        occupiedEntries.push({
+          code: entry.code,
+          label: entry.courseName || entry.code,
+          slots: picked.lesson.timeSlots,
+        });
+      }
+      continue;
+    }
+    const pool = ownMajorClasses(entry, targetGroup, true);
+    if (pool.length > 0) {
+      const patterns = new Set(pool.map(timePattern));
+      if (patterns.size === 1 && pool[0].lesson.timeSlots.length > 0) {
+        occupiedEntries.push({
+          code: entry.code,
+          label: entry.courseName || entry.code,
+          slots: pool[0].lesson.timeSlots,
+        });
+      }
+    }
+  }
+
+  const hasAuthoritativeCommunity = Boolean(
+    officialCommunityCategories.has(genedCategory) && categoryCourses && categoryCourses.length > 0
+  );
+  const communityByCode = new Map<string, CourseItem[]>();
+  if (categoryCourses && categoryCourses.length > 0) {
+    for (const c of categoryCourses) {
+      const arr = communityByCode.get(c.code);
+      if (arr) arr.push(c);
+      else communityByCode.set(c.code, [c]);
+    }
+  }
+
+  const matched: SmartPickMatch[] = [];
+  const hidden: SmartPickHiddenCounts = {
+    conflict: 0,
+    early8: 0,
+    existing: 0,
+    campus: 0,
+    category: 0,
+    dayPeriod: 0,
+    keywordTotal: 0,
+  };
+
+  for (let i = 0; i < indexedLessons.length; i++) {
+    const item = indexedLessons[i];
+    const l = item.lesson;
+
+    if (q && !item.searchHay.includes(q)) continue;
+    if (q) hidden.keywordTotal += 1;
+
+    const inWatchlist = existingCodes.has(l.code);
+    const passesExisting = Boolean(q) || showExisting || genedCategory === "__PE__" || !inWatchlist;
+    const passesCampus = !campus || l.campus.includes(campus);
+
+    let matchedCourse: CourseItem | null = null;
+    let passesCategory = true;
+    if (genedCategory === "__PE__") {
+      if (!item.isPe) {
+        passesCategory = false;
+      } else {
+        matchedCourse = matchLessonTeacher(l, communityByCode.get(l.code) ?? []);
+        if (
+          initialSlotFilter?.initialQuery?.toLowerCase() === q &&
+          q &&
+          !l.code.toLowerCase().startsWith(q)
+        ) {
+          passesCategory = false;
+        }
+      }
+    } else if (hasAuthoritativeCommunity) {
+      const candidates = communityByCode.get(l.code);
+      if (!candidates || candidates.length === 0) {
+        passesCategory = false;
+      } else {
+        matchedCourse = matchLessonTeacher(l, candidates);
+      }
+    } else if (genedCategory) {
+      if (!matchesGenedModule(l, genedCategory)) {
+        passesCategory = false;
+      }
+    }
+
+    let passesDayPeriod = true;
+    if (
+      initialSlotFilter?.endPeriod &&
+      dayFilter === initialSlotFilter.day &&
+      periodBand === initialSlotBand &&
+      !l.timeSlots.some(
+        (s) =>
+          s.day === dayFilter &&
+          s.startPeriod === initialSlotFilter.period &&
+          s.endPeriod === initialSlotFilter.endPeriod
+      )
+    ) {
+      passesDayPeriod = false;
+    } else if (dayFilter > 0) {
+      if ((item.dayBits & (1 << dayFilter)) === 0) {
+        passesDayPeriod = false;
+      } else if (periodBand) {
+        const overlapsBand = l.timeSlots.some(
+          (s) => s.day === dayFilter && s.endPeriod >= bandStart && s.startPeriod <= bandEnd
+        );
+        if (!overlapsBand) passesDayPeriod = false;
+      }
+    } else if (periodBand) {
+      const overlapsBand = l.timeSlots.some(
+        (s) => s.endPeriod >= bandStart && s.startPeriod <= bandEnd
+      );
+      if (!overlapsBand) passesDayPeriod = false;
+    }
+
+    const passesEarly8 = !avoidEarly8 || !item.hasEarly8;
+    const board = inWatchlist ? getBoardExcluding(l.code) : myOccupiedBoard;
+    const hasConflict = lessonConflictsWithBoard(l, board);
+    const passesConflict = !onlyNonConflict || !hasConflict;
+
+    if (
+      passesExisting &&
+      passesCampus &&
+      passesCategory &&
+      passesDayPeriod &&
+      passesEarly8 &&
+      passesConflict
+    ) {
+      const conflictNames: string[] = [];
+      if (hasConflict) {
+        for (let oi = 0; oi < occupiedEntries.length; oi++) {
+          const occ = occupiedEntries[oi];
+          if (occ.code === l.code) continue;
+          if (lessonConflictsWithSlots(l, occ.slots)) {
+            if (!conflictNames.includes(occ.label)) conflictNames.push(occ.label);
+            if (conflictNames.length >= 2) break;
+          }
+        }
+      }
+
+      const exactBand =
+        !periodBand ||
+        l.timeSlots.some(
+          (s) =>
+            (dayFilter === 0 || s.day === dayFilter) &&
+            s.startPeriod >= bandStart &&
+            s.endPeriod <= bandEnd
+        );
+      const score = matchedCourse && matchedCourse.rating.count > 0 ? matchedCourse.rating.score : -1;
+      const reviewCount = matchedCourse?.rating.count ?? 0;
+
+      matched.push({
+        lesson: l,
+        exactBand,
+        matchedCourse,
+        score,
+        reviewCount,
+        inWatchlist,
+        hasConflict,
+        conflictNames,
+      });
+      continue;
+    }
+
+    // Single-blocker diagnostics so empty-state suggestions are always actionable.
+    const failedCount =
+      Number(!passesExisting) +
+      Number(!passesCampus) +
+      Number(!passesCategory) +
+      Number(!passesDayPeriod) +
+      Number(!passesEarly8) +
+      Number(!passesConflict);
+    if (failedCount === 1) {
+      if (!passesConflict) hidden.conflict += 1;
+      else if (!passesEarly8) hidden.early8 += 1;
+      else if (!passesExisting) hidden.existing += 1;
+      else if (!passesCampus) hidden.campus += 1;
+      else if (!passesCategory) {
+        // Switching out of __PE__ to "" re-enables existing-course exclusion when no keyword is set.
+        if (genedCategory !== "__PE__" || Boolean(q) || showExisting || !inWatchlist) {
+          hidden.category += 1;
+        }
+      }
+      else if (!passesDayPeriod) hidden.dayPeriod += 1;
+    }
+  }
+
+  matched.sort((a, b) => {
+    if (a.hasConflict !== b.hasConflict) return Number(a.hasConflict) - Number(b.hasConflict);
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.reviewCount !== a.reviewCount) return b.reviewCount - a.reviewCount;
+    return Number(b.exactBand) - Number(a.exactBand);
+  });
+
+  return { items: matched, hidden };
+}
