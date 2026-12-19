@@ -219,9 +219,19 @@ export function lessonConflictsWithSlots(
   return false;
 }
 
+// A split week range or two adjacent cells can describe the same occupied periods.
+export function slotsSignature(slots: TimeSlot[]): string {
+  if (!slots.length) return "";
+  const board = buildOccupancyBoard(slots);
+  let key = "";
+  for (let i = 0; i < board.length; i++) {
+    if (board[i]) key += i + ":" + board[i] + "|";
+  }
+  return key;
+}
+
 export function timePattern(c: OfferedClassView) {
-  return [...new Set(c.lesson.timeSlots.map(s =>
-    `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|");
+  return slotsSignature(c.lesson.timeSlots);
 }
 
 export function ownMajorClasses(entry: ScheduleCourseEntry, group: string, timed = false) {
@@ -627,27 +637,15 @@ export function decodeBuddySchedule(raw: string): BuddySchedulePayload | null {
     if (!token) return null;
     const parsed = JSON.parse(fromBase64Url(token)) as BuddySchedulePayload;
     if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.slots)) return null;
+    // Dropping an invalid meeting would advertise occupied periods as free.
+    if (!parsed.slots.every(s => s && Number.isInteger(s.d) && s.d >= 1 && s.d <= 7 &&
+        Number.isInteger(s.s) && Number.isInteger(s.e) && s.s >= 1 && s.s <= s.e && s.e <= 14 &&
+        Number.isInteger(s.w) && s.w > 0 && s.w <= 0xffffffff)) return null;
     return {
       v: 1,
       name: Array.from(String(parsed.name || "搭子")).slice(0, 16).join(""),
       termId: String(parsed.termId || ""),
-      slots: parsed.slots
-        .filter(
-          (s) =>
-            typeof s.d === "number" &&
-            typeof s.s === "number" &&
-            typeof s.e === "number" &&
-            s.d >= 1 &&
-            s.d <= 7 &&
-            s.s >= 1 &&
-            s.e <= 14
-        )
-        .map((s) => ({
-          d: s.d,
-          s: s.s,
-          e: s.e,
-          w: typeof s.w === "number" ? s.w : 0,
-        })),
+      slots: parsed.slots.map(({ d, s, e, w }) => ({ d, s, e, w })),
     };
   } catch {
     return null;
@@ -752,7 +750,7 @@ export interface SmartPickFilterInput {
   periodBand: string;
   bandStart: number;
   bandEnd: number;
-  initialSlotFilter?: { day: number; period: number; endPeriod?: number; initialQuery?: string } | null;
+  initialSlotFilter?: { day: number; period: number; endPeriod?: number; weekMask?: number; initialQuery?: string } | null;
   initialSlotBand?: string;
   avoidEarly8: boolean;
   onlyNonConflict: boolean;
@@ -899,7 +897,8 @@ export function filterSmartPickLessons(input: SmartPickFilterInput): SmartPickFi
         (s) =>
           s.day === dayFilter &&
           s.startPeriod === initialSlotFilter.period &&
-          s.endPeriod === initialSlotFilter.endPeriod
+          s.endPeriod === initialSlotFilter.endPeriod &&
+          (!initialSlotFilter.weekMask || (s.weekMask & initialSlotFilter.weekMask) !== 0)
       )
     ) {
       passesDayPeriod = false;

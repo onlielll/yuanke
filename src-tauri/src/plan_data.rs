@@ -201,7 +201,12 @@ impl Db {
         Ok(())
     }
 
-    pub fn save_trial_snapshot(&mut self, id: &str, overwrite: bool) -> Result<TrialSnapshot> {
+    pub fn save_trial_snapshot(
+        &mut self,
+        id: &str,
+        overwrite: bool,
+        schedule_texts: &BTreeMap<String, String>,
+    ) -> Result<TrialSnapshot> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -222,12 +227,17 @@ impl Db {
                 let picked_jxb_id: Option<String> = r.get(2)?;
                 let mut backup_jxb_ids = ranks.get(&code).cloned().unwrap_or_default();
                 backup_jxb_ids.retain(|v| Some(v) != picked_jxb_id.as_ref());
+                let schedule_text = picked_jxb_id
+                    .as_ref()
+                    .and_then(|jxb| schedule_texts.get(&format!("{term_id}::{jxb}")))
+                    .cloned()
+                    .unwrap_or(r.get(4)?);
                 Ok(TrialSnapshotEntry {
                     code,
                     course_name: r.get(1)?,
                     picked_jxb_id,
                     teacher: r.get(3)?,
-                    schedule_text: r.get(4)?,
+                    schedule_text,
                     backup_jxb_ids,
                 })
             })?;

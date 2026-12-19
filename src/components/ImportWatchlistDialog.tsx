@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api, isTauriRuntime, onJwExtracted, pickImportFile } from "@/lib/tauri";
 import { previewExtractCourseCodes } from "@/lib/courseParser";
+import { saveJwTimeDiffs } from "@/lib/lessonTimeOverrides";
 import { loadWatchlistCatalog } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type { JwExtractedEvent } from "@/types/ipc";
@@ -44,7 +45,7 @@ export function ImportWatchlistDialog({
   initialTab?: ImportTab;
   isOnboarding?: boolean;
   hasJcourseKey: boolean;
-  onImported: (addedCodes: string[], autoSync: boolean, source: ImportTab, targetId?: string) => void;
+  onImported: (addedCodes: string[], autoSync: boolean, source: ImportTab, targetId?: string, calibrated?: number | "stale" | "failed") => void;
 }) {
   const desktop = isTauriRuntime();
   const isMac = React.useMemo(
@@ -87,6 +88,7 @@ export function ImportWatchlistDialog({
   const fileParseSeqRef = React.useRef(0);
   const pasteSeqRef = React.useRef(0);
 
+  const [checkedTimes, setCheckedTimes] = React.useState<Set<string>>(new Set());
   const [preview, setPreview] = React.useState<JwImportPreview | null>(null);
   const [stripped, setStripped] = React.useState("");
   const [mode, setMode] = React.useState<ApplyJwImportInput["mode"]>("calibrate");
@@ -94,6 +96,7 @@ export function ImportWatchlistDialog({
 
   const clearPastePreview = React.useCallback(() => {
     pasteSeqRef.current += 1;
+    setJwResult(null);
     setPreview(null);
     setStripped("");
     setMode("calibrate");
@@ -116,6 +119,7 @@ export function ImportWatchlistDialog({
 
   React.useEffect(() => {
     clearPastePreview();
+    setLoading(false);
     setError(null);
     setInfo(null);
   }, [watchlistId, clearPastePreview]);
@@ -160,11 +164,12 @@ export function ImportWatchlistDialog({
 
   // Listen to jw:extracted events
   React.useEffect(() => {
-    if (!open || !desktop) return;
+    if (!open || !desktop || tab !== "jw") return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
     onJwExtracted((ev) => {
       if (disposed) return;
+      clearPastePreview();
       setJwResult(ev);
       if (ev.error) {
         setLoading(false);
@@ -196,7 +201,7 @@ export function ImportWatchlistDialog({
       disposed = true;
       unlisten?.();
     };
-  }, [open, desktop, chosenTerm, initialTermId]);
+  }, [open, desktop, tab, watchlistId, chosenTerm, initialTermId, clearPastePreview]);
 
   // Paste preview extraction
   React.useEffect(() => {
@@ -239,6 +244,7 @@ export function ImportWatchlistDialog({
   };
 
   const handleReadJw = async () => {
+    clearPastePreview();
     setError(null);
     setInfo(null);
     setLoading(true);
@@ -294,7 +300,9 @@ export function ImportWatchlistDialog({
       if (pasteSeqRef.current !== seq) return;
       setHasCourses(Boolean(current && (current.entries.length > 0 || (current.blockPlaceholders?.length ?? 0) > 0)));
       setMode(crossTerm ? "new_plan" : "calibrate");
-      setPreview(matchJwPasteWithCatalog(parsed, lessons, current));
+      const next = matchJwPasteWithCatalog(parsed, lessons, current);
+      setCheckedTimes(new Set(next.timeDiffs.map(d => d.jxbId)));
+      setPreview(next);
     } catch (e) {
       if (pasteSeqRef.current === seq) setError(extractErrorMessage(e));
     } finally {
@@ -319,14 +327,19 @@ export function ImportWatchlistDialog({
     await buildPreviewFromParsed(parsed);
   };
 
+  const emptyPreview = !!preview && !preview.matchedCourses.length && !preview.blocks.length && !checkedTimes.size;
+
   const applyPreview = async (fromJwWindow = false) => {
     if (!preview) return;
     setLoading(true);
     setError(null);
     try {
       const result = await api.applyJwImport({ watchlistId, mode, preview });
+      const updates = preview.timeDiffs.filter(d => checkedTimes.has(d.jxbId));
+      const status = updates.length ? saveJwTimeDiffs(preview.termId, updates) : "saved";
+      const calibrated = status === "saved" ? updates.length : status;
       if (fromJwWindow) await api.closeJwImportWindow().catch(() => {});
-      onImported(result.addedCodes, hasJcourseKey && autoSync, fromJwWindow ? "jw" : "paste", result.watchlistId);
+      onImported(result.addedCodes, hasJcourseKey && autoSync, fromJwWindow ? "jw" : "paste", result.watchlistId, calibrated);
       onClose();
     } catch (e) {
       setError(extractErrorMessage(e));
@@ -467,7 +480,7 @@ export function ImportWatchlistDialog({
             {tab === "jw" && (preview || (jwResult && jwResult.codes.length > 0)) && (
               <Button
                 variant="primary"
-                disabled={loading || (preview ? !preview.matchedCourses.length && !preview.blocks.length : false)}
+                disabled={loading || emptyPreview}
                 onClick={preview ? () => void applyPreview(true) : handleImportJwCodes}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -477,7 +490,7 @@ export function ImportWatchlistDialog({
             {tab === "paste" && (
               <Button
                 variant="primary"
-                disabled={loading || (preview ? !preview.matchedCourses.length && !preview.blocks.length : !extractedCodes.length || !!stripped)}
+                disabled={loading || (preview ? emptyPreview : !extractedCodes.length || !!stripped)}
                 onClick={preview ? () => void applyPreview(false) : handleSubmitPastedCodes}
               >
                 {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -694,6 +707,8 @@ export function ImportWatchlistDialog({
           {preview ? (
             <JwPreview
               data={preview}
+              checkedTimes={checkedTimes}
+              setCheckedTimes={setCheckedTimes}
               mode={mode}
               setMode={setMode}
               differentTerm={differentTerm}
@@ -838,6 +853,8 @@ export function ImportWatchlistDialog({
           {preview && (
             <JwPreview
               data={preview}
+              checkedTimes={checkedTimes}
+              setCheckedTimes={setCheckedTimes}
               mode={mode}
               setMode={setMode}
               differentTerm={differentTerm}

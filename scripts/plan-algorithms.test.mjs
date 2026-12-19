@@ -170,3 +170,13 @@ test("设备名按第一段转义，截断保留 emoji，离线预载失败不�
   handlePreloadError({ preventDefault: fail }, "build", { location: { reload: fail },
     sessionStorage: { getItem: () => null, setItem: fail } });
 });
+
+test("不同分段的同一固定时段保留占用，错误搭子时段不能变成空闲", () => {
+  const reserved = entry("B", [[slot(1)], [slot(1,1,2,0x5555), slot(1,1,2,0xaaaa)]]);
+  assert.equal(generateAutoSchedules([fixed("A",slot(1)),reserved],new Set(["A"]),{}).status,"conflict");
+  const ok = {d:1,s:1,e:2,w:0x80000000};
+  for (const invalid of [{...ok,w:0},{...ok,w:undefined},{...ok,d:1.5},{...ok,s:3},{...ok,e:15}]) {
+    const encoded = Buffer.from(JSON.stringify({v:1,termId,slots:[ok,invalid]})).toString("base64url");
+    assert.equal(decodeBuddySchedule("YK1:"+encoded),null);
+  }
+});

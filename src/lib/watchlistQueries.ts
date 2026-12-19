@@ -1,10 +1,25 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useIsFetching, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "./tauri.ts";
 import { hasWebJcourseKey, webApi } from "./webApi.ts";
-import type { WatchlistSchedulePayload, WatchlistSummary } from "../types/ipc.ts";
+import { applyToLessons, applyOverridesToSchedule, lessonTimeSnapshot, subscribeLessonTimes } from "./lessonTimeOverrides.ts";
+import type { CatalogLesson, WatchlistSchedulePayload, WatchlistSummary } from "../types/ipc.ts";
 
 export const ratingRecoveryKey = ["watchlist-rating-recovery"] as const;
+
+// Search and the tools modal retain paged catalog results outside React Query.
+export function useEffectiveLessons(term: string, lessons: CatalogLesson[]) {
+  const snapshot = useSyncExternalStore(subscribeLessonTimes, lessonTimeSnapshot, lessonTimeSnapshot);
+  return useMemo(() => applyToLessons(term, lessons), [term, lessons, snapshot]);
+}
+
+export function refreshLessonTimes(client: QueryClient) {
+  client.setQueriesData<WatchlistSchedulePayload>({ queryKey: ["watchlist-schedule"] },
+    schedule => schedule && applyOverridesToSchedule(schedule, false));
+  return Promise.all(["watchlist-schedule", "catalog-lessons", "audit-removed-lessons"].map(key =>
+    client.invalidateQueries({ queryKey: [key] })
+  ));
+}
 
 function refreshSchedules(client: QueryClient) {
   return Promise.all([
@@ -61,6 +76,7 @@ export async function loadWatchlistCatalog(client: QueryClient, term: string, si
 export function useWatchlistSchedule(plan: WatchlistSummary | null, hasJcourseKey: boolean) {
   const client = useQueryClient();
   const term = plan?.termId;
+  useEffect(() => subscribeLessonTimes(() => { void refreshLessonTimes(client); }), [client]);
   const catalogQuery = useQuery({
     queryKey: ["catalog-sync", term],
     queryFn: ({ signal }) => loadWatchlistCatalog(client, term!, signal),

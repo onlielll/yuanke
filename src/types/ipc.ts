@@ -286,6 +286,8 @@ export interface CatalogGroupOption {
 }
 
 export interface CatalogLesson {
+  catalogTime?: Pick<CatalogLesson, "timeSlots" | "scheduleText">;
+  timeOverridden?: boolean;
   termId: string;
   jxbId: string;
   jxbmc: string;
@@ -325,6 +327,7 @@ export interface CatalogQueryResult {
 }
 
 export interface OfferedClassView {
+  timeOverridden?: boolean;
   lesson: CatalogLesson;
   matchedCourse: CourseItem | null;
   picked: boolean;
@@ -491,7 +494,22 @@ export interface JwSelection {
   statusLabel: string;
 }
 
+export interface JwTimeDiff {
+  previousOverride?: string;
+  restoreCatalog?: boolean;
+  code: string;
+  courseName: string;
+  jxbId: string;
+  jxbmc: string;
+  teacher: string;
+  oldScheduleText: string;
+  newScheduleText: string;
+  newSlots: TimeSlot[];
+}
+
 export interface JwImportPreview {
+  timeDiffs: JwTimeDiff[];
+  skippedTimes: string[];
   termId: string;
   termLabel: string;
   source: "recommended_selection_grid" | "personal_timetable";

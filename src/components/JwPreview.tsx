@@ -5,6 +5,8 @@ const courseLabel = (c: JwCourse) =>
 
 export function JwPreview({
   data,
+  checkedTimes,
+  setCheckedTimes,
   mode,
   setMode,
   differentTerm,
@@ -12,6 +14,8 @@ export function JwPreview({
   onClear,
 }: {
   data: JwImportPreview;
+  checkedTimes: Set<string>;
+  setCheckedTimes: (next: Set<string>) => void;
   mode: ApplyJwImportInput["mode"];
   setMode: (mode: ApplyJwImportInput["mode"]) => void;
   differentTerm: boolean;
@@ -33,7 +37,7 @@ export function JwPreview({
           ["原有课程 · 已为你保留", data.keptExistingCourses.map(formatCode)],
         ]),
   ] as [string, string[]][];
-  const picks = fresh ? data.selectedFromJw : data.autoPickPreview;
+  const picks = fresh ? data.selectedFromJw.filter((s, i, list) => list.findIndex(p => p.code === s.code) === i) : data.autoPickPreview;
 
   return (
     <section className="space-y-2.5 rounded-xl border border-border bg-surface p-3 text-xs leading-relaxed break-words [overflow-wrap:anywhere]">
@@ -57,6 +61,40 @@ export function JwPreview({
         <p className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-2 text-warn">
           检测到{data.partialReason}，可能只复制了部分课表。建议回教务网按 Ctrl/Cmd+A 全选后重新复制，或先确认导入当前已识别的课程（原有课程不会被删除）。
         </p>
+      )}
+
+      {data.skippedTimes.length > 0 && (
+        <p className="text-warn">时段或周次不完整，以下班次保留原时间，请复制完整课表后重试：{data.skippedTimes.join("、")}</p>
+      )}
+      {data.timeDiffs.length > 0 && (
+        <section className="space-y-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-warn">发现 {data.timeDiffs.length} 个教学班与当前时间不同</strong>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <input type="checkbox" className="accent-accent"
+                checked={checkedTimes.size === data.timeDiffs.length}
+                onChange={e => setCheckedTimes(new Set(e.target.checked ? data.timeDiffs.map(d => d.jxbId) : []))} />
+              全选
+            </label>
+          </div>
+          <p className="text-secondary">确认导入后，将按教务新时间覆盖勾选班次，影响本学期的所有方案。</p>
+          {data.timeDiffs.map(d => (
+            <label key={d.jxbId} className="flex cursor-pointer items-start gap-2 border-t border-warn/20 pt-2">
+              <input type="checkbox" className="mt-1 accent-accent" checked={checkedTimes.has(d.jxbId)}
+                onChange={e => {
+                  const next = new Set(checkedTimes);
+                  if (e.target.checked) next.add(d.jxbId);
+                  else next.delete(d.jxbId);
+                  setCheckedTimes(next);
+                }} />
+              <span className="min-w-0">
+                <span className="block font-medium">{d.courseName} · {d.teacher} <span className="text-muted">{d.jxbmc}</span></span>
+                <span className="block text-secondary">原时间　{d.oldScheduleText}</span>
+                <span className="block font-medium text-accent">{d.restoreCatalog ? "恢复课程库时间" : "教务新时间"}　{d.newScheduleText}</span>
+              </span>
+            </label>
+          ))}
+        </section>
       )}
 
       {differentTerm ? (

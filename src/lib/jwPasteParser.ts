@@ -1,4 +1,6 @@
-import type { BlockPlaceholder, CatalogLesson, JwCourse, JwImportPreview, JwSelection, WatchlistSchedulePayload } from "../types/ipc.ts";
+import { applyToLessons, formatSlotsScheduleText, slotsSignature } from "./lessonTimeOverrides.ts";
+import type { BlockPlaceholder, CatalogLesson, JwCourse, JwImportPreview, JwTimeDiff, TimeSlot, JwSelection, WatchlistSchedulePayload } from "../types/ipc.ts";
+import { weekRanges } from "./timetable.ts";
 import { parseWeekMask } from "./catalogParser.ts";
 import { previewExtractCourseCodes } from "./courseParser.ts";
 
@@ -16,6 +18,7 @@ interface Item {
   courseInternalId?: string;
   kklxdm?: string;
   meetings: Meeting[];
+  incompleteTime?: boolean;
   statusLabel?: string;
 }
 interface Timetable {
@@ -27,6 +30,7 @@ interface Timetable {
   selected: Item[];
   blocks: BlockPlaceholder[];
   isPartialCopy: boolean;
+  hasWeekdayHeaders?: boolean;
   partialReason: string;
 }
 
@@ -121,17 +125,30 @@ function closest(node: Fragment | undefined, test: (n: Fragment) => boolean): Fr
 }
 const has = (n: Fragment, cls: string) => n.attrs.class?.split(/\s+/).includes(cls);
 const section = /\((\d{4}-\d{4})-([123])\)-[\w]+-[\w]+/;
-const weeks = /(?:第?\d{1,2}(?:[-~至]\d{1,2})?周(?:[(（][单双]周?[)）])?[,，、]?)+/;
-function meeting(n: Fragment) {
+// Keep comma-separated ranges together even if only the last has a unit.
+const weeks = /(?:第?\d{1,2}(?:[-~至到]第?\d{1,2})?周?(?:\([单双]周?\)|[单双])?[,、])*第?\d{1,2}(?:[-~至到]第?\d{1,2})?(?:周(?:\([单双]周?\)|[单双]周?)?|\([单双]周?\)周)/g;
+const periods = /(?:第?\d{1,2}(?:[-~至到]第?\d{1,2})?[,、])*第?\d{1,2}(?:[-~至到]第?\d{1,2})?节/g;
+
+function meeting(n: Fragment): Meeting[] {
   const cell = closest(n, x => x.tag === "td" || !!x.attrs["data-xqj"])?.attrs ?? {};
   const coords = cell.id?.match(/^([1-7])[-_](\d+)$/);
-  const period = n.text.match(/第?(\d{1,2})(?:[-~至](\d{1,2}))?节/);
-  const day = Number(cell["data-xqj"] || coords?.[1]) || " 一二三四五六日".indexOf(n.text.match(/星期([一二三四五六日])/)?.[1] ?? "");
-  const startPeriod = Number(period?.[1] || cell["data-djj"] || coords?.[2]);
-  const endPeriod = period ? Number(period[2] ?? period[1]) : startPeriod + Number(cell.rowspan || 1) - 1;
-  const rawWeeks = n.text.replace(/\s/g, "").match(weeks)?.[0] ?? "";
-  if (!(day >= 1 && day <= 7 && startPeriod >= 1 && endPeriod >= startPeriod && endPeriod <= 14)) return [];
-  return [{ day, startPeriod, endPeriod, rawWeeks, weekMask: parseWeekMask(rawWeeks.normalize("NFKC")) ?? 0xffff }];
+  const text = n.text.normalize("NFKC").replace(/\s/g, "").replace(/[–—]/g, "-");
+  const day = Number(cell["data-xqj"] || coords?.[1]) || " 一二三四五六日".indexOf(text.match(/星期([一二三四五六日])/)?.[1] ?? "");
+  if (!Number.isInteger(day) || day < 1 || day > 7) return [];
+  const labels = text.match(weeks) ?? [];
+  const bands = text.match(periods) ?? [];
+  // Multiple independent week/period pairs cannot safely be cross-multiplied.
+  if (labels.length > 1 && bands.length > 1) return [];
+  const rawWeeks = labels.join(",");
+  const weekMask = rawWeeks ? parseWeekMask(rawWeeks) : 0xffff;
+  if (!weekMask) return [];
+  const start = Number(cell["data-djj"] || coords?.[2]);
+  const ranges = bands.length ? bands.flatMap(band => band.slice(0, -1).split(/[,、]/).map(part => {
+    const [first, last = first] = part.replace(/第/g, "").split(/[-~至到]/).map(Number);
+    return [first, last];
+  })) : [[start, start + Number(cell.rowspan || 1) - 1]];
+  if (ranges.some(([a, b]) => !Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < a || b > 14)) return [];
+  return ranges.map(([startPeriod, endPeriod]) => ({ day, startPeriod, endPeriod, rawWeeks, weekMask }));
 }
 
 export function parseJwPaste(html: string, plainText: string, fallbackTerm = ""): Timetable |
@@ -158,9 +175,11 @@ export function parseJwStructuredExtract(structuredJson: string, fallbackTerm = 
   const root: Fragment = { tag: "", attrs: {}, text: data.headerText ?? "" };
   const nodes = [root];
   const table = recommended && data.hasTable === true;
+  let gridRow: Fragment | undefined;
   if (table) {
     const parent = { tag: "table", attrs: { id: "tjkbtable" }, text: "" };
-    nodes.push(parent, { tag: "tr", attrs: {}, text: "", parent });
+    gridRow = { tag: "tr", attrs: {}, text: "", parent };
+    nodes.push(parent, gridRow);
   }
   // Use the same inert fragment representation as paste. No JSON field becomes HTML.
   for (const row of rows) {
@@ -170,7 +189,7 @@ export function parseJwStructuredExtract(structuredJson: string, fallbackTerm = 
     if (typeof day !== "number" || typeof startPeriod !== "number" || typeof endPeriod !== "number" ||
         ![day, startPeriod, endPeriod].every(Number.isInteger) || day < 0 || day > 7 ||
         startPeriod < 0 || endPeriod < startPeriod || endPeriod > 14) return null;
-    const parent: Fragment = { tag: "td", text: "", attrs: {
+    const parent: Fragment = { tag: "td", text: "", parent: gridRow, attrs: {
       "data-xqj": String(day), "data-djj": String(startPeriod), rowspan: String(endPeriod - startPeriod + 1),
     } };
     nodes.push(parent);
@@ -198,8 +217,9 @@ export function parseJwStructuredExtract(structuredJson: string, fallbackTerm = 
 
 function parseFragments(nodes: Fragment[], plainText: string, fallbackTerm: string, weekdays = false): ReturnType<typeof parseJwPaste> {
   const text = nodes[0].text;
-  const links = nodes.filter(n => n.tag === "a" && has(n, "link-kc"));
   const table = nodes.find(n => n.attrs.id === "tjkbtable");
+  const links = nodes.filter(n => n.tag === "a" && has(n, "link-kc") &&
+    (!table || closest(n, parent => parent === table)));
   const recommended = links.some(n => n.attrs["data-jxb_id"] || n.attrs["data-bklx_id"] && n.attrs["data-bklx_id"] !== "0")
     || !!table && links.some(n => n.text.includes("板块"));
   const personal = nodes.filter(n => has(n, "timetable_con"));
@@ -228,12 +248,12 @@ function parseFragments(nodes: Fragment[], plainText: string, fallbackTerm: stri
   const selected = new Map<string, Item>();
   const blocks = new Map<string, BlockPlaceholder>();
   const reasons: string[] = [];
+  const hasWeekdayHeaders = weekdays || ["星期一", "星期二", "星期三", "星期四", "星期五"].every(d => text.includes(d));
   if (recommended) {
     if (table?.tag !== "table" || !nodes.some(n => n.tag === "tr" && closest(n, p => p === table))) reasons.push("缺少完整表格");
     const hasPageHeader = Boolean(header || shortHeader || /本学期选课要求|剩余\s*\d+\s*小时/.test(text));
     if (!hasPageHeader) reasons.push("缺少学期页头");
     const days = new Set(nodes.filter(n => n.tag === "td").map(n => n.attrs["data-xqj"]));
-    const hasWeekdayHeaders = weekdays || ["星期一", "星期二", "星期三", "星期四", "星期五"].every(d => text.includes(d));
     const hasWeekdayCells = ["1", "2", "3", "4", "5"].every(d => days.has(d));
     if (!hasWeekdayHeaders && !hasWeekdayCells) reasons.push("星期列不全");
     for (const n of links) {
@@ -247,13 +267,20 @@ function parseFragments(nodes: Fragment[], plainText: string, fallbackTerm: stri
         const pe = courseName.normalize("NFKC").match(/体育\s*\(?([1-4])/);
         for (const { rawWeeks, ...slot } of meetings) {
           const id = `${courseName}:${slot.day}:${slot.startPeriod}`;
-          blocks.set(id, { id, title: courseName, codePrefix: pe ? "PE00" + pe[1] : "", weeksText: rawWeeks, ...slot });
+          const other = blocks.get(id);
+          if (other && other.endPeriod === slot.endPeriod) {
+            other.weekMask = (other.weekMask | slot.weekMask) >>> 0;
+            other.weeksText = weekRanges(other.weekMask);
+          } else {
+            blocks.set(id, { id, title: courseName, codePrefix: pe ? "PE00" + pe[1] : "", weeksText: rawWeeks, ...slot });
+          }
         }
         if (!meetings.length) reasons.push("板块缺少时段");
         continue;
       }
       const key = jxbId || String(entries.size);
-      const entry = entries.get(key) ?? { jxbId, courseName, jxbmc: fullName(n), courseInternalId: a["data-kch_id"], kklxdm: a["data-kklxdm"], meetings: [] as Meeting[] };
+      const entry: Item = entries.get(key) ?? { jxbId, courseName, jxbmc: fullName(n), courseInternalId: a["data-kch_id"], kklxdm: a["data-kklxdm"], meetings: [] as Meeting[] };
+      if (!meetings.length) entry.incompleteTime = true;
       entry.meetings.push(...meetings);
       entries.set(key, entry);
     }
@@ -282,34 +309,83 @@ function parseFragments(nodes: Fragment[], plainText: string, fallbackTerm: stri
     const courseName = title?.text.replace(/[◇◆]/g, "").trim() ?? "";
     const key = jxbId || jxbmc || `missing-${selected.size}`;
     if (recommended && selected.has(key)) continue;
-    const item = selected.get(key) ?? { jxbId, jxbmc, courseName, meetings: [] as Meeting[], statusLabel: status ?? "已选" };
-    item.meetings.push(...meeting(n));
+    const item: Item = selected.get(key) ?? { jxbId, jxbmc, courseName, meetings: [] as Meeting[], statusLabel: status ?? "已选" };
+    const times = meeting(n);
+    if (!recommended && !times.length) item.incompleteTime = true;
+    item.meetings.push(...times);
     selected.set(key, item);
     if (!recommended) entries.set(key, item);
   }
   return { kind: "timetable", source: recommended ? "recommended_selection_grid" : "personal_timetable",
-    termId, phase, entries: [...entries.values()], selected: [...selected.values()], blocks: [...blocks.values()],
+    termId, phase, hasWeekdayHeaders: recommended ? undefined : hasWeekdayHeaders, entries: [...entries.values()], selected: [...selected.values()], blocks: [...blocks.values()],
     isPartialCopy: !!reasons.length, partialReason: [...new Set(reasons)].join("、") };
+}
+
+function position(s: Meeting | TimeSlot) {
+  return [s.day, s.startPeriod, s.endPeriod].join("-");
+}
+
+function resolveMeetings(list: Meeting[], slots: TimeSlot[]): TimeSlot[] | null {
+  if (!list.length) return null;
+  const groups = new Map<string, Meeting[]>();
+  for (const m of list) {
+    const group = groups.get(position(m)) ?? [];
+    group.push(m);
+    groups.set(position(m), group);
+  }
+  // Eliminate unchanged positions first, independent of the order of grid cells.
+  const remaining = slots.filter(s => !groups.has(position(s)));
+  const result: TimeSlot[] = [];
+  for (const [key, group] of groups) {
+    const { day, startPeriod, endPeriod } = group[0];
+    const explicit = group.filter(m => m.rawWeeks);
+    let weekMask = 0;
+    let weeksText = "";
+    if (explicit.length) {
+      for (const m of explicit) weekMask = (weekMask | m.weekMask) >>> 0;
+      weeksText = explicit.find(m => m.weekMask === weekMask)?.rawWeeks ?? "";
+    } else {
+      const same = slots.filter(s => position(s) === key);
+      const possible = same.length ? same : remaining.length ? remaining : slots;
+      if (!same.length && new Set(possible.map(s => s.weekMask)).size > 1) return null;
+      for (const s of possible) weekMask = (weekMask | s.weekMask) >>> 0;
+      // An unlabeled cell with no reference has no reliable week range.
+      if (!possible.length) return null;
+      weeksText = possible.find(s => s.weekMask === weekMask)?.weeksText ?? "";
+    }
+    if (!weekMask) return null;
+    result.push({ day, startPeriod, endPeriod, weekMask, weeksText, location: "" });
+  }
+  return result;
 }
 
 export function matchJwPasteWithCatalog(parsed: Timetable, lessons: CatalogLesson[], current?: WatchlistSchedulePayload): JwImportPreview {
   const termId = parsed.termId || current?.termId || lessons[0]?.termId || "";
   const byId = new Map<string, CatalogLesson>();
   const byName = new Map<string, CatalogLesson | null>();
-  for (const lesson of lessons) {
-    if (lesson.termId !== termId) continue;
+  for (const lesson of applyToLessons(termId, lessons)) {
+    if (!termId || lesson.termId !== termId) continue;
     byId.set(lesson.jxbId, lesson);
     if (lesson.jxbmc) byName.set(lesson.jxbmc, byName.has(lesson.jxbmc) ? null : lesson);
   }
   const courses = new Map<string, JwCourse>();
   const selected = new Map<string, JwSelection>();
   const unmatched = new Set<string>();
+  const meetings = new Map<string, Meeting[]>();
+  const incomplete = new Set<string>();
+  const grid = new Set(parsed.entries);
   const seen = new Set<string>();
   for (const item of new Set([...parsed.entries, ...parsed.selected])) {
     const lesson = byId.get(item.jxbId) ?? byName.get(item.jxbmc);
     if (!lesson) {
       unmatched.add([item.courseName, item.jxbId, item.jxbmc].filter(Boolean).join(" ") || "缺少教学班名称");
       continue;
+    }
+    if (!parsed.isPartialCopy && (grid.has(item) || parsed.source === "personal_timetable")) {
+      if (item.incompleteTime) incomplete.add(lesson.jxbId);
+      const list = meetings.get(lesson.jxbId) ?? [];
+      list.push(...item.meetings);
+      meetings.set(lesson.jxbId, list);
     }
     const { code, jxbId } = lesson;
     const course = courses.get(code) ?? { code, courseName: lesson.name, recommendedJxbIds: [] as string[], matchedLessonCount: 0 };
@@ -318,6 +394,29 @@ export function matchJwPasteWithCatalog(parsed: Timetable, lessons: CatalogLesso
     if (item.statusLabel) selected.set(jxbId, { code, jxbId, statusLabel: item.statusLabel });
     else if (!course.recommendedJxbIds.includes(jxbId)) course.recommendedJxbIds.push(jxbId);
     courses.set(code, course);
+  }
+  const timeDiffs: JwTimeDiff[] = [];
+  const skippedTimes: string[] = [];
+  for (const [jxbId, list] of meetings) {
+    const lesson = byId.get(jxbId)!;
+    const slots = lesson.timeSlots;
+    const newSlots = resolveMeetings(list, slots);
+    const partialPersonal = parsed.source === "personal_timetable" && !parsed.hasWeekdayHeaders &&
+      new Set(list.map(position)).size < new Set(slots.map(position)).size;
+    if (!newSlots || incomplete.has(jxbId) || partialPersonal) {
+      skippedTimes.push(lesson.jxbmc || jxbId);
+      continue;
+    }
+    if (slotsSignature(newSlots) === slotsSignature(slots)) continue;
+    timeDiffs.push({
+      ...(lesson.timeOverridden ? { previousOverride: slotsSignature(slots) } : {}),
+      ...(lesson.catalogTime && slotsSignature(lesson.catalogTime.timeSlots) === slotsSignature(newSlots)
+        ? { restoreCatalog: true } : {}),
+      code: lesson.code, courseName: lesson.name, jxbId: lesson.jxbId, jxbmc: lesson.jxbmc,
+      teacher: lesson.mainTeacher || lesson.teachers || "待定教师",
+      oldScheduleText: lesson.scheduleText || formatSlotsScheduleText(slots) || "时间待定",
+      newScheduleText: formatSlotsScheduleText(newSlots), newSlots,
+    });
   }
   const existing = new Map(current?.entries.map(e => [e.code, e.pickedJxbId]));
   const courseNamesByCode: Record<string, string> = {};
@@ -334,7 +433,7 @@ export function matchJwPasteWithCatalog(parsed: Timetable, lessons: CatalogLesso
     termId, termLabel: termId ? termId.replace("_", " 第") + "学期" : "当前学期", phase: parsed.phase, source: parsed.source,
     sourceLabel: parsed.source === "personal_timetable" ? "个人课表" : "推荐课表",
     isPartialCopy: parsed.isPartialCopy, partialReason: parsed.partialReason,
-    blocks: parsed.blocks, matchedCourses, selectedFromJw, unmatchedItems: [...unmatched],
+    timeDiffs, skippedTimes, blocks: parsed.blocks, matchedCourses, selectedFromJw, unmatchedItems: [...unmatched],
     toAddCourses: matchedCourses.filter(c => !existing.has(c.code)), toCalibrateCourses,
     keptExistingCourses: [...existing.keys()].filter(code => !courses.has(code)),
     outOfRecommendationPicks: toCalibrateCourses.filter(c => existing.get(c.code) && !c.recommendedJxbIds.includes(existing.get(c.code)!)).map(c => c.code),
@@ -342,6 +441,22 @@ export function matchJwPasteWithCatalog(parsed: Timetable, lessons: CatalogLesso
     preservedPicks: selectedFromJw.filter(s => existing.get(s.code) && existing.get(s.code) !== s.jxbId).map(s => s.code),
     courseNamesByCode,
   };
+}
+
+export type JwImportNotice = { tone: "ok" | "warn" | "bad"; text: string };
+
+export function jwImportNotice(fresh: boolean, added: number, calibrated?: number | "failed" | "stale"): JwImportNotice {
+  const plan = fresh ? "已新建教务课表方案（" + added + " 门课）。"
+    : added ? "已同步教务课表（新增 " + added + " 门课），原有选班与排序已保留。"
+    : "已同步当前方案，原有选班与排序已保留。";
+  if (calibrated === "stale") return { tone: "warn", text: plan + "预览后时间有变动，已保留最新校准。请重新粘贴核对。" };
+  if (calibrated === "failed") return { tone: "warn", text: plan + "时间校准保存失败。请检查本地存储空间后重新粘贴。" };
+  return { tone: "ok", text: plan + (calibrated ? "已按教务校准 " + calibrated + " 个教学班的时间。" : "") };
+}
+
+export function withRatingResult(notice: JwImportNotice | null, result: JwImportNotice): JwImportNotice {
+  if (!notice) return result;
+  return { tone: result.tone === "ok" ? notice.tone : result.tone, text: notice.text + " " + result.text };
 }
 
 export function jwPlanName(preview: JwImportPreview, plans: { name: string }[]) {

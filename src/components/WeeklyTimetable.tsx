@@ -1,3 +1,4 @@
+import { removeLessonTimeOverride } from "@/lib/lessonTimeOverrides";
 import type { BlockPlaceholder } from "@/types/ipc";
 import React from "react";
 import { createPortal } from "react-dom";
@@ -302,7 +303,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
 
   React.useEffect(() => {
     setHoveredTarget(null);
-  }, [onlyPicked, schedule.watchlistId]);
+  }, [onlyPicked, schedule.watchlistId, schedule.entries]);
 
   React.useEffect(() => {
     if (guideOpen) {
@@ -2167,6 +2168,7 @@ function OfferedClassCard({
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
   onHover?: (active: boolean) => void;
 }) {
+  const [restoreFailed, setRestoreFailed] = React.useState(false);
   const course = oc.matchedCourse;
   const hasConflict = oc.conflictsWith.length > 0;
   const teacherDisplay = oc.lesson.mainTeacher || oc.lesson.teachers || "待定教师";
@@ -2294,6 +2296,21 @@ function OfferedClassCard({
               : `本课仅 ${course.rating.count} 条评价 · 查该老师其他课 →`}
           </button>
         )}
+
+      {oc.timeOverridden && (
+        <div className="mt-2 flex items-center gap-2 text-[11px]">
+          <span className="rounded bg-accent-soft px-1.5 py-0.5 text-accent">已按教务校准</span>
+          <button type="button" disabled={busy} className="cursor-pointer text-secondary hover:text-accent"
+            title="恢复本学期所有方案中的课程库时间"
+            onClick={() => {
+              const removed = removeLessonTimeOverride(oc.lesson.termId, oc.lesson.jxbId);
+              setRestoreFailed(!removed);
+            }}>
+            恢复默认
+          </button>
+          {restoreFailed && <span className="text-bad">恢复失败，请检查本地存储</span>}
+        </div>
+      )}
 
       {/* Conflict warning */}
       {hasConflict && (

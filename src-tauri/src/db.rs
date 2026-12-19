@@ -909,18 +909,20 @@ impl Db {
         picks: &BTreeMap<String, String>,
         expected: &BTreeMap<String, Option<String>>,
         allow_unknown: bool,
+        slot_overrides: &BTreeMap<String, Vec<crate::models::TimeSlot>>,
+        recommended_ids: &BTreeMap<String, Vec<String>>,
     ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let bound: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM watchlists WHERE id=?1 AND term_id=?2)",
-            params![id, term_id],
-            |r| r.get(0),
-        )?;
-        if !bound {
-            return Err(AppError::Input("方案或学期已变更，请重新排课。"));
-        }
+        let group: String = tx
+            .query_row(
+                "SELECT group_name FROM watchlists WHERE id=?1 AND term_id=?2",
+                params![id, term_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(AppError::Input("方案或学期已变更，请重新排课。"))?;
         let current = {
             let mut stmt = tx.prepare("SELECT wc.code, l.jxb_id FROM watchlist_codes wc
                 LEFT JOIN watchlist_picks p ON p.watchlist_id=wc.watchlist_id AND p.code=wc.code AND p.term_id=?2
@@ -935,6 +937,55 @@ impl Db {
         {
             return Err(AppError::Input("候选课程或已选班次有变化，请重新排课。"));
         }
+        // Mirror scopedClasses on Web, using the transaction's current catalog.
+        // An explicit recommendation list takes precedence even if every ID expired.
+        let mut fixed = Vec::new();
+        for (code, old) in &current {
+            if old.is_some() || picks.contains_key(code) {
+                continue;
+            }
+            let ids = recommended_ids.get(code).filter(|ids| !ids.is_empty());
+            let mut stmt = tx.prepare_cached(
+                "SELECT jxb_id,jxbzc,time_slots_json FROM catalog_lessons WHERE term_id=?1 AND code=?2",
+            )?;
+            let mut rows = stmt.query(params![term_id, code])?;
+            let mut pool = Vec::new();
+            while let Some(row) = rows.next()? {
+                let jxb: String = row.get(0)?;
+                if ids.is_some_and(|ids| !ids.contains(&jxb)) {
+                    continue;
+                }
+                let slots = match slot_overrides.get(&jxb) {
+                    Some(slots) => slots.clone(),
+                    None => json_column(row, 2)?,
+                };
+                if !slots.is_empty() {
+                    let groups: String = row.get(1)?;
+                    let own = ids.is_none()
+                        && !group.trim().is_empty()
+                        && group_names(&groups).any(|g| g == group.trim());
+                    pool.push((own, slots));
+                }
+            }
+            if pool.iter().any(|(own, _)| *own) {
+                pool.retain(|(own, _)| *own);
+            }
+            let pattern = |slots: &[crate::models::TimeSlot]| {
+                let mut board = BTreeMap::new();
+                for slot in slots {
+                    for period in slot.start_period..=slot.end_period {
+                        *board.entry((slot.day, period)).or_insert(0u32) |= slot.week_mask;
+                    }
+                }
+                board
+            };
+            if let Some((_, first)) = pool.first() {
+                let key = pattern(first);
+                if pool.iter().skip(1).all(|(_, slots)| pattern(slots) == key) {
+                    fixed.extend_from_slice(first);
+                }
+            }
+        }
         let mut occupied = Vec::new();
         for (code, old) in &current {
             let Some(target) = picks.get(code).or(old.as_ref()) else {
@@ -944,13 +995,19 @@ impl Db {
                 "SELECT time_slots_json FROM catalog_lessons WHERE term_id=?1 AND code=?2 AND jxb_id=?3",
                 params![term_id, code, target], |r| json_column(r, 0)
             ).optional()?.ok_or(AppError::Input("有班次已停开或换班，请重新排课。"))?;
+            let slots = slot_overrides.get(target).unwrap_or(&slots);
             if !allow_unknown && slots.is_empty() {
                 return Err(AppError::Input("有班次的上课时间待定，请重新排课。"));
             }
-            if crate::catalog::slots_conflict(&slots, &occupied) {
+            if picks.contains_key(code) && crate::catalog::slots_conflict(slots, &fixed) {
+                return Err(AppError::Input(
+                    "有班次与课表固定课程时间重叠，请重新排课。",
+                ));
+            }
+            if crate::catalog::slots_conflict(slots, &occupied) {
                 return Err(AppError::Input("有班次的上课时间重叠，请重新排课。"));
             }
-            occupied.extend(slots);
+            occupied.extend_from_slice(slots);
         }
         let timestamp = now();
         for (code, target) in picks {
@@ -1988,6 +2045,50 @@ mod tests {
     }
 
     #[test]
+    fn fixed_courses_use_scoped_effective_slots_in_the_pick_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.create_watchlist("固定课").unwrap().id;
+        let mut a = catalog_lesson("a", "A", "", "");
+        a.time_slots[0].week_mask = 0x5555;
+        let mut b = catalog_lesson("b", "B", "本专业", "");
+        b.time_slots[0].day = 2;
+        let mut c = catalog_lesson("c", "B", "外院", "");
+        c.time_slots[0].day = 3;
+        db.replace_catalog_lessons(TERM, &[a.clone(), b, c], "1")
+            .unwrap();
+        db.add_codes(&id, &["A".into(), "B".into()]).unwrap();
+        db.set_watchlist_term(&id, TERM, "本专业").unwrap();
+        let expected = BTreeMap::from([("A".into(), None), ("B".into(), None)]);
+        let picks = BTreeMap::from([("A".into(), "a".into())]);
+        let mut moved = BTreeMap::from([("b".into(), a.time_slots.clone())]);
+        let ids = BTreeMap::from([("B".into(), vec!["c".into()])]);
+        assert!(db
+            .apply_schedule_picks(
+                &id,
+                TERM,
+                &picks,
+                &expected,
+                false,
+                &moved,
+                &BTreeMap::new()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("固定"));
+        moved.insert("c".into(), a.time_slots);
+        assert!(db
+            .apply_schedule_picks(&id, TERM, &picks, &expected, false, &moved, &ids)
+            .unwrap_err()
+            .to_string()
+            .contains("固定"));
+        assert!(db.watchlist_picks(&id).unwrap().is_empty());
+        moved.get_mut("c").unwrap()[0].week_mask = 0xaaaa;
+        db.apply_schedule_picks(&id, TERM, &picks, &expected, false, &moved, &ids)
+            .unwrap();
+    }
+
+    #[test]
     fn applying_a_schedule_validates_the_whole_selection_and_rolls_back_together() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(dir.path()).unwrap();
@@ -2004,11 +2105,34 @@ mod tests {
         for bad in ["missing", "b"] {
             let picks = BTreeMap::from([("A".into(), "a".into()), ("B".into(), bad.into())]);
             assert!(db
-                .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+                .apply_schedule_picks(
+                    &id,
+                    TERM,
+                    &picks,
+                    &expected,
+                    false,
+                    &BTreeMap::new(),
+                    &BTreeMap::new()
+                )
                 .is_err());
             assert!(db.watchlist_picks(&id).unwrap().is_empty());
         }
         let picks = BTreeMap::from([("A".into(), "a".into()), ("B".into(), "c".into())]);
+        let moved = BTreeMap::from([("c".into(), catalog_lesson("c", "B", "", "").time_slots)]);
+        assert!(db
+            .apply_schedule_picks(
+                &id,
+                TERM,
+                &picks,
+                &expected,
+                false,
+                &moved,
+                &BTreeMap::new()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("重叠"));
+        assert!(db.watchlist_picks(&id).unwrap().is_empty());
         db.connection
             .execute_batch(
                 "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON watchlist_picks
@@ -2016,17 +2140,41 @@ mod tests {
             )
             .unwrap();
         assert!(db
-            .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+            .apply_schedule_picks(
+                &id,
+                TERM,
+                &picks,
+                &expected,
+                false,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
             .is_err());
         assert!(db.watchlist_picks(&id).unwrap().is_empty());
         db.connection
             .execute_batch("DROP TRIGGER fail_second")
             .unwrap();
-        db.apply_schedule_picks(&id, TERM, &picks, &expected, false)
-            .unwrap();
+        db.apply_schedule_picks(
+            &id,
+            TERM,
+            &picks,
+            &expected,
+            false,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(db.watchlist_picks(&id).unwrap().len(), 2);
         assert!(db
-            .apply_schedule_picks(&id, TERM, &picks, &expected, false)
+            .apply_schedule_picks(
+                &id,
+                TERM,
+                &picks,
+                &expected,
+                false,
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
             .is_err());
     }
 
@@ -2580,11 +2728,13 @@ mod tests {
         rush.locked_codes.push("A".into());
         rush.done_codes.push("A".into());
         db.save_rush_plan(rush).unwrap();
-        let snap = db.save_trial_snapshot(&id, false).unwrap();
+        let times = BTreeMap::from([(format!("{TERM}::a"), "星期二第3-4节".into())]);
+        let snap = db.save_trial_snapshot(&id, false, &times).unwrap();
+        assert_eq!(snap.entries[0].schedule_text, "星期二第3-4节");
         assert_eq!(snap.entries[0].backup_jxb_ids, ["b"]);
         assert_eq!(snap.entries[0].teacher, "甲老师");
         assert!(db
-            .save_trial_snapshot(&id, false)
+            .save_trial_snapshot(&id, false, &BTreeMap::new())
             .unwrap_err()
             .to_string()
             .contains("覆盖"));
@@ -2651,7 +2801,9 @@ mod tests {
             serde_json::to_value(snap).unwrap()
         );
         assert_eq!(
-            db.save_trial_snapshot(&id, true).unwrap().entries[0]
+            db.save_trial_snapshot(&id, true, &BTreeMap::new())
+                .unwrap()
+                .entries[0]
                 .picked_jxb_id
                 .as_deref(),
             Some("b")
@@ -2709,7 +2861,8 @@ mod tests {
         db.delete_trial_snapshot(&id).unwrap();
         assert!(db.get_trial_snapshot(&id).unwrap().is_none());
         assert!(db.get_lottery_audit(&id).unwrap().is_none());
-        db.save_trial_snapshot(&id, false).unwrap();
+        db.save_trial_snapshot(&id, false, &BTreeMap::new())
+            .unwrap();
         db.delete_watchlist(&id).unwrap();
         for table in ["rush_plans", "trial_snapshots", "lottery_audits"] {
             assert_eq!(

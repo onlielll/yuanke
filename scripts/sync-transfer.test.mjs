@@ -237,3 +237,52 @@ test("对比包按需获取评价，缺课与重复课号不会虚增课程数�
   await assert.rejects(api.compareCoursesAi("empty", [99999]), /没有可供总结的评价/);
   assert.ok(calls.length > 0 && calls.every(([, method]) => method !== "POST"));
 });
+
+test("YKS1 仅同步已选班校准，不传原文、本机校准优先，拒绝无关及非法时段", async t => {
+  const {saveLessonTimeOverrides,clearLessonTimeOverrides,readLessonTimeOverrides} = await import("../src/lib/lessonTimeOverrides.ts");
+  t.after(() => clearLessonTimeOverrides());
+  const entry = {termId:term,jxbId:"a",slots:[{day:2,startPeriod:1,endPeriod:2,weekMask:0x80000001,
+    weeksText:"私有周次",location:"私有教室"}],scheduleText:"私有原文",updatedAt:1};
+  saveLessonTimeOverrides([entry,{...entry,jxbId:"other"}]);
+  t.mock.method(api,"readSyncPlans",async()=>[{id:basePlan.id,name:basePlan.n,termId:term,groupName:"",
+    codes:basePlan.c,picks:{[term]:{CS1501:"a"}}}]);
+  t.mock.method(api,"readStarIds",async()=>[]);
+  t.mock.method(api,"mergeSyncPlan",async()=>({id:basePlan.id,termId:term}));
+  t.mock.method(api,"syncCatalogSemester",async()=>{});
+  const pick = t.mock.method(api,"setWatchlistPick",async()=>{});
+  const data = readSyncToken((await exportSyncToken()).token);
+  assert.deepEqual(data.plans[0].times,{CS1501:[[2,1,2,0x80000001]]});
+  assert.doesNotMatch(JSON.stringify(data),/私有|other/);
+  clearLessonTimeOverrides();
+  assert.deepEqual((await applySyncBundle(data)).issues,[]);
+  const key = term+"::a";
+  assert.equal(readLessonTimeOverrides()[key].slots[0].weekMask,0x80000001);
+  assert.match(readLessonTimeOverrides()[key].scheduleText,/星期二/);
+  data.plans[0].times.CS1501[0][0]=3;
+  assert.match((await applySyncBundle(data)).issues[0],/保留本机/);
+  assert.equal(readLessonTimeOverrides()[key].slots[0].day,2);
+  clearLessonTimeOverrides();
+  pick.mock.mockImplementation(async()=>{throw new Error("停开");});
+  assert.equal((await applySyncBundle(data)).issues.length,1);
+  assert.deepEqual(readLessonTimeOverrides(),{});
+  for (const times of [{OTHER:[[1,1,2,3]]},{CS1501:[[1,2,1,3]]},{CS1501:[[1,1,14,0]]},{CS1501:[[1,1,14,2**32]]}]) {
+    assert.throws(()=>readSyncToken(pack(bundle([{...data.plans[0],times}]))),/无法识别/);
+  }
+});
+
+test("large YKS1 plans remain exportable if optional time slots would exceed the token limit", async t => {
+  const {saveLessonTimeOverrides,clearLessonTimeOverrides} = await import("../src/lib/lessonTimeOverrides.ts");
+  t.after(() => clearLessonTimeOverrides());
+  const codes = Array.from({length:120},(_,i)=>"CS"+(1000+i));
+  const picks = Object.fromEntries(codes.map(c=>[c,c+"A"]));
+  t.mock.method(api,"readSyncPlans",async()=>Array.from({length:10},(_,i)=>({
+    id:"plan"+i,name:"计划",termId:term,groupName:"",codes,picks:{[term]:picks},
+  })));
+  t.mock.method(api,"readStarIds",async()=>[]);
+  saveLessonTimeOverrides(Object.values(picks).map(jxbId=>({termId:term,jxbId,updatedAt:1,scheduleText:"课",
+    slots:[{day:2,startPeriod:3,endPeriod:4,weekMask:65535,weeksText:"",location:""}]})));
+  const result = await exportSyncToken();
+  assert.equal(result.omittedTimes,true);
+  assert.equal(readSyncToken(result.token).plans.length,10);
+  assert.deepEqual(readSyncToken(result.token).plans[0].p,picks);
+});

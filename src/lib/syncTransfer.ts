@@ -1,5 +1,6 @@
 import type { SyncPlanTarget } from "../types/ipc.ts";
 import { api } from "./tauri.ts";
+import { formatSlotsScheduleText, readLessonTimeOverrides, saveLessonTimeOverrides, slotsSignature } from "./lessonTimeOverrides.ts";
 import { extractErrorMessage } from "./utils.ts";
 
 export interface SyncWatchlistSnapshot {
@@ -9,6 +10,9 @@ export interface SyncWatchlistSnapshot {
   g: string;
   c: string[];
   p: Record<string, string>;
+  // Optional YKS1 extension keyed by a picked course. Never transfer pasted
+  // text, room names or calibrations for unrelated classes.
+  times?: Record<string, [number, number, number, number][]>;
 }
 
 export interface SyncBundleV1 {
@@ -55,6 +59,15 @@ function validate(value: unknown): asserts value is SyncBundleV1 {
         throw new Error(`「${plan.n}」中有无法识别的课号。`);
       }
     }
+    if (plan.times !== undefined) {
+      if (!plan.t || !object(plan.times)) throw new Error(invalid);
+      for (const [code, slots] of Object.entries(plan.times)) {
+        if (!Object.hasOwn(plan.p, code) || !Array.isArray(slots) || !slots.length ||
+            !slots.every(slot => Array.isArray(slot) && slot.length === 4 && slot.every(Number.isInteger) &&
+              slot[0] >= 1 && slot[0] <= 7 && slot[1] >= 1 && slot[1] <= slot[2] &&
+              slot[2] <= 14 && slot[3] > 0 && slot[3] <= 0xffffffff)) throw new Error(invalid);
+      }
+    }
     for (const [code, picked] of Object.entries(plan.p)) {
       if (!codes.has(code) || typeof picked !== "string" || !picked.trim()) {
         throw new Error(`「${plan.n}」中有选班记录缺少对应的课号或班号。`);
@@ -90,9 +103,27 @@ export async function exportSyncToken() {
       plans.push({ id: plan.id, n: name, t, g: "", c: Object.keys(p), p });
     }
   }
-  const token = encode({ v: 1, ts: Date.now(), stars, plans });
+  const overrides = readLessonTimeOverrides();
+  for (const plan of plans) {
+    for (const [code, id] of Object.entries(plan.p)) {
+      const entry = overrides[plan.t + "::" + id];
+      if (entry) (plan.times ??= {})[code] = entry.slots.map(s => [s.day, s.startPeriod, s.endPeriod, s.weekMask]);
+    }
+  }
+  const bundle = { v: 1 as const, ts: Date.now(), stars, plans };
+  let token: string;
+  let omittedTimes = false;
+  try {
+    token = encode(bundle);
+  } catch (error) {
+    // The optional extension must not prevent export of an otherwise valid plan.
+    if (!(error instanceof Error) || error.message !== tooLong || !plans.some(p => p.times)) throw error;
+    for (const plan of plans) delete plan.times;
+    token = encode(bundle);
+    omittedTimes = true;
+  }
   return {
-    token, planCount: plans.length, codeCount: plans.reduce((n, p) => n + p.c.length, 0),
+    token, omittedTimes, planCount: plans.length, codeCount: plans.reduce((n, p) => n + p.c.length, 0),
     starCount: stars.length,
   };
 }
@@ -178,6 +209,19 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
         // A locally cached catalog may still be usable when refreshing failed.
         await api.setWatchlistPick(target.id, code, termId, classId, before?.picks[termId]?.[code] ?? null);
         signal?.throwIfAborted();
+        // Only install times after the local catalog has accepted this exact pick.
+        const times = snap.times?.[code];
+        if (times && termId === snap.t) {
+          const slots = times.map(([day, startPeriod, endPeriod, weekMask]) =>
+            ({ day, startPeriod, endPeriod, weekMask, weeksText: "", location: "" }));
+          const local = readLessonTimeOverrides()[termId + "::" + classId];
+          if (local) {
+            if (slotsSignature(local.slots) !== slotsSignature(slots)) issues.push(label + "：已保留本机不同的校准时间。");
+          } else if (!saveLessonTimeOverrides([{ termId, jxbId: classId, slots,
+            scheduleText: formatSlotsScheduleText(slots), updatedAt: Date.now() }])) {
+            issues.push(label + "：已恢复选班，时间校准未能保存，请重新粘贴教务课表。");
+          }
+        }
       } catch (error) {
         signal?.throwIfAborted();
         issues.push(catalogs.get(termId)

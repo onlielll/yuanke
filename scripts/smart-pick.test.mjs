@@ -289,3 +289,16 @@ test("PE category diagnostic does not promise hidden existing non-PE courses, an
   assert.equal(multiRes.items.length, 1);
   assert.equal(multiRes.items[0].hasConflict, false);
 });
+
+test("体育占位限定相同节次且周次相交，切换日期后解除限制", () => {
+  const lessons = [0x5555,0xaaaa].map((weekMask,i) =>
+    mkLesson({jxbId:String(i),code:"PE004C02",name:"网球",department:"体育系",weekMask}));
+  const input = {
+    indexedLessons:indexLessons(lessons), entries:[], myOccupiedBoard:buildOccupancyBoard([]),
+    genedCategory:"__PE__", officialCommunityCategories:OFFICIAL_CATS, categoryCourses:null, campus:"",
+    dayFilter:1, periodBand:"pm", bandStart:6,bandEnd:10, initialSlotBand:"pm", keyword:"",
+    initialSlotFilter:{day:1,period:9,endPeriod:10,weekMask:0xaaaa},avoidEarly8:false,onlyNonConflict:true,
+  };
+  assert.deepEqual(filterSmartPickLessons(input).items.map(i => i.lesson.jxbId),["1"]);
+  assert.equal(filterSmartPickLessons({...input,dayFilter:0}).items.length,2);
+});

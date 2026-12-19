@@ -17,6 +17,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { api, copyTextSafe } from "@/lib/tauri";
+import { useEffectiveLessons } from "@/lib/watchlistQueries";
 import { conflictingCatalogClasses, isPeCourse } from "@/lib/scheduleEngine";
 import { cn, extractErrorMessage } from "@/lib/utils";
 import type {
@@ -119,7 +120,8 @@ export function SearchPage({
   const [termId, setTermId] = React.useState("");
   const [resultTermId, setResultTermId] = React.useState("");
   const [nature, setNature] = React.useState("");
-  const [catalogItems, setCatalogItems] = React.useState<CatalogLesson[]>([]);
+  const [catalogPage, setCatalogItems] = React.useState<CatalogLesson[]>([]);
+  const catalogItems = useEffectiveLessons(resultTermId, catalogPage);
   const [catalogTotal, setCatalogTotal] = React.useState(0);
   const [catalogOffset, setCatalogOffset] = React.useState(0);
   const [catalogInitialized, setCatalogInitialized] = React.useState(false);

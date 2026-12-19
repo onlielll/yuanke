@@ -52,7 +52,7 @@ const READ_PAGE: &str = r##"
             return { day: day >= 1 && day <= 7 ? day : 0, startPeriod: startPeriod <= 14 ? startPeriod : 0, endPeriod };
         }
         const table = all("#tjkbtable")[0];
-        const anchors = all("a.link-kc");
+        const anchors = all("a.link-kc").filter(n => !table || n.closest("#tjkbtable") === table);
         const personal = all(".timetable_con");
         if (!anchors.length && !personal.length) return;
         const pageText = text(doc.body || doc.documentElement);
@@ -90,10 +90,12 @@ const READ_PAGE: &str = r##"
             const hasTable = !!table?.matches("table") && all("#tjkbtable tr").length > 0;
             structured = { source: "recommended_selection_grid", headerText, hasTable, hasWeekdayHeaders, links, sidebar };
         } else if (!structured) {
-            structured = { source: "personal_timetable", headerText, personal: personal.map(n => ({
+            structured = { source: "personal_timetable", headerText,
+                hasWeekdayHeaders: [..."一二三四五"].every(d => pageText.includes("星期" + d)), personal: personal.map(n => ({
                 jxbmc: name(n) || Array.from(n.querySelectorAll("[title],[jxbmc],[data-jxbmc]")).filter(x => visible.has(x)).map(name).find(Boolean) || "",
                 title: title(text(n.querySelector(".title"))), ...position(n),
-                text: (text(n).replace(/\s/g,"").match(/第?\d{1,2}(?:[-~至]\d{1,2})?[周节](?:[(（][单双]周?[)）])?[,，、]?/g) || []).join("")
+                text: (text(n).normalize("NFKC").replace(/\s/g,"").replace(/[–—]/g,"-")
+                    .match(/(?:第?\d{1,2}(?:[-~至到]第?\d{1,2})?[,、])*第?\d{1,2}(?:[-~至到]第?\d{1,2})?[周节](?:\([单双]周?\)|[单双]周?)?[,、]?/g) || []).join("")
             })) };
         }
     }
@@ -261,7 +263,8 @@ fn validated_grid(value: serde_json::Value, codes: &mut String) -> Option<String
         match key.as_str() {
             "source" => (),
             "headerText" if safe(v.as_str()?) => (),
-            "hasWeekdayHeaders" | "hasTable" if groups.len() == 2 && v.is_boolean() => (),
+            "hasWeekdayHeaders" if v.is_boolean() => (),
+            "hasTable" if groups.len() == 2 && v.is_boolean() => (),
             _ if groups.iter().any(|(name, _)| key == name) => (),
             _ => return None,
         }

@@ -1,3 +1,6 @@
+import {
+  applyOverridesToSchedule, clearLessonTimeOverrides, readLessonTimeOverrides, reconcileAndApplyToLessons,
+} from "./lessonTimeOverrides.ts";
 import { jwPlanName, mergeJwBlocks } from "./jwPasteParser.ts";
 import type { ApplyJwImportInput, ApplyJwImportResult, RemovedCourseSnapshot, BlockPlaceholder } from "../types/ipc.ts";
 import { invoke } from "@tauri-apps/api/core";
@@ -213,7 +216,10 @@ const tauriApi = {
       return result;
     }),
   saveTrialSnapshot: (watchlistId: string, overwrite?: boolean) =>
-    invoke<TrialSnapshot>("save_trial_snapshot", { watchlistId, overwrite }),
+    invoke<TrialSnapshot>("save_trial_snapshot", {
+      watchlistId, overwrite,
+      scheduleTexts: Object.fromEntries(Object.entries(readLessonTimeOverrides()).map(([key, o]) => [key, o.scheduleText])),
+    }),
   getTrialSnapshot: (watchlistId: string) =>
     invoke<TrialSnapshot | null>("get_trial_snapshot", { watchlistId }),
   deleteTrialSnapshot: (watchlistId: string) =>
@@ -290,16 +296,21 @@ const tauriApi = {
     }),
 
   // Exports
-  exportExcel: (params: {
+  exportExcel: async (params: {
     filePath: string;
     watchlistId?: string | null;
     courseIds?: number[] | null;
-  }) =>
-    invoke<ExportResult>("export_excel", {
+  }): Promise<ExportResult> => {
+    const planRows = params.watchlistId && !params.courseIds
+      ? (await import("./planWorkbook.ts")).planRows(await api.getWatchlistSchedule(params.watchlistId))
+      : [];
+    return invoke<ExportResult>("export_excel", {
+      planRows,
       filePath: params.filePath,
       watchlistId: params.watchlistId ?? null,
       courseIds: params.courseIds ?? null,
-    }),
+    });
+  },
   exportCsv: (params: {
     filePath: string;
     watchlistId?: string | null;
@@ -332,6 +343,7 @@ const tauriApi = {
   setWatchlistTerm: (watchlistId: string, termId: string | null, groupName: string | null) =>
     invoke<WatchlistSummary>("set_watchlist_term", { watchlistId, termId, groupName }),
   async applyJwImport({ watchlistId, preview, mode }: ApplyJwImportInput): Promise<ApplyJwImportResult> {
+    if (!preview.termId?.trim()) throw new Error("未识别学期，请重新选择学期后导入。");
     const { termId, matchedCourses, blocks, selectedFromJw } = preview;
     const plans = await tauriApi.listWatchlists();
     const plan = mode === "new_plan" ? await tauriApi.createWatchlist(jwPlanName(preview, plans)) : plans.find(p => p.id === watchlistId);
@@ -404,7 +416,12 @@ const tauriApi = {
   toggleStarCourse: (courseId: number) => invoke<boolean>("toggle_star_course", { courseId }),
   applySchedulePicks: (watchlistId: string, termId: string, picks: Record<string, string>,
     expected: Record<string, string | null>, allowUnknown: boolean) =>
-    invoke<void>("apply_schedule_picks", { watchlistId, termId, picks, expected, allowUnknown }),
+    invoke<void>("apply_schedule_picks", {
+      watchlistId, termId, picks, expected, allowUnknown,
+      recommendedIds: readScopes()[watchlistId + ":" + termId]?.ids ?? {},
+      slotOverrides: Object.fromEntries(Object.values(readLessonTimeOverrides())
+        .filter(o => o.termId === termId).map(o => [o.jxbId, o.slots])),
+    }),
   setWatchlistPick: (watchlistId: string, code: string, termId: string, jxbId: string | null, expectedPick?: string | null) =>
     invoke<void>("set_watchlist_pick", { watchlistId, code, termId, jxbId, expectedPick: expectedPick === null ? "" : expectedPick }),
   openJwImportWindow: (url?: string | null) =>
@@ -419,7 +436,23 @@ const tauriApi = {
   checkForUpdates: () => invoke<UpdateCheckResult>("check_for_updates"),
 };
 
-export const api: typeof tauriApi = isTauriRuntime() ? tauriApi : webApi;
+const runtime: typeof tauriApi = isTauriRuntime() ? tauriApi : webApi;
+
+export const api: typeof tauriApi = {
+  ...runtime,
+  async queryCatalogLessons(input) {
+    const result = await runtime.queryCatalogLessons(input);
+    return { ...result, items: reconcileAndApplyToLessons(input.termId, result.items) };
+  },
+  async getWatchlistSchedule(watchlistId, termId) {
+    return applyOverridesToSchedule(await runtime.getWatchlistSchedule(watchlistId, termId));
+  },
+  async clearCache(scope) {
+    const result = await runtime.clearCache(scope);
+    if (scope === "all" && !clearLessonTimeOverrides()) throw new Error("无法清除本地教务时间校准。");
+    return result;
+  },
+};
 
 export function onSyncProgress(cb: (event: SyncProgressEvent) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {

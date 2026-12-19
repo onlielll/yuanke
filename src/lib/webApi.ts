@@ -1,3 +1,4 @@
+import { reconcileAndApplyToLessons } from "./lessonTimeOverrides.ts";
 import { jwPlanName, mergeJwBlocks } from "./jwPasteParser.ts";
 import type { ApplyJwImportInput, ApplyJwImportResult, RemovedCourseSnapshot, BlockPlaceholder } from "../types/ipc.ts";
 import { downloadBlob } from "./browserDownload.ts";
@@ -49,7 +50,7 @@ import {
   lessonConflictsWithBoard,
   lessonConflictsWithSlots,
   matchLessonTeacher,
-  scopedClasses,
+  scopedClasses, slotsSignature,
 } from "./scheduleEngine.ts";
 
 import { aiSample, aiSettings, buildAiScopeKey, createAiSummaries, legacySampleVersion, loadAiConfig, sampleVersion, summaryKey } from "./web/ai.ts";
@@ -1441,8 +1442,9 @@ export const webApi = {
       if (plan.snapshot && overwrite !== true) throw new Error("已有试选快照，请明确确认覆盖后再保存。");
       const termId = plan.termId || "";
       const rush = rushFor(plan);
+      const effective = reconcileAndApplyToLessons(termId, catalog?.lessons ?? []);
       const entries = plan.codes.map(({ code }) => {
-        const classes = catalog?.lessons.filter(l => l.code === code) ?? [];
+        const classes = effective.filter(l => l.code === code);
         const raw = plan.picks[termId]?.[code];
         const pickedJxbId = catalog?.legacyPickIds?.[raw] ?? raw ?? null;
         const picked = classes.find(l => l.jxbId === pickedJxbId);
@@ -2409,6 +2411,7 @@ export const webApi = {
   },
 
   async applyJwImport({ watchlistId, preview, mode }: ApplyJwImportInput): Promise<ApplyJwImportResult> {
+    if (!preview.termId?.trim()) throw new Error("未识别学期，请重新选择学期后导入。");
     const { termId, matchedCourses, selectedFromJw, blocks } = preview;
     return updatePlans(plans => {
       const plan = mode === "new_plan" ? newPlan(jwPlanName(preview, plans)) : plans.find(p => p.id === watchlistId);
@@ -2619,7 +2622,8 @@ export const webApi = {
     await updatePlan(watchlistId, (plan, catalog) => {
       if (!catalog || plan.termId !== termId) throw new Error("方案或学期已变更，请重新排课。");
       const current = plan.picks[termId] ?? {};
-      const lessons = new Map(catalog.lessons.map(l => [l.jxbId, l]));
+      const effective = reconcileAndApplyToLessons(termId, catalog.lessons);
+      const lessons = new Map(effective.map(l => [l.jxbId, l]));
       const targets = Object.entries(picks);
       if (!targets.length || targets.some(([code, id]) => !id || !Object.prototype.hasOwnProperty.call(expected, code))
           || plan.codes.length !== Object.keys(expected).length) throw new Error("候选课程已变更，请重新排课。");
@@ -2627,7 +2631,7 @@ export const webApi = {
       const fixedOccupied: TimeSlot[] = [];
       const groupName = plan.groupName?.trim() || "";
       const lessonsByCode = new Map<string, CatalogLesson[]>();
-      for (const l of catalog.lessons) {
+      for (const l of effective) {
         const list = lessonsByCode.get(l.code) ?? [];
         list.push(l);
         lessonsByCode.set(l.code, list);
@@ -2644,11 +2648,7 @@ export const webApi = {
           const withSlots = (lessonsByCode.get(code) ?? []).filter((l) => l.timeSlots.length > 0);
           if (withSlots.length > 0) {
             const pool = scopedClasses(withSlots, plan.recommendedClassIds?.[termId]?.[code], groupName, l => l);
-            const patterns = new Set(
-              pool.map((l) =>
-                [...new Set(l.timeSlots.map((s) => `${s.day}-${s.startPeriod}-${s.endPeriod}-${s.weekMask >>> 0}`))].sort().join("|")
-              )
-            );
+            const patterns = new Set(pool.map(l => slotsSignature(l.timeSlots)));
             if (patterns.size === 1) fixedOccupied.push(...pool[0].timeSlots);
           }
           continue;

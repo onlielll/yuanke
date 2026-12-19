@@ -38,6 +38,8 @@ import {
 import { Badge, Button, Card, Input, Modal, SegmentedControl, Select } from "@/components/ui/primitives";
 import { RatingBadge } from "@/components/RatingBadge";
 
+import { useEffectiveLessons } from "@/lib/watchlistQueries";
+
 export type ScheduleToolTab = "smart_pick" | "auto_plan" | "buddy";
 
 const OFFICIAL_COMMUNITY_CATEGORIES = new Set([
@@ -115,7 +117,7 @@ export function ScheduleToolsModal({
   hasJcourseKey: boolean;
   initialTab?: ScheduleToolTab;
   initialCategory?: string;
-  initialSlotFilter?: { day: number; period: number; endPeriod?: number; initialQuery?: string } | null;
+  initialSlotFilter?: { day: number; period: number; endPeriod?: number; weekMask?: number; initialQuery?: string } | null;
   initialBuddyToken?: string;
   onClose: () => void;
   watchlistId: string | null;
@@ -128,7 +130,8 @@ export function ScheduleToolsModal({
   const [tab, setTab] = React.useState<ScheduleToolTab>(initialTab);
   const [termId, setTermId] = React.useState<string>("");
   const [loadedTermId, setLoadedTermId] = React.useState<string>("");
-  const [allLessons, setAllLessons] = React.useState<CatalogLesson[]>([]);
+  const [catalogPages, setAllLessons] = React.useState<CatalogLesson[]>([]);
+  const allLessons = useEffectiveLessons(loadedTermId, catalogPages);
   const [catalogLoading, setCatalogLoading] = React.useState(false);
   const catalogReqSeqRef = React.useRef(0);
   const [error, setError] = React.useState<string | null>(null);

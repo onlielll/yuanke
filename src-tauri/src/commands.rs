@@ -738,8 +738,15 @@ pub async fn save_trial_snapshot(
     app: AppStateRef<'_>,
     watchlist_id: String,
     overwrite: Option<bool>,
+    schedule_texts: Option<BTreeMap<String, String>>,
 ) -> Result<TrialSnapshot, String> {
-    Ok(app.db(|db| db.save_trial_snapshot(&watchlist_id, overwrite.unwrap_or(false)))?)
+    Ok(app.db(|db| {
+        db.save_trial_snapshot(
+            &watchlist_id,
+            overwrite.unwrap_or(false),
+            &schedule_texts.unwrap_or_default(),
+        )
+    })?)
 }
 
 #[tauri::command]
@@ -1104,10 +1111,20 @@ pub async fn apply_schedule_picks(
     picks: BTreeMap<String, String>,
     expected: BTreeMap<String, Option<String>>,
     allow_unknown: bool,
+    slot_overrides: Option<BTreeMap<String, Vec<TimeSlot>>>,
+    recommended_ids: Option<BTreeMap<String, Vec<String>>>,
 ) -> Result<(), String> {
     validate_term_id(&term_id)?;
     Ok(state.db(|db| {
-        db.apply_schedule_picks(&watchlist_id, &term_id, &picks, &expected, allow_unknown)
+        db.apply_schedule_picks(
+            &watchlist_id,
+            &term_id,
+            &picks,
+            &expected,
+            allow_unknown,
+            &slot_overrides.unwrap_or_default(),
+            &recommended_ids.unwrap_or_default(),
+        )
     })?)
 }
 
@@ -1939,10 +1956,14 @@ pub async fn export_excel(
     file_path: String,
     watchlist_id: Option<String>,
     course_ids: Option<Vec<i64>>,
+    plan_rows: Option<Vec<[export::PlanCell; 9]>>,
 ) -> Result<ExportResult, String> {
     let path = state.export_path(&file_path)?;
     let data = export_data(&state, watchlist_id.as_deref(), course_ids, true)?;
-    Ok(blocking(move || export::excel(&path, &data)).await?)
+    Ok(blocking(move || {
+        export::excel(&path, &data, plan_rows.as_deref().unwrap_or_default())
+    })
+    .await?)
 }
 
 #[tauri::command]

@@ -232,8 +232,19 @@ pub fn csv(path: &Path, data: &[CourseData]) -> Result<ExportResult> {
     Ok(result(path, data.len(), ExportFormat::Csv))
 }
 
-pub fn excel(path: &Path, data: &[CourseData]) -> Result<ExportResult> {
-    let (mut book, rows) = workbook(data).map_err(|_| AppError::Export)?;
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum PlanCell {
+    Text(String),
+    Number(f64),
+}
+
+pub fn excel(
+    path: &Path,
+    data: &[CourseData],
+    plan_rows: &[[PlanCell; 9]],
+) -> Result<ExportResult> {
+    let (mut book, rows) = workbook(data, plan_rows).map_err(|_| AppError::Export)?;
     save_file(path, |file| {
         book.save_to_writer(file).map_err(|_| AppError::Export)
     })?;
@@ -271,7 +282,10 @@ impl SheetFormats {
     }
 }
 
-fn workbook(data: &[CourseData]) -> std::result::Result<(Workbook, usize), XlsxError> {
+fn workbook(
+    data: &[CourseData],
+    plan_rows: &[[PlanCell; 9]],
+) -> std::result::Result<(Workbook, usize), XlsxError> {
     let generated = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let mut book = Workbook::new();
     book.set_properties(
@@ -348,9 +362,37 @@ fn workbook(data: &[CourseData]) -> std::result::Result<(Workbook, usize), XlsxE
         }
     }
     sheet.autofilter(0, 0, review_rows, REVIEW_HEADERS.len() as u16 - 1)?;
+    if !plan_rows.is_empty() {
+        let sheet = book.add_worksheet();
+        setup_sheet(
+            sheet,
+            "选课方案",
+            &[
+                "课号",
+                "课程名",
+                "学分",
+                "状态",
+                "教学班",
+                "授课教师",
+                "上课时间",
+                "地点",
+                "社区评分",
+            ],
+            &[14, 32, 8, 12, 32, 20, 54, 24, 12],
+            &styles,
+        )?;
+        for (i, row) in plan_rows.iter().enumerate() {
+            let cells = row.iter().map(|cell| match cell {
+                PlanCell::Text(s) => Cell::Text(s),
+                PlanCell::Number(n) => Cell::Number(*n),
+            });
+            write_row(sheet, i as u32 + 1, cells, &styles)?;
+        }
+        sheet.autofilter(0, 0, plan_rows.len() as u32, 8)?;
+    }
     Ok((
         book,
-        data.len() + comparison_rows as usize + review_rows as usize,
+        plan_rows.len() + data.len() + comparison_rows as usize + review_rows as usize,
     ))
 }
 
@@ -434,6 +476,20 @@ mod tests {
     use calamine::{open_workbook_auto, Reader};
 
     #[test]
+    fn exports_plan_times_without_review_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.xlsx");
+        let rows = serde_json::from_str::<Vec<[PlanCell; 9]>>(
+            r#"[["A","编程",2,"已选","01","张老师","星期二第3-4节","上院",""]]"#,
+        )
+        .unwrap();
+        assert_eq!(excel(&path, &[], &rows).unwrap().row_count, 1);
+        let mut book = open_workbook_auto(&path).unwrap();
+        let sheet = book.worksheet_range("选课方案").unwrap();
+        assert_eq!(sheet[(1, 6)].to_string(), "星期二第3-4节");
+    }
+
+    #[test]
     fn exports_typed_cells_full_review_text_and_safe_bom_csv() {
         let dir = tempfile::tempdir().unwrap();
         let content = "评".repeat(35_000);
@@ -467,7 +523,7 @@ mod tests {
         });
 
         let xlsx = dir.path().join("courses.xlsx");
-        assert_eq!(excel(&xlsx, &data).unwrap().row_count, 5);
+        assert_eq!(excel(&xlsx, &data, &[]).unwrap().row_count, 5);
         let mut workbook = open_workbook_auto(&xlsx).unwrap();
         assert_eq!(
             workbook.sheet_names(),

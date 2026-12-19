@@ -76,3 +76,20 @@ test("个人课表只采集标题、教学班和时间，超限时保留课号�
   assert.equal(large.structured,undefined);
   assert.equal(large.text,"CS1501");
 });
+
+test("个人课表保留省略周单位的间断周与多节次，校验星期列", () => {
+  const payload = extract(doc("星期一星期二星期三星期四星期五",el("td",{id:"1-7",rowspan:2},el("div",{class:"timetable_con"},
+    el("span",{class:"title"},"网球"),"(7、8节)1，3，5周","(2026-2027-2)-PE004C02-07"))));
+  const result = parseJwStructuredExtract(JSON.stringify(payload.structured));
+  assert.equal(result.hasWeekdayHeaders,true);
+  assert.deepEqual(result.entries[0].meetings.map(m=>[m.startPeriod,m.weekMask]),[[7,21],[8,21]]);
+});
+
+test("desktop reread invalidates both previous results before IPC and listens only on the active JW tab", () => {
+  const dialog = readFileSync(new URL("../src/components/ImportWatchlistDialog.tsx", import.meta.url), "utf8");
+  const reset = dialog.slice(dialog.indexOf("const clearPastePreview"),dialog.indexOf("}, []);",dialog.indexOf("const clearPastePreview")));
+  assert.match(reset,/setJwResult\(null\)/);
+  assert.match(reset,/setPreview\(null\)/);
+  assert.match(dialog,/if \(!open \|\| !desktop \|\| tab !== "jw"\) return;[\s\S]{0,140}onJwExtracted/);
+  assert.match(dialog,/const handleReadJw = async \(\) => \{\s*clearPastePreview\(\);[\s\S]{0,140}await api.readJwImportWindow/);
+});

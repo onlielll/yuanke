@@ -31,6 +31,7 @@ import { api, isTauriRuntime } from "@/lib/tauri";
 import type { WeekScope } from "@/lib/timetable";
 import { computeReviewOverlapGroups } from "@/lib/planReview";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
+import { jwImportNotice, withRatingResult, type JwImportNotice } from "@/lib/jwPasteParser";
 import { ratingRecoveryKey, type useWatchlistSchedule } from "@/lib/watchlistQueries";
 import { cn, extractErrorMessage, formatScore } from "@/lib/utils";
 import type {
@@ -163,6 +164,7 @@ export function WatchlistPage({
     day: number;
     period: number;
     endPeriod?: number;
+    weekMask?: number;
     initialQuery?: string;
   } | null>(null);
   const [initialBuddyToken, setInitialBuddyToken] = React.useState("");
@@ -333,11 +335,6 @@ export function WatchlistPage({
   }, [detail]);
 
   const allCourseIds = React.useMemo(() => Array.from(allCoursesMap.keys()), [allCoursesMap]);
-  const allCourseCodeCount = React.useMemo(
-    () => new Set(Array.from(allCoursesMap.values(), (course) => course.code)).size,
-    [allCoursesMap]
-  );
-
   const isRecentSemester = (sem: string) => {
     const m = sem.match(/^(\d{4})/);
     if (!m) return false;
@@ -397,7 +394,7 @@ export function WatchlistPage({
     ]);
   };
 
-  const runSyncCodes = async (codes: string[] | null, forceRefresh: boolean) => {
+  const runSyncCodes = async (codes: string[] | null, forceRefresh: boolean, notice?: JwImportNotice) => {
     if (!activeWatchlistId) return;
     if (!hasJcourseKey) {
       if (onRequestSyncWithKey) {
@@ -409,7 +406,9 @@ export function WatchlistPage({
     }
     queryClient.removeQueries({ queryKey: [...ratingRecoveryKey, activeWatchlistId], exact: true });
     setBusySync(true);
-    setBanner(null);
+    if (!notice) setBanner(null);
+    const report = (result: JwImportNotice) =>
+      setBanner(previous => withRatingResult(previous === notice ? previous : null, result));
     try {
       const controller = new AbortController();
       syncRequest.current = controller;
@@ -417,16 +416,16 @@ export function WatchlistPage({
       if (controller.signal.aborted) return;
       await refreshAll();
       if (res.pausedByRateLimit) {
-        setBanner({
+        report({
           tone: "warn",
           text: res.errorMessage || "请求较频繁，已暂停同步，请稍后再试。",
         });
       } else if (res.cancelled) {
-        setBanner({ tone: "warn", text: `已停止同步（已完成 ${res.processed}/${res.total} 门）。` });
+        report({ tone: "warn", text: `已停止同步（已完成 ${res.processed}/${res.total} 门）。` });
       } else if (res.errorMessage) {
-        setBanner({ tone: "bad", text: res.errorMessage });
+        report({ tone: "bad", text: res.errorMessage });
       } else {
-        setBanner({
+        report({
           tone: "ok",
           text:
             res.processed > 0
@@ -435,18 +434,18 @@ export function WatchlistPage({
         });
       }
     } catch (e) {
-      setBanner({ tone: "bad", text: extractErrorMessage(e) });
+      report({ tone: "bad", text: extractErrorMessage(e) });
     } finally {
       setBusySync(false);
     }
   };
 
-  const pendingImportSync = React.useRef<{ id: string; codes: string[] } | null>(null);
+  const pendingImportSync = React.useRef<{ id: string; codes: string[]; notice?: JwImportNotice } | null>(null);
   React.useEffect(() => {
     const pending = pendingImportSync.current;
     if (!pending || pending.id !== activeWatchlistId) return;
     pendingImportSync.current = null;
-    void runSyncCodes(pending.codes, false);
+    void runSyncCodes(pending.codes, false, pending.notice);
   }, [activeWatchlistId]);
 
   const runFetchReviews = async (courseIds: number[]) => {
@@ -805,7 +804,7 @@ export function WatchlistPage({
               schedule={schedule ?? null}
               onlyPicked={onlyPicked}
               weekScope={weekScope}
-              canExportExcel={desktop ? allCourseIds.length > 0 : !!detail.totalCodes}
+              canExportExcel={!!detail.totalCodes}
               onOpenExcel={() => {
                 setExportInitialTab("excel");
                 setExportOpen(true);
@@ -1129,7 +1128,7 @@ export function WatchlistPage({
                 onBrowseSlot={(day, period, block) => {
                   setToolsTab("smart_pick");
                   setToolsCategory(block?.codePrefix ? "__PE__" : "");
-                  setToolsSlotFilter({ day, period, endPeriod: block?.endPeriod, initialQuery: block?.codePrefix });
+                  setToolsSlotFilter({ day, period, endPeriod: block?.endPeriod, weekMask: block?.weekMask, initialQuery: block?.codePrefix });
                   setToolsOpen(true);
                 }}
                 onCompareCourses={onCompareCourses}
@@ -1610,7 +1609,7 @@ export function WatchlistPage({
                 initialTab={importInitialTab}
                 isOnboarding={isOnboardingImport}
                 hasJcourseKey={hasJcourseKey}
-                onImported={async (addedCodes, autoSync, source, importedWatchlistId = activeWatchlistId) => {
+                onImported={async (addedCodes, autoSync, source, importedWatchlistId = activeWatchlistId, calibrated) => {
                   setViewMode("grid");
                   setOnlyPicked(false);
                   setImportTip(null);
@@ -1624,28 +1623,23 @@ export function WatchlistPage({
                     });
                   }
                   await refreshAll();
-                  if (source === "paste" || source === "jw") {
-                    const nextBanner = {
-                      tone: "ok" as const,
-                      text:
-                        importedWatchlistId !== activeWatchlistId
-                          ? `已新建教务课表方案（${addedCodes.length} 门课）— 点课卡挑老师、点空白格找通识。`
-                          : addedCodes.length > 0
-                            ? `已同步教务课表（新增 ${addedCodes.length} 门课）— 点课卡挑老师，原有选课与排序已保留。`
-                            : "已无损校准当前方案的推荐班次，原有已选老师、通识课与排序均已保留。",
-                    };
+                  const notice = source === "paste" || source === "jw"
+                    ? jwImportNotice(importedWatchlistId !== activeWatchlistId, addedCodes.length, calibrated)
+                    : undefined;
+                  if (notice) {
+                    if (typeof calibrated === "number" && calibrated > 0) setWeekScope("all");
                     if (importedWatchlistId !== activeWatchlistId) {
-                      pendingBannerRef.current = { id: importedWatchlistId, banner: nextBanner };
+                      pendingBannerRef.current = { id: importedWatchlistId, banner: notice };
                     } else {
-                      setBanner(nextBanner);
+                      setBanner(notice);
                     }
                   }
                   const shouldSync = hasJcourseKey && autoSync && addedCodes.length > 0;
                   if (importedWatchlistId !== activeWatchlistId) {
-                    if (shouldSync) pendingImportSync.current = { id: importedWatchlistId, codes: addedCodes };
+                    if (shouldSync) pendingImportSync.current = { id: importedWatchlistId, codes: addedCodes, notice };
                     onSelectPlan(importedWatchlistId);
                   } else if (shouldSync) {
-                    void runSyncCodes(addedCodes, false);
+                    void runSyncCodes(addedCodes, false, notice);
                   }
                   if (source === "catalog" && addedCodes.length > 0) {
                     setPendingAutoReviewTarget(importedWatchlistId);
@@ -1685,7 +1679,7 @@ export function WatchlistPage({
                 selectedCourseIds={selectedCourses.map((c) => c.id)}
                 allCourseIds={allCourseIds}
                 selectedCourseCodeCount={selectedCourseCodeCount}
-                allCourseCodeCount={desktop ? allCourseCodeCount : detail.totalCodes}
+                allCourseCodeCount={detail.totalCodes}
                 initialTab={exportInitialTab}
               />
             </LazyOverlay>

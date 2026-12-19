@@ -74,7 +74,7 @@ export function ExportDialog({
   const targetIds =
     scope === "selected" && selectedCourseIds.length > 0 ? selectedCourseIds : allCourseIds;
 
-  const canExportWorkbook = !desktop && scope === "all" ? allCourseCodeCount > 0 : targetIds.length > 0;
+  const canExportWorkbook = scope === "all" ? allCourseCodeCount > 0 : targetIds.length > 0;
 
   const handleGeneratePack = async () => {
     if (targetIds.length === 0) {
@@ -339,7 +339,7 @@ export function ExportDialog({
                 <h4 className="text-[13.5px] font-semibold">Excel 工作簿 (.xlsx)</h4>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-secondary">
-                {desktop ? "包含总览、老师对比和评价明细三个工作表。" : "导出当前课表的已选和备选教学班，包含老师、上课时间和地点。"}
+                {desktop ? "包含总览、老师对比和评价明细。导出整份课表时另附各教学班的时间和地点。" : "导出当前课表的已选和备选教学班，包含老师、上课时间和地点。"}
               </p>
             </div>
             <Button
