@@ -1384,6 +1384,7 @@ export default function App() {
             onClose={() => setSyncModalOpen(false)}
             onSynced={async () => {
               await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ["rush-plan"] }),
                 queryClient.invalidateQueries({ queryKey: ["watchlists"] }),
                 queryClient.invalidateQueries({ queryKey: ["watchlist-detail"] }),
                 queryClient.invalidateQueries({ queryKey: ["watchlist-schedule"] }),

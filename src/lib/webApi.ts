@@ -1496,14 +1496,24 @@ export const webApi = {
     return rushFor(plan, termId ?? plan.termId ?? "");
   },
 
-  async saveRushPlan(state: RushPlanState) {
-    const saved = await updatePlan(state.watchlistId, plan => {
+  async saveRushPlan(state: RushPlanState, pickCode?: string) {
+    const saved = await updatePlan(state.watchlistId, (plan, catalog) => {
       checkTerm(plan, state.termId);
       const codes = new Set(plan.codes.map(c => c.code));
       if ([...state.courseOrder, ...state.lockedCodes, ...state.doneCodes, ...(state.excludedCodes ?? []), ...Object.keys(state.classRanks)]
           .some(code => !codes.has(code))) throw new Error("抢选清单含方案外的课号。");
+      if (pickCode !== undefined) {
+        const ranks = state.classRanks[pickCode];
+        if (!ranks || state.lockedCodes.includes(pickCode)) throw new Error("无法变更首选班次。");
+        if (ranks.length) {
+          if (!catalog?.lessons.some(l => l.code === pickCode && l.jxbId === ranks[0])) {
+            throw new Error("本学期的开课目录中找不到这个班次。");
+          }
+          (plan.picks[state.termId] ??= {})[pickCode] = ranks[0];
+        } else if (plan.picks[state.termId]) delete plan.picks[state.termId][pickCode];
+      }
       (plan.rushPlans ??= {})[state.termId] = { ...state, updatedAt: nowIso() };
-    });
+    }, pickCode !== undefined);
     return rushFor(saved);
   },
 
@@ -1530,15 +1540,31 @@ export const webApi = {
       const { termId, items, extraCodes } = plan.audit;
       checkTerm(plan, termId);
       const rush = rushFor(plan);
+      const snapshot = plan.snapshot?.termId === termId ? plan.snapshot : undefined;
+      let rushChanged = false;
       for (const [code, { status, actualJxbId }] of Object.entries(items)) {
-        if (status === "switched") {
-          if (!actualJxbId || !catalog?.lessons.some(l => l.code === code && l.jxbId === actualJxbId)) {
-            throw new Error("换班目标与本学期的开课目录不匹配。");
+        const original = snapshot?.entries.find(e => e.code === code);
+        if (status === "switched" || status === "matched") {
+          const target = status === "matched" ? original?.pickedJxbId : actualJxbId;
+          if (status === "matched" && !target) continue;
+          if (!target || !catalog?.lessons.some(l => l.code === code && l.jxbId === target)) {
+            throw new Error("留档或换班目标与本学期的开课目录不匹配。");
           }
           addCodes(plan, [code]);
           const picks = plan.picks[termId] ??= {};
-          if (picks[code] !== actualJxbId) switchedCount++;
-          picks[code] = actualJxbId;
+          if (status === "switched" && picks[code] !== target) switchedCount++;
+          picks[code] = target;
+          for (const list of [rush.doneCodes, rush.lockedCodes]) {
+            if (!list.includes(code)) {
+              list.push(code);
+              rushChanged = true;
+            }
+          }
+          const ranks = rush.classRanks[code] ?? original?.backupJxbIds ?? [];
+          if (ranks[0] !== target || !rush.classRanks[code]) {
+            rush.classRanks[code] = [target, ...ranks.filter(id => id !== target)];
+            rushChanged = true;
+          }
         } else if (status === "dropped") {
           if (plan.picks[termId]?.[code]) {
             delete plan.picks[termId][code];
@@ -1546,9 +1572,17 @@ export const webApi = {
           if (options?.addDroppedToRush) {
             addCodes(plan, [code]);
             let changed = false;
+            if (!rush.classRanks[code] && original?.pickedJxbId) {
+              rush.classRanks[code] = [original.pickedJxbId, ...original.backupJxbIds];
+              rushChanged = true;
+            }
             if (!rush.courseOrder.includes(code)) {
               rush.courseOrder.push(code);
               changed = true;
+            }
+            if (rush.lockedCodes.includes(code)) {
+              rush.lockedCodes = rush.lockedCodes.filter(c => c !== code);
+              rushChanged = true;
             }
             const prevDoneLen = rush.doneCodes.length;
             rush.doneCodes = rush.doneCodes.filter(c => c !== code);
@@ -1559,7 +1593,7 @@ export const webApi = {
           }
         }
       }
-      if (addedToRushCount) (plan.rushPlans ??= {})[termId] = { ...rush, updatedAt: nowIso() };
+      if (addedToRushCount || rushChanged) (plan.rushPlans ??= {})[termId] = { ...rush, updatedAt: nowIso() };
       const before = plan.codes.length;
       addCodes(plan, extraCodes.map(code => code.replace(/\s/g, "")));
       addedExtraCount = plan.codes.length - before;
@@ -2575,6 +2609,9 @@ export const webApi = {
     return (await loadWatchlists()).map(plan => ({
       id: plan.syncId, name: plan.name, termId: plan.termId || "", groupName: plan.groupName,
       codes: plan.codes.map(c => c.code), picks: plan.picks,
+      rushPlan: plan.rushPlans?.[plan.termId || ""],
+      recommendedJxbIds: plan.recommendedClassIds?.[plan.termId || ""],
+      blockPlaceholders: plan.blockPlaceholders?.[plan.termId || ""],
     }));
   },
 
@@ -2603,6 +2640,20 @@ export const webApi = {
       target.termId ||= input.termId;
       target.groupName = input.groupName || target.groupName;
       addCodes(target, input.codes);
+      const term = target.termId;
+      if (input.rushPlan && !target.rushPlans?.[term]) {
+        (target.rushPlans ??= {})[term] = {
+          ...input.rushPlan, watchlistId: target.id, termId: term, updatedAt: nowIso(),
+        };
+      }
+      if (input.recommendedJxbIds) {
+        const ids = (target.recommendedClassIds ??= {})[term] ??= {};
+        for (const [code, values] of Object.entries(input.recommendedJxbIds)) ids[code] ??= values;
+      }
+      if (input.blockPlaceholders) {
+        const blocks = target.blockPlaceholders ??= {};
+        blocks[term] = mergeJwBlocks(input.blockPlaceholders, blocks[term] ?? []);
+      }
       target.revision++;
       target.updatedAt = nowIso();
       return { id: target.id, termId: target.termId || "" };

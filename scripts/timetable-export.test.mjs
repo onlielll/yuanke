@@ -82,3 +82,17 @@ test("README 区分方案迁移和搭子口令，列出两端导出、抢选与�
     assert.match(readme, new RegExp(`^\\| [^|]*${feature}[^|]*\\| 支持 \\| 支持 \\|`, "m"));
   }
 });
+
+test("图片和壁纸保留可见体育板块，按周次、仅已选、实际选班隐藏占位", async () => {
+  const {imageBlocks} = await import("../src/lib/timetableImageExport.ts");
+  const block = {id:"pe",title:"体育4",codePrefix:"PE004",day:7,startPeriod:3,endPeriod:4,weekMask:5};
+  const schedule = {entries:[],blockPlaceholders:[block]};
+  const [visible] = imageBlocks(schedule,false,"odd");
+  assert.deepEqual([visible.courseName,visible.isPicked,visible.weekMask,visible.day],["体育4",false,5,7]);
+  assert.deepEqual(imageBlocks(schedule,false,"even"),[]);
+  assert.deepEqual(imageBlocks(schedule,true,"all"),[]);
+  schedule.entries.push({code:"PE004C02",pickedJxbId:"actual",offeredClasses:[{
+    picked:true,lesson:{jxbId:"actual",timeSlots:[{...block,location:"体育馆"}]}
+  }]});
+  assert.deepEqual(imageBlocks(schedule,false,"all").map(b=>b.code),["PE004C02"]);
+});

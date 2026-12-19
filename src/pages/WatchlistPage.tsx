@@ -303,6 +303,11 @@ export function WatchlistPage({
   });
 
   const detail = detailQuery.data;
+  const emptyPlanSnapshot = useQuery({
+    queryKey: ["trial-snapshot", activeWatchlistId],
+    queryFn: () => api.getTrialSnapshot(activeWatchlistId!),
+    enabled: !!activeWatchlistId && detail?.totalCodes === 0,
+  });
   const term = detail?.termId;
 
   const scheduleEntries = React.useMemo(
@@ -712,8 +717,8 @@ export function WatchlistPage({
 
   return (
     <div className="space-y-4 pb-20">
-      {/* Responsive Toolbar — hidden when the plan is empty; lean single-row 4-action layout on md+ */}
-      {detail && detail.totalCodes > 0 && (
+      {/* Keep audit and export accessible after removing the last course. */}
+      {detail && (detail.totalCodes > 0 || !!schedule?.blockPlaceholders?.length || !!emptyPlanSnapshot.data) && (
         <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
             <SegmentedControl
@@ -1526,10 +1531,10 @@ export function WatchlistPage({
           {schedule ? (
             <LazyRegion fallback={<p role="status" className="text-sm text-muted">正在打开抢选清单…</p>}>
               <RushListPanel
+                key={JSON.stringify([schedule.watchlistId, schedule.termId])}
                 schedule={schedule}
                 hasJcourseKey={hasJcourseKey}
                 loadingRatingCode={loadingRatingCode}
-                onPickClass={handlePickClass}
                 onOpenCourse={onOpenCourse}
                 onOpenTeacher={onOpenTeacher}
                 onRequestRating={onRequestCourseRating}

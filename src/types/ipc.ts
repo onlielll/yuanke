@@ -402,6 +402,9 @@ export interface UpdateCheckResult {
 
 /** Stable identity is optional only when importing older sync tokens. */
 export interface SyncPlanInput {
+  rushPlan?: Omit<RushPlanState, "watchlistId" | "termId" | "updatedAt">;
+  recommendedJxbIds?: Record<string, string[]>;
+  blockPlaceholders?: BlockPlaceholder[];
   id?: string;
   name: string;
   termId: string;
@@ -415,6 +418,7 @@ export interface RawSyncPlan extends SyncPlanInput {
 }
 
 export interface SyncPlanTarget {
+  scopeWriteFailed?: boolean;
   id: string;
   termId: string;
 }

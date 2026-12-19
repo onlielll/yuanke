@@ -1,5 +1,20 @@
-import { DAYS, PERIOD_TIMES, layoutDayBlocks, parityBadge, weekScopeLabel, weekScopeMask, type WeekScope, type GridBlock } from "./timetable.ts";
-import type { ScheduleCourseEntry } from "@/types/ipc";
+import { DAYS, PERIOD_TIMES, buildScheduleGridBlocks, visiblePlaceholders, layoutDayBlocks, parityBadge, weekScopeLabel, weekScopeMask, type WeekScope, type GridBlock } from "./timetable.ts";
+import type { ScheduleCourseEntry, WatchlistSchedulePayload } from "@/types/ipc";
+
+type ImageBlock = Pick<GridBlock, "code" | "courseName" | "day" | "startPeriod" | "endPeriod" |
+  "location" | "weekMask" | "isPicked" | "pickedTeacher" | "hasConflict">;
+
+export function imageBlocks(schedule: WatchlistSchedulePayload, onlyPicked: boolean, weekScope: WeekScope): ImageBlock[] {
+  const blocks: ImageBlock[] = buildScheduleGridBlocks(schedule, undefined, { onlyPicked, weekScope });
+  for (const block of visiblePlaceholders(schedule, onlyPicked, weekScope)) {
+    blocks.push({
+      ...block, code: block.codePrefix || block.id, courseName: block.title, location: "待选板块",
+      weekMask: (block.weekMask & weekScopeMask(weekScope)) >>> 0,
+      isPicked: false, pickedTeacher: null, hasConflict: false,
+    });
+  }
+  return blocks;
+}
 
 export function imageStats(entries: ScheduleCourseEntry[], weekScope: WeekScope = "all") {
   const mask = weekScopeMask(weekScope);
@@ -44,7 +59,7 @@ function fittedText(ctx: CanvasRenderingContext2D, value: string, width: number)
 }
 
 export async function timetableImage(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
+  blocks: ImageBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
   const left = 106, top = 167, column = 166, row = 68;
   const right = left + column * DAYS.length;
   const bottom = top + row * PERIOD_TIMES.length;
@@ -65,13 +80,13 @@ export function computeWallpaperLayout(visibleDays: number) {
 }
 
 export async function timetableWallpaperImage(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
+  blocks: ImageBlock[], colors: Map<string, number>, weekScope: WeekScope = "all"): Promise<Blob> {
   const lastDay = blocks.reduce((day, block) => Math.max(day, block.day), 0);
   return renderTimetable(plan, term, entries, blocks, colors, computeWallpaperLayout(lastDay), weekScope);
 }
 
 function renderTimetable(plan: string, term: string, entries: ScheduleCourseEntry[],
-  blocks: GridBlock[], colors: Map<string, number>, layout: ReturnType<typeof computeWallpaperLayout>, weekScope: WeekScope): Promise<Blob> {
+  blocks: ImageBlock[], colors: Map<string, number>, layout: ReturnType<typeof computeWallpaperLayout>, weekScope: WeekScope): Promise<Blob> {
   const { width, height, margin, left, top, right, bottom, row, column, visibleDays, wallpaper } = layout;
   const canvas = document.createElement("canvas");
   canvas.width = width * 2;

@@ -810,8 +810,9 @@ pub async fn get_rush_plan(
 pub async fn save_rush_plan(
     app: AppStateRef<'_>,
     state: RushPlanState,
+    pick_code: Option<String>,
 ) -> Result<RushPlanState, String> {
-    Ok(app.db(|db| db.save_rush_plan(state))?)
+    Ok(app.db(|db| db.save_rush_with_pick(state, pick_code.as_deref()))?)
 }
 
 #[tauri::command]

@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { ActionTooltip, Input } from "@/components/ui/primitives";
 import { api } from "@/lib/tauri";
-import { buildScheduleGridBlocks, courseColorMap, weekScopeLabel, type WeekScope } from "@/lib/timetable";
+import { courseColorMap, weekScopeLabel, type WeekScope } from "@/lib/timetable";
 import { checkWebVersion, isChunkLoadError, notifyWebUpdateAvailable } from "@/lib/webVersionCheck";
 import { cn } from "@/lib/utils";
 import type { WatchlistSchedulePayload } from "@/types/ipc";
@@ -62,7 +62,8 @@ export function TimetableExportButtons({
   }
 
   const hasScheduleCourses = (schedule?.entries.length ?? 0) > 0;
-  const disabledAll = !hasScheduleCourses && !canExportExcel;
+  const hasImage = hasScheduleCourses || !!schedule?.blockPlaceholders?.length;
+  const disabledAll = !hasImage && !canExportExcel;
 
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
@@ -113,7 +114,7 @@ export function TimetableExportButtons({
   }, [open]);
 
   async function handleExport(format: ExportFormat) {
-    if (!schedule || schedule.entries.length === 0) {
+    if (!schedule || !hasImage) {
       setMessage({ text: "当前方案还没有课程，请先导入或添加课程。", ok: false });
       return;
     }
@@ -123,8 +124,12 @@ export function TimetableExportButtons({
       let blob: Blob;
       let note = "";
       if (format !== "ics") {
-        const { timetableImage, timetableWallpaperImage } = await import("@/lib/timetableImageExport");
-        const blocks = buildScheduleGridBlocks(schedule, undefined, { onlyPicked, weekScope });
+        const { imageBlocks, timetableImage, timetableWallpaperImage } = await import("@/lib/timetableImageExport");
+        const blocks = imageBlocks(schedule, onlyPicked, weekScope);
+        if (!blocks.length) {
+          setMessage({ text: "当前筛选范围内没有可导出的课表时段。", ok: false });
+          return;
+        }
         const colors = courseColorMap(schedule.entries);
         const render = format === "wallpaper" ? timetableWallpaperImage : timetableImage;
         blob = await render(plan, schedule.termId, schedule.entries, blocks, colors, weekScope);
@@ -242,7 +247,7 @@ export function TimetableExportButtons({
               key={format}
               type="button"
               role="menuitem"
-              disabled={!!busy || !hasScheduleCourses}
+              disabled={!!busy || !hasImage}
               onClick={() => handleExport(format)}
               className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle disabled:opacity-45 disabled:pointer-events-none cursor-pointer"
             >

@@ -1,9 +1,9 @@
-import type { SyncPlanTarget } from "../types/ipc.ts";
+import type { SyncPlanInput, SyncPlanTarget } from "../types/ipc.ts";
 import { api } from "./tauri.ts";
 import { formatSlotsScheduleText, readLessonTimeOverrides, saveLessonTimeOverrides, slotsSignature } from "./lessonTimeOverrides.ts";
 import { extractErrorMessage } from "./utils.ts";
 
-export interface SyncWatchlistSnapshot {
+export interface SyncWatchlistSnapshot extends Pick<SyncPlanInput, "rushPlan" | "recommendedJxbIds" | "blockPlaceholders"> {
   id?: string;
   n: string;
   t: string;
@@ -53,10 +53,36 @@ function validate(value: unknown): asserts value is SyncBundleV1 {
     if (plan.t && !TERM.test(plan.t)) throw new Error(`「${plan.n}」的学期无效。`);
     if (plan.c.length > MAX_CODES) throw new Error(`每个方案最多可同步 ${MAX_CODES} 个课号，「${plan.n}」已超出上限。`);
     const codes = new Set(plan.c);
+    if (codes.size !== plan.c.length) throw new Error(invalid);
     for (const code of codes) {
       if (typeof code !== "string" || code.length < 4 || code.length > 16
-          || code !== code.trim().toUpperCase() || /\s/.test(code)) {
+          || code !== code.trim().toUpperCase() || /[\s\u0000-\u001f\u007f]/.test(code)) {
         throw new Error(`「${plan.n}」中有无法识别的课号。`);
+      }
+    }
+    const validList = (value: unknown, check: (id: string) => boolean) =>
+      Array.isArray(value) && new Set(value).size === value.length &&
+      value.every(id => typeof id === "string" && check(id));
+    const validRanks = (value: unknown) => object(value) && Object.entries(value).every(([code, ids]) =>
+      codes.has(code) && validList(ids, id => !!id.trim() && !/\s/.test(id)));
+    if (plan.recommendedJxbIds !== undefined && (!plan.t || !validRanks(plan.recommendedJxbIds))) throw new Error(invalid);
+    if (plan.rushPlan !== undefined) {
+      const rush = plan.rushPlan;
+      if (!object(rush) || !validRanks(rush.classRanks) ||
+          ![rush.courseOrder, rush.doneCodes, rush.lockedCodes, rush.excludedCodes ?? []]
+            .every(list => validList(list, id => codes.has(id)))) throw new Error(invalid);
+    }
+    if (plan.blockPlaceholders !== undefined) {
+      if (!plan.t || !Array.isArray(plan.blockPlaceholders)) throw new Error(invalid);
+      const seen = new Set<string>();
+      for (const block of plan.blockPlaceholders) {
+        if (!object(block) || typeof block.id !== "string" || !block.id || seen.has(block.id) ||
+            ![block.title, block.codePrefix, block.weeksText].every(v => typeof v === "string") ||
+            ![block.day, block.startPeriod, block.endPeriod, block.weekMask].every(Number.isInteger) ||
+            !(Number(block.day) >= 1 && Number(block.day) <= 7 && Number(block.startPeriod) >= 1 &&
+              Number(block.startPeriod) <= Number(block.endPeriod) && Number(block.endPeriod) <= 14 &&
+              Number(block.weekMask) > 0 && Number(block.weekMask) <= 0xffffffff)) throw new Error(invalid);
+        seen.add(block.id);
       }
     }
     if (plan.times !== undefined) {
@@ -94,10 +120,20 @@ export async function exportSyncToken() {
     const name = Array.from(plan.name.trim()).slice(0, MAX_NAME).join("");
     const terms = Object.keys(plan.picks).filter(t => Object.keys(plan.picks[t]).length);
     const mainTerm = plan.termId || terms[0] || "";
-    plans.push({
+    const main: SyncWatchlistSnapshot = {
       id: plan.id, n: name, t: mainTerm, g: plan.groupName,
       c: plan.codes, p: plan.picks[mainTerm] ?? {},
-    });
+    };
+    if (plan.rushPlan) {
+      const { courseOrder, classRanks, doneCodes, lockedCodes, excludedCodes = [] } = plan.rushPlan;
+      main.rushPlan = { courseOrder, classRanks, doneCodes, lockedCodes, excludedCodes };
+    }
+    if (plan.blockPlaceholders?.length) main.blockPlaceholders = plan.blockPlaceholders;
+    if (plan.recommendedJxbIds) {
+      const entries = Object.entries(plan.recommendedJxbIds).filter(([code]) => plan.codes.includes(code));
+      if (entries.length) main.recommendedJxbIds = Object.fromEntries(entries);
+    }
+    plans.push(main);
     for (const t of terms.filter(t => t !== mainTerm)) {
       const p = plan.picks[t];
       plans.push({ id: plan.id, n: name, t, g: "", c: Object.keys(p), p });
@@ -113,17 +149,32 @@ export async function exportSyncToken() {
   const bundle = { v: 1 as const, ts: Date.now(), stars, plans };
   let token: string;
   let omittedTimes = false;
-  try {
-    token = encode(bundle);
-  } catch (error) {
-    // The optional extension must not prevent export of an otherwise valid plan.
-    if (!(error instanceof Error) || error.message !== tooLong || !plans.some(p => p.times)) throw error;
-    for (const plan of plans) delete plan.times;
-    token = encode(bundle);
-    omittedTimes = true;
+  let omittedDetails = false;
+  const times = plans.map(p => p.times);
+  for (;;) {
+    try {
+      token = encode(bundle);
+      break;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== tooLong) throw error;
+      if (plans.some(p => p.times)) {
+        for (const plan of plans) delete plan.times;
+        omittedTimes = true;
+      } else if (plans.some(p => p.rushPlan || p.blockPlaceholders || p.recommendedJxbIds)) {
+        for (const plan of plans) {
+          delete plan.rushPlan;
+          delete plan.blockPlaceholders;
+          delete plan.recommendedJxbIds;
+        }
+        omittedDetails = true;
+        // A large rank list alone can overflow the token. Retry with the original picked times.
+        plans.forEach((plan, index) => { if (times[index]) plan.times = times[index]; });
+        omittedTimes = false;
+      } else throw error;
+    }
   }
   return {
-    token, omittedTimes, planCount: plans.length, codeCount: plans.reduce((n, p) => n + p.c.length, 0),
+    token, omittedTimes, omittedDetails, planCount: plans.length, codeCount: plans.reduce((n, p) => n + p.c.length, 0),
     starCount: stars.length,
   };
 }
@@ -170,8 +221,10 @@ export async function applySyncBundle(bundle: SyncBundleV1, signal?: AbortSignal
     try {
       target = await api.mergeSyncPlan({
         id: snap.id, name: snap.n, termId: snap.t, groupName: snap.g, codes: snap.c,
+        rushPlan: snap.rushPlan, blockPlaceholders: snap.blockPlaceholders, recommendedJxbIds: snap.recommendedJxbIds,
       });
       signal?.throwIfAborted();
+      if (target.scopeWriteFailed) issues.push(`「${snap.n}」推荐班次和板块未能保存，请检查本机存储空间。`);
       mergedPlans++;
       mergedCodes += snap.c.length;
     } catch (error) {

@@ -32,7 +32,7 @@ import {
   conflictsWithHoveredBlock,
   conflictsWithHoveredStack,
   parityBadge,
-  placeholderMatchesWeekScope,
+  visiblePlaceholders,
   selectComparableCourses,
   weekScopeLabel,
   type WeekScope,
@@ -189,15 +189,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
   const hoveredCardJxbId = hoveredTarget?.source === "card" ? hoveredTarget.jxbId : null;
 
   const placeholders = React.useMemo(
-    () =>
-      onlyPicked
-        ? []
-        : (schedule.blockPlaceholders ?? []).filter(
-            (block) =>
-              placeholderMatchesWeekScope(block, weekScope) &&
-              (!block.codePrefix ||
-                !schedule.entries.some((e) => e.pickedJxbId && e.code.startsWith(block.codePrefix)))
-          ),
+    () => visiblePlaceholders(schedule, onlyPicked, weekScope),
     [schedule, onlyPicked, weekScope]
   );
 

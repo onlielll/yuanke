@@ -38,7 +38,30 @@ fn rush(db: &Connection, id: &str, term: &str) -> Result<RushPlanState> {
         }))
 }
 
+pub(super) fn import_rush(db: &Connection, id: &str, term: &str, source: &RushPlanState) -> Result<()> {
+    if !rush(db, id, term)?.updated_at.is_empty() {
+        return Ok(());
+    }
+    let mut state = source.clone();
+    state.watchlist_id = id.into();
+    state.term_id = term.into();
+    state.updated_at = now();
+    put_rush(db, &state)
+}
+
 fn put_rush(db: &Connection, state: &RushPlanState) -> Result<()> {
+    let codes = plan_codes(db, &state.watchlist_id)?;
+    if state
+        .course_order
+        .iter()
+        .chain(&state.locked_codes)
+        .chain(&state.done_codes)
+        .chain(&state.excluded_codes)
+        .chain(state.class_ranks.keys())
+        .any(|c| !codes.contains(c))
+    {
+        return Err(AppError::Input("抢选清单含方案外的课号。"));
+    }
     db.execute(
         "INSERT OR REPLACE INTO rush_plans(watchlist_id,term_id,data) VALUES(?1,?2,?3)",
         params![
@@ -166,22 +189,26 @@ impl Db {
         rush(&self.connection, id, term.unwrap_or(&current))
     }
 
-    pub fn save_rush_plan(&mut self, mut state: RushPlanState) -> Result<RushPlanState> {
+    #[cfg(test)]
+    pub fn save_rush_plan(&mut self, state: RushPlanState) -> Result<RushPlanState> {
+        self.save_rush_with_pick(state, None)
+    }
+
+    pub fn save_rush_with_pick(
+        &mut self,
+        mut state: RushPlanState,
+        pick_code: Option<&str>,
+    ) -> Result<RushPlanState> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         checked_term(&tx, &state.watchlist_id, Some(&state.term_id))?;
-        let codes = plan_codes(&tx, &state.watchlist_id)?;
-        if state
-            .course_order
-            .iter()
-            .chain(&state.locked_codes)
-            .chain(&state.done_codes)
-            .chain(&state.excluded_codes)
-            .chain(state.class_ranks.keys())
-            .any(|c| !codes.contains(c))
-        {
-            return Err(AppError::Input("抢选清单含方案外的课号。"));
+        if let Some(code) = pick_code {
+            let ranks = state.class_ranks.get(code)
+                .filter(|_| !state.locked_codes.iter().any(|c| c == code))
+                .ok_or(AppError::Input("无法变更首选班次。"))?;
+            Self::write_pick(&tx, &state.watchlist_id, code, &state.term_id,
+                ranks.first().map(String::as_str), None)?;
         }
         state.updated_at = now();
         put_rush(&tx, &state)?;
@@ -320,22 +347,50 @@ impl Db {
         };
         let term = checked_term(&tx, id, Some(&state.term_id))?;
         let mut rush = rush(&tx, id, &term)?;
+        let snapshot = snapshot(&tx, id)?.filter(|s| s.term_id == term);
+        let mut rush_changed = false;
         let mut switched_count = 0;
         let mut added_to_rush_count = 0;
         for (code, item) in state.items {
+            let original = snapshot.as_ref().and_then(|s| s.entries.iter().find(|e| e.code == code));
             match item.status {
-                LotteryAuditStatus::Switched => {
+                LotteryAuditStatus::Switched | LotteryAuditStatus::Matched => {
+                    let switched = item.status == LotteryAuditStatus::Switched;
+                    let target = if switched {
+                        item.actual_jxb_id.ok_or(AppError::Input("请选择换班目标。"))?
+                    } else if let Some(pick) = original.and_then(|e| e.picked_jxb_id.clone()) {
+                        pick
+                    } else {
+                        continue;
+                    };
                     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_lessons WHERE term_id=?1 AND code=?2 AND jxb_id=?3)",
-                        params![term,code,item.actual_jxb_id], |r|r.get::<_,bool>(0))? {
-                        return Err(AppError::Input("换班目标与本学期的开课目录不匹配。"));
+                        params![term,code,target], |r|r.get::<_,bool>(0))? {
+                        return Err(AppError::Input("留档或换班目标与本学期的开课目录不匹配。"));
                     }
                     insert_codes(&tx, id, &[code.clone()])?;
-                    switched_count += tx.execute(
+                    let changed = tx.execute(
                         "INSERT INTO watchlist_picks(watchlist_id,code,term_id,jxb_id,updated_at)
                         VALUES(?1,?2,?3,?4,?5) ON CONFLICT(watchlist_id,code) DO UPDATE SET
                         term_id=?3,jxb_id=?4,updated_at=?5 WHERE term_id<>?3 OR jxb_id<>?4",
-                        params![id, code, term, item.actual_jxb_id, now()],
+                        params![id, code, term, target, now()],
                     )?;
+                    if switched {
+                        switched_count += changed;
+                    }
+                    for list in [&mut rush.done_codes, &mut rush.locked_codes] {
+                        if !list.contains(&code) {
+                            list.push(code.clone());
+                            rush_changed = true;
+                        }
+                    }
+                    if rush.class_ranks.get(&code).and_then(|r| r.first()) != Some(&target) {
+                        let ranks = rush.class_ranks.entry(code).or_insert_with(|| {
+                            original.map(|e| e.backup_jxb_ids.clone()).unwrap_or_default()
+                        });
+                        ranks.retain(|id| id != &target);
+                        ranks.insert(0, target);
+                        rush_changed = true;
+                    }
                 }
                 LotteryAuditStatus::Dropped => {
                     tx.execute(
@@ -345,9 +400,19 @@ impl Db {
                     if add_dropped {
                         insert_codes(&tx, id, &[code.clone()])?;
                         let mut changed = false;
+                        if let Some(entry) = original.filter(|e| e.picked_jxb_id.is_some()) {
+                            rush.class_ranks.entry(code.clone()).or_insert_with(|| {
+                                rush_changed = true;
+                                entry.picked_jxb_id.iter().chain(&entry.backup_jxb_ids).cloned().collect()
+                            });
+                        }
                         if !rush.course_order.contains(&code) {
                             rush.course_order.push(code.clone());
                             changed = true;
+                        }
+                        if rush.locked_codes.contains(&code) {
+                            rush.locked_codes.retain(|c| c != &code);
+                            rush_changed = true;
                         }
                         let prev_done = rush.done_codes.len();
                         rush.done_codes.retain(|c| c != &code);
@@ -364,7 +429,7 @@ impl Db {
                 _ => {}
             }
         }
-        if added_to_rush_count > 0 {
+        if added_to_rush_count > 0 || rush_changed {
             rush.updated_at = now();
             put_rush(&tx, &rush)?;
         }

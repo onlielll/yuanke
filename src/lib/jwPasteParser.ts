@@ -57,12 +57,12 @@ function decode(value: string) {
 
 // DOMParser can fetch subresources even in an inert document. Rebuild only
 // structural divs and numeric references. No input attribute reaches the DOM.
-function fragments(html: string) {
+function fragments(html: string, audit = false) {
   const root: Fragment = { tag: "", attrs: {}, text: "" };
   const nodes = [root];
   const stack = [root];
   const markup: string[] = [];
-  const browser = typeof DOMParser !== "undefined";
+  const browser = !audit && typeof DOMParser !== "undefined";
   const tokens = /<!--[\s\S]*?-->|<\/?[a-zA-Z][\w:-]*(?:"[^"]*"|'[^']*'|[^"'<>])*>|[^<]+|</g;
   const withoutScripts = html.replace(/<(script|style|textarea|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
   for (const [token] of withoutScripts.matchAll(tokens)) {
@@ -72,7 +72,7 @@ function fragments(html: string) {
     if (!tag) {
       if (!parent.hidden) {
         if (browser) markup.push(token === "<" ? "&lt;" : token);
-        else parent.text += decode(token);
+        else parent.text += audit ? decode(token).replace(/\s+/g, " ") : decode(token);
       }
       continue;
     }
@@ -82,6 +82,11 @@ function fragments(html: string) {
       if (i) while (stack.length > i) {
         const node = stack.pop()!;
         if (browser) markup.push("</div>");
+        else if (audit && node.tag === "a" && node.text.trim() === "退选") continue;
+        else if (audit && (/^(tr|li)$/.test(node.tag) || node.attrs.right_jxb_id ||
+          node.attrs["data-jxb_id"] || has(node, "timetable_con"))) {
+          node.parent!.text += "\n" + node.text.replace(/\s+/g, " ") + "\n";
+        } else if (audit && /^(p|div)$/.test(node.tag)) node.parent!.text += "\n" + node.text + "\n";
         else node.parent!.text += node.text;
       }
       continue;
@@ -99,9 +104,16 @@ function fragments(html: string) {
       if (/^(id|class|title|rowspan|hidden|style|right_jxb_id|jxbmc|data-(xqj|djj|jxb_id|bklx_id|kch_id|kklxdm|jxbmc))$/i.test(name))
         attrs[name.toLowerCase()] = decode(a ?? b ?? c ?? "").trim();
     }
-    const hidden = parent.hidden || /^(script|style|textarea|select|template|noscript|iframe|object)$/.test(tag)
+    const hidden = parent.hidden || (audit && (tag === "button" || attrs.id === "tjkbtable" ||
+      attrs.class?.split(/\s+/).includes("link-kc"))) ||
+      /^(script|style|textarea|select|template|noscript|iframe|object)$/.test(tag)
       || "hidden" in attrs || (!!attrs.style && /display\s*:\s*none|visibility\s*:\s*hidden/i.test(attrs.style));
     const node: Fragment = { tag, attrs, parent, text: "", hidden };
+    if (!hidden && audit) {
+      const name = attrs["data-jxbmc"] || attrs.jxbmc || (attrs.title?.includes("-") ? attrs.title : "");
+      const id = attrs.right_jxb_id || attrs["data-jxb_id"];
+      if (id || name || tag === "td") node.text = ` ${id || ""} ${name} `;
+    }
     if (!hidden) nodes.push(node);
     if (browser) markup.push(hidden ? "<div>" : `<div data-i="${nodes.length - 1}">`);
     stack.push(node);
@@ -117,6 +129,11 @@ function fragments(html: string) {
     }
   }
   return nodes;
+}
+
+// Keep result rows separate and recover class identifiers lost by text/plain clipboard data.
+export function auditClipboardText(html: string) {
+  return fragments(html, true)[0].text;
 }
 
 function closest(node: Fragment | undefined, test: (n: Fragment) => boolean): Fragment | undefined {

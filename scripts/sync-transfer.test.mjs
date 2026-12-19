@@ -286,3 +286,94 @@ test("large YKS1 plans remain exportable if optional time slots would exceed the
   assert.equal(readSyncToken(result.token).plans.length,10);
   assert.deepEqual(readSyncToken(result.token).plans[0].p,picks);
 });
+
+test("YKS1 无选班也保留抢选清单、推荐范围和体育板块，合并不覆盖本地顺位", async () => {
+  await api.readSyncPlans();
+  const personal = db.stores.get("personal");
+  personal.set("plans", []);
+  personal.set("stars", new Set());
+  const {id} = await api.createWatchlist("跨设备");
+  const block = { id:"体育4:2:1",title:"体育4",codePrefix:"PE004",day:2,startPeriod:1,endPeriod:2,weekMask:5,weeksText:"1,3周" };
+  await api.applyJwImport({ watchlistId:id, preview:{termId:term, matchedCourses:[
+    {code:"CS1501",recommendedJxbIds:["a","b"]},{code:"MA1501",recommendedJxbIds:[]}
+  ],blocks:[block],selectedFromJw:[]} });
+  const rush = {courseOrder:["CS1501"],classRanks:{CS1501:["b","a"]},lockedCodes:["CS1501"],doneCodes:["CS1501"],excludedCodes:["MA1501"]};
+  await api.saveRushPlan({...rush,watchlistId:id,termId:term,updatedAt:""});
+  const exported = readSyncToken((await exportSyncToken()).token);
+  assert.deepEqual(exported.plans[0].rushPlan,rush);
+  assert.deepEqual(exported.plans[0].blockPlaceholders,[block]);
+  assert.deepEqual(exported.plans[0].recommendedJxbIds,{CS1501:["a","b"]});
+  db.stores.get("personal").set("plans", []);
+  for(let i=0;i<2;i++) assert.deepEqual((await applySyncBundle(exported)).issues,[]);
+  const [local] = await api.listWatchlists();
+  assert.notEqual(local.id,id);
+  const saved = await api.getRushPlan(local.id);
+  assert.equal(saved.watchlistId,local.id);
+  assert.deepEqual(saved.classRanks,rush.classRanks);
+  const schedule = await api.getWatchlistSchedule(local.id,term);
+  assert.deepEqual(schedule.entries[0].recommendedJxbIds,["a","b"]);
+  assert.deepEqual(schedule.blockPlaceholders,[block]);
+  assert.deepEqual(readSyncToken((await exportSyncToken()).token).plans,exported.plans);
+  await api.saveRushPlan({...saved,classRanks:{CS1501:["a","b"]}});
+  await applySyncBundle(exported);
+  assert.deepEqual((await api.getRushPlan(local.id)).classRanks.CS1501,["a","b"]);
+});
+
+test("YKS1 非法时段、孤立清单课号、重复项或截断口令在合并前拒绝", async t => {
+  const merge = t.mock.method(api,"mergeSyncPlan");
+  const rushPlan = {courseOrder:["CS1501"],classRanks:{},lockedCodes:[],doneCodes:[],excludedCodes:[]};
+  for(const change of [{rushPlan:{...rushPlan,doneCodes:["CS1502"]}},
+    {rushPlan:{...rushPlan,courseOrder:["CS1501","CS1501"]}},
+    {blockPlaceholders:[{day:8}]},{recommendedJxbIds:{CS1501:[""]}}, {c:["CS1501","CS1501"]},
+    {c:["CS15\u0000"]}]) {
+    const data = bundle([{...basePlan,...change}]);
+    assert.throws(()=>readSyncToken(pack(data)));
+    await assert.rejects(applySyncBundle(data));
+  }
+  assert.throws(()=>readSyncToken(pack(bundle([basePlan])).slice(0,-1)));
+  assert.equal(merge.mock.callCount(),0);
+});
+
+test("同步清单过长时保留基础方案并明确报告省略", async t => {
+  const {saveLessonTimeOverrides,clearLessonTimeOverrides} = await import("../src/lib/lessonTimeOverrides.ts");
+  t.after(() => clearLessonTimeOverrides());
+  saveLessonTimeOverrides([{termId:term,jxbId:"a",updatedAt:1,scheduleText:"课",
+    slots:[{day:2,startPeriod:3,endPeriod:4,weekMask:5,weeksText:"",location:""}]}]);
+  t.mock.method(api,"readSyncPlans",async()=>[{
+    id:"plan",name:"方案",termId:term,groupName:"",codes:basePlan.c,picks:{[term]:{CS1501:"a"}},
+    rushPlan:{courseOrder:basePlan.c,doneCodes:[],lockedCodes:[],classRanks:{CS1501:["a".repeat(50000)]}},
+  }]);
+  const result = await exportSyncToken();
+  assert.equal(result.omittedDetails,true);
+  assert.equal(result.omittedTimes,false);
+  assert.deepEqual(readSyncToken(result.token).plans[0].times.CS1501,[[2,3,4,5]]);
+  assert.deepEqual(readSyncToken(result.token).plans[0].c,basePlan.c);
+});
+
+test("Desktop 通过本机方案 ID 查找推荐范围，IPC 同步与首选保存使用正确学期和课号", async t => {
+  const calls = new Map();
+  const scopeKey = "yuanke_desktop_jw_scope_v1";
+  const rushPlan = {courseOrder:basePlan.c,doneCodes:[],lockedCodes:[],excludedCodes:[],classRanks:{CS1501:["a"]}};
+  const block = {id:"体育:1:1",title:"体育",codePrefix:"PE004",day:1,startPeriod:1,endPeriod:2,weekMask:5,weeksText:"1,3周"};
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd, args) => {
+    calls.set(cmd,args);
+    if (cmd === "merge_sync_plan") return {id:"local",termId:term};
+    if (cmd === "read_sync_plans") return [{id:"source",localId:"local",termId:term,rushPlan}];
+    if (cmd === "save_rush_plan") return args.state;
+  } } };
+  t.after(()=>{delete globalThis.window;ls.delete(scopeKey);});
+  const {api:desktop} = await import("../src/lib/tauri.ts?desktop-sync");
+  await desktop.mergeSyncPlan({id:"source",name:"方案",termId:term,groupName:"",codes:basePlan.c,
+    rushPlan,blockPlaceholders:[block],recommendedJxbIds:{CS1501:["a"]}});
+  assert.equal(calls.get("merge_sync_plan").input.rushPlan.termId,term);
+  const [plan] = await desktop.readSyncPlans();
+  assert.equal(plan.id,"source");
+  assert.deepEqual(plan.blockPlaceholders,[block]);
+  assert.deepEqual(plan.recommendedJxbIds,{CS1501:["a"]});
+  await desktop.saveRushPlan({...rushPlan,watchlistId:"local",termId:term,updatedAt:""},"CS1501");
+  assert.equal(calls.get("save_rush_plan").pickCode,"CS1501");
+  t.mock.method(localStorage,"setItem",()=>{throw new Error("quota");});
+  const result = await desktop.mergeSyncPlan({id:"source",name:"方案",termId:term,groupName:"",codes:basePlan.c,blockPlaceholders:[block]});
+  assert.equal(result.scopeWriteFailed,true);
+  assert.equal(result.id,"local");
+});

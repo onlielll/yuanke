@@ -232,6 +232,7 @@ test("D: audit, removal and duplication preserve snapshot and modeled rush state
       codes = [...new Set([...codes, ...dropped])];
       model.courseOrder = [...new Set([...model.courseOrder, ...dropped])];
       model.doneCodes = model.doneCodes.filter(c => !dropped.includes(c));
+      model.lockedCodes = model.lockedCodes.filter(c => !dropped.includes(c));
       model.excludedCodes = model.excludedCodes.filter(c => !dropped.includes(c));
       const before = await api.getRushPlan(id);
       const again = await run();

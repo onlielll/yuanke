@@ -162,10 +162,35 @@ const tauriApi = {
     return res;
   },
 
-  readSyncPlans: () => invoke<RawSyncPlan[]>("read_sync_plans"),
+  async readSyncPlans(): Promise<RawSyncPlan[]> {
+    const plans = await invoke<(RawSyncPlan & { localId: string })[]>("read_sync_plans");
+    const scopes = readScopes();
+    return plans.map(({ localId, ...plan }) => {
+      const scope = scopes[localId + ":" + plan.termId];
+      return { ...plan, recommendedJxbIds: scope?.ids, blockPlaceholders: scope?.blocks };
+    });
+  },
   readStarIds: () => invoke<number[]>("read_star_ids"),
   addStar: (courseId: number) => invoke<boolean>("add_star", { courseId }),
-  mergeSyncPlan: (input: SyncPlanInput) => invoke<SyncPlanTarget>("merge_sync_plan", { input }),
+  async mergeSyncPlan(input: SyncPlanInput) {
+    const { recommendedJxbIds, blockPlaceholders, rushPlan, ...plan } = input;
+    const target = await invoke<SyncPlanTarget>("merge_sync_plan", { input: {
+      ...plan, rushPlan: rushPlan && { ...rushPlan, watchlistId: "", termId: input.termId, updatedAt: "" },
+    } });
+    if (recommendedJxbIds || blockPlaceholders) {
+      const data = readScopes();
+      const scope = data[target.id + ":" + target.termId] ??= { ids: {}, blocks: [] };
+      for (const [code, ids] of Object.entries(recommendedJxbIds ?? {})) scope.ids[code] ??= ids;
+      scope.blocks = mergeJwBlocks(blockPlaceholders, scope.blocks);
+      try {
+        localStorage.setItem(scopeKey, JSON.stringify(data));
+      } catch {
+        // SQLite already committed. Continue restoring picks even when WebView storage is full.
+        target.scopeWriteFailed = true;
+      }
+    }
+    return target;
+  },
 
   // Watchlists & import
   listWatchlists: () =>
@@ -232,8 +257,8 @@ const tauriApi = {
     invoke<LotteryAuditResult>("apply_lottery_audit_to_plan", { watchlistId, options }),
   getRushPlan: (watchlistId: string, termId?: string | null) =>
     invoke<RushPlanState>("get_rush_plan", { watchlistId, termId }),
-  saveRushPlan: (state: RushPlanState) =>
-    invoke<RushPlanState>("save_rush_plan", { state }),
+  saveRushPlan: (state: RushPlanState, pickCode?: string) =>
+    invoke<RushPlanState>("save_rush_plan", { state, pickCode }),
   getWatchlistDetail: (watchlistId: string) =>
     invoke<WatchlistDetail>("get_watchlist_detail", { watchlistId }),
   importFromJcourseList: (watchlistId: string, source: "enrolled" | "followed") =>
@@ -438,8 +463,32 @@ const tauriApi = {
 
 const runtime: typeof tauriApi = isTauriRuntime() ? tauriApi : webApi;
 
+// Whole-plan saves must reach IPC in edit order, even across panel remounts.
+const rushWrites = new Map<string, Promise<void>>();
+function queueRushWrite<T>(id: string, write: () => Promise<T>) {
+  const result = (rushWrites.get(id) ?? Promise.resolve()).then(write);
+  const tail = result.then(() => {}, () => {});
+  rushWrites.set(id, tail);
+  void tail.then(() => {
+    if (rushWrites.get(id) === tail) rushWrites.delete(id);
+  });
+  return result;
+}
+
 export const api: typeof tauriApi = {
   ...runtime,
+  async readSyncPlans() {
+    await Promise.all(rushWrites.values());
+    return runtime.readSyncPlans();
+  },
+  saveRushPlan: (state, pickCode) =>
+    queueRushWrite(state.watchlistId, () => runtime.saveRushPlan(state, pickCode)),
+  async getRushPlan(id, term) {
+    await rushWrites.get(id);
+    return runtime.getRushPlan(id, term);
+  },
+  saveTrialSnapshot: (id, overwrite) => queueRushWrite(id, () => runtime.saveTrialSnapshot(id, overwrite)),
+  applyLotteryAuditToPlan: (id, options) => queueRushWrite(id, () => runtime.applyLotteryAuditToPlan(id, options)),
   async queryCatalogLessons(input) {
     const result = await runtime.queryCatalogLessons(input);
     return { ...result, items: reconcileAndApplyToLessons(input.termId, result.items) };

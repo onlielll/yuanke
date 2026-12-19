@@ -734,6 +734,8 @@ impl<T> Items<T> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPlanInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rush_plan: Option<RushPlanState>,
     pub id: Option<String>,
     pub name: String,
     pub term_id: String,
@@ -743,6 +745,8 @@ pub struct SyncPlanInput {
 
 #[derive(Serialize)]
 pub struct RawSyncPlan {
+    #[serde(rename = "localId")]
+    pub local_id: String,
     #[serde(flatten)]
     pub plan: SyncPlanInput,
     pub picks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,

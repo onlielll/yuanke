@@ -353,3 +353,90 @@ test("审计回归：原子应用核对草稿、重复专业名去重、并发�
   assert.equal(calls, 2);
   assert.equal(res2.items[0].name, "重试成功");
 });
+
+test("核对恢复已删除或改班的留档选班、锁定已中班并清除落选锁，重复应用无变化", async () => {
+  const id = await create();
+  const snap = await api.saveTrialSnapshot(id);
+  const audit = { watchlistId:id, termId, updatedAt:"", extraCodes:[], items:{[code]:{status:"matched"}} };
+  const apply = () => api.applyLotteryAuditToPlan(id, {audit, addDroppedToRush:true});
+  await api.removeCodeFromWatchlist(id,code);
+  await apply();
+  assert.equal((await raw(id)).picks[termId][code],"a");
+  await api.setWatchlistPick(id,code,termId,"c");
+  await apply();
+  assert.equal((await raw(id)).picks[termId][code],"a");
+  audit.items[code] = {status:"switched",actualJxbId:"b"};
+  await apply();
+  const won = await api.getRushPlan(id);
+  assert.deepEqual(won.lockedCodes,[code]);
+  assert.deepEqual(won.doneCodes,[code]);
+  assert.equal(won.classRanks[code][0],"b");
+  await apply();
+  assert.deepEqual(await api.getRushPlan(id),won);
+  audit.items[code] = {status:"dropped"};
+  await apply();
+  const lost = await api.getRushPlan(id);
+  assert.deepEqual(lost.lockedCodes,[]);
+  assert.deepEqual(lost.doneCodes,[]);
+  assert.deepEqual(lost.courseOrder,[code]);
+  assert.deepEqual(await api.getTrialSnapshot(id),snap);
+});
+
+test("同方案的抢选保存按提交顺序落盘，失败后继续，其他方案互不等待", async t => {
+  const {webApi} = await import("../src/lib/webApi.ts");
+  const id = await create();
+  const other = await create();
+  const state = await api.getRushPlan(id);
+  const original = webApi.saveRushPlan.bind(webApi);
+  const calls = [];
+  const gate = Promise.withResolvers();
+  t.mock.method(webApi, "saveRushPlan", async next => {
+    calls.push(next.watchlistId);
+    if (calls.length === 1) await gate.promise;
+    return original(next);
+  });
+  const first = api.saveRushPlan({...state,courseOrder:[code]});
+  const latest = api.saveRushPlan({...state,doneCodes:[code]});
+  await api.saveRushPlan({...state,watchlistId:other});
+  gate.resolve();
+  await Promise.all([first,latest]);
+  assert.deepEqual(calls,[id,other,id]);
+  assert.deepEqual((await api.getRushPlan(id)).doneCodes,[code]);
+  const bad = api.saveRushPlan({...state,courseOrder:["INVALID"]});
+  const good = api.saveRushPlan({...state,lockedCodes:[code]});
+  await assert.rejects(bad,/课号/);
+  await good;
+  assert.deepEqual((await api.getRushPlan(id)).lockedCodes,[code]);
+});
+
+test("抢选首选与课表同事务保存，失效班号不会只改顺位", async () => {
+  const id = await create();
+  const rush = await api.getRushPlan(id);
+  const save = ids => api.saveRushPlan({...rush,classRanks:{[code]:ids}}, code);
+  const won = await save(["b","a"]);
+  assert.equal((await raw(id)).picks[termId][code],"b");
+  await assert.rejects(save(["missing"]));
+  assert.deepEqual(await api.getRushPlan(id),won);
+  assert.equal((await raw(id)).picks[termId][code],"b");
+  await save([]);
+  assert.deepEqual((await raw(id)).picks[termId],{});
+});
+
+test("删除后落选转抢选仍保留留档首选和备选，跨学期应用拒绝写入", async () => {
+  const id = await create();
+  await api.saveRushPlan({...await api.getRushPlan(id),classRanks:{[code]:["a","c","b"]}});
+  await api.saveTrialSnapshot(id);
+  await api.removeCodeFromWatchlist(id,code);
+  const audit = {watchlistId:id,termId,updatedAt:"",extraCodes:[],items:{[code]:{status:"dropped"}}};
+  const apply = () => api.applyLotteryAuditToPlan(id,{audit,addDroppedToRush:true});
+  await api.setWatchlistTerm(id,"2026-2027_2","");
+  await assert.rejects(apply(),/学期/);
+  assert.deepEqual((await api.getRushPlan(id)).courseOrder,[]);
+  await api.setWatchlistTerm(id,termId,"");
+  await apply();
+  const rush = await api.getRushPlan(id);
+  assert.deepEqual(rush.classRanks[code],["a","c","b"]);
+  assert.equal((await raw(id)).picks[termId][code],undefined);
+  await apply();
+  assert.deepEqual(await api.getRushPlan(id),rush);
+});

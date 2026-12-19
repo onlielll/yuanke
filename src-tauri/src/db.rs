@@ -429,8 +429,11 @@ impl Db {
             for (code, (term, class)) in self.watchlist_picks(&id)? {
                 picks.entry(term).or_default().insert(code, class);
             }
+            let rush = self.get_rush_plan(&id, None)?;
             plans.push(RawSyncPlan {
+                local_id: id,
                 plan: SyncPlanInput {
+                    rush_plan: (!rush.updated_at.is_empty()).then_some(rush),
                     id: Some(row.get(1)?),
                     name: row.get(2)?,
                     term_id: row.get(3)?,
@@ -469,13 +472,16 @@ impl Db {
                 id
             }
         };
-        let term_id = tx.query_row(
+        let term_id: String = tx.query_row(
             "UPDATE watchlists SET term_id=CASE WHEN term_id='' THEN ?2 ELSE term_id END,
                     group_name=COALESCE(NULLIF(?3,''),group_name), updated_at=?4 WHERE id=?1 RETURNING term_id",
             params![id, input.term_id, input.group_name, now()],
             |row| row.get(0),
         )?;
         insert_codes(&tx, &id, &input.codes)?;
+        if let Some(rush) = &input.rush_plan {
+            plan_data::import_rush(&tx, &id, &term_id, rush)?;
+        }
         tx.commit()?;
         Ok(SyncPlanTarget { id, term_id })
     }
@@ -1044,6 +1050,19 @@ impl Db {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_pick(&tx, id, code, term_id, jxb_id, expected)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_pick(
+        tx: &Connection,
+        id: &str,
+        code: &str,
+        term_id: &str,
+        jxb_id: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<()> {
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM watchlists w JOIN watchlist_codes c ON w.id=c.watchlist_id
             WHERE w.id=?1 AND c.code=?2 AND (w.term_id=?3 OR w.term_id=''))",
@@ -1081,9 +1100,8 @@ impl Db {
             )?
         };
         if changed > 0 {
-            touch_watchlist(&tx, id, &timestamp)?;
+            touch_watchlist(tx, id, &timestamp)?;
         }
-        tx.commit()?;
         Ok(())
     }
 
@@ -2307,6 +2325,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(dir.path()).unwrap();
         let mut plan = SyncPlanInput {
+            rush_plan: Some(crate::models::RushPlanState {
+                course_order: vec!["CS1501".into()],
+                ..Default::default()
+            }),
             id: Some("source-plan".into()),
             name: "我的计划".into(),
             term_id: TERM.into(),
@@ -2333,6 +2355,12 @@ mod tests {
             .find(|raw| raw.plan.id == plan.id)
             .unwrap();
         assert_eq!(exported.picks[TERM]["CS1501"], "class1");
+        assert_eq!(exported.local_id, first);
+        let rush = exported.plan.rush_plan.unwrap();
+        assert_eq!(rush.watchlist_id, first);
+        assert_eq!(rush.term_id, TERM);
+        assert_eq!(rush.course_order, ["CS1501"]);
+        plan.rush_plan = None;
         plan.term_id = OTHER_TERM.into();
         plan.codes = vec!["MA1203".into()];
         let copy = db.merge_sync_plan(&plan).unwrap().id;
@@ -2697,6 +2725,42 @@ mod tests {
     }
 
     #[test]
+    fn audit_restores_snapshot_pick_and_reconciles_rush_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        let id = db.list_watchlists().unwrap()[0].id.clone();
+        db.set_watchlist_term(&id, TERM, "").unwrap();
+        db.add_codes(&id, &["A".into()]).unwrap();
+        db.replace_catalog_lessons(TERM, &[catalog_lesson("a", "A", "", "")], "1").unwrap();
+        db.set_watchlist_pick(&id, "A", TERM, Some("a")).unwrap();
+        db.save_trial_snapshot(&id, false, &BTreeMap::new()).unwrap();
+        db.remove_code(&id, "A").unwrap();
+        let draft = |status| serde_json::from_value(json!({
+            "watchlistId": id, "termId": TERM, "updatedAt": "",
+            "items": {"A": {"status": status}}, "extraCodes": []
+        })).unwrap();
+        db.apply_lottery_audit_to_plan_with_draft(&id, true, Some(draft("matched"))).unwrap();
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "a");
+        let won = db.get_rush_plan(&id, None).unwrap();
+        assert_eq!(won.locked_codes, ["A"]);
+        assert_eq!(won.done_codes, ["A"]);
+        assert_eq!(won.class_ranks["A"], ["a"]);
+        db.apply_lottery_audit_to_plan(&id, true).unwrap();
+        assert_eq!(db.get_rush_plan(&id, None).unwrap().updated_at, won.updated_at);
+        db.apply_lottery_audit_to_plan_with_draft(&id, true, Some(draft("dropped"))).unwrap();
+        let lost = db.get_rush_plan(&id, None).unwrap();
+        assert!(lost.locked_codes.is_empty() && lost.done_codes.is_empty());
+        assert_eq!(lost.course_order, ["A"]);
+        db.save_rush_with_pick(lost.clone(), Some("A")).unwrap();
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "a");
+        let mut invalid = lost;
+        invalid.class_ranks.insert("A".into(), vec!["missing".into()]);
+        assert!(db.save_rush_with_pick(invalid, Some("A")).is_err());
+        assert_eq!(db.get_rush_plan(&id, None).unwrap().class_ranks["A"], ["a"]);
+        assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "a");
+    }
+
+    #[test]
     fn plan_state_survives_reopen_and_audit_is_atomic_and_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Db::open(dir.path()).unwrap();
@@ -2776,6 +2840,7 @@ mod tests {
         );
         // B3-REVIEW-01: dropped course must clear its old picked class from watchlist_picks
         assert!(!db.watchlist_picks(&id).unwrap().contains_key("B"));
+        assert_eq!(db.get_rush_plan(&id, None).unwrap().class_ranks["B"], ["b1"]);
         assert_eq!(db.watchlist_picks(&id).unwrap()["A"].1, "b");
         let result = db.apply_lottery_audit_to_plan(&id, true).unwrap();
         assert_eq!(

@@ -117,3 +117,88 @@ test("生产构建保留独立依赖包、延迟加载与版本信息，所有 J
   assert.ok(version.buildId);
   assert.equal(version.version, JSON.parse(readFileSync(new URL("../package.json", dist))).version);
 });
+
+test("海选核对区分落选、待筛选、换班及未定班次，重复课号不能覆盖明确结果", () => {
+  const text = [
+    "CS0501 (2026-2027-1)-CS0501-01 未选上",
+    "CS0501 (2026-2027-1)-CS0501-03 已选上",
+    "MA1001\t待筛选", "FL2533 落选", "PE001C31 已退选", "AI1234 退选",
+  ].join("\n");
+  const result = parse(text);
+  assert.deepEqual(result.matchedCodes, []);
+  assert.deepEqual(result.switchedItems.map(i => i.actualJxbId), ["CS0501-03"]);
+  assert.deepEqual(result.droppedCodes, ["FL2533", "PE001C31"]);
+  assert.deepEqual(result.unresolvedCodes, ["MA1001"]);
+  assert.deepEqual(result.extraCodes, []);
+  const next = applyParsedAuditToDraft(draft, result, {markMissingAsDropped:true});
+  assert.equal(next.items.MA1001, undefined);
+  assert.equal(next.items.FL2533.status, "dropped");
+  assert.equal(next.items.PE001C31.note, "保留");
+  assert.deepEqual(parse("CS0501 未选上 MA1001 已选上").droppedCodes, ["CS0501"]);
+  assert.deepEqual(parse("CS0501\n落选").droppedCodes, ["CS0501"]);
+  assert.deepEqual(parse("CS0501 CS0501-01 CS0501-03").unresolvedCodes, ["CS0501"]);
+  assert.deepEqual(parse("CS0501 (2026-2027-2)-CS0501-01").unresolvedCodes, ["CS0501"]);
+  assert.deepEqual(parseLotteryAuditText("MA1001", { ...snapshot, entries: [{code:"MA1001",pickedJxbId:null}] }, catalog).unresolvedCodes, ["MA1001"]);
+});
+
+test("核对只读可见结果行及右栏 ID，忽略推荐班、隐藏内容与退选操作按钮", () => {
+  const html = `<table id="tjkbtable"><tr><td><a class="link-kc" data-jxb_id="CS0501-01">CS0501</a></td></tr></table>
+    <li right_jxb_id="CS0501-03">已选上<button>退选</button></li>
+    <li><span title="(2026-2027-1)-MA1001-01">数学</span>待筛选</li>
+    <div hidden>PE001C31</div><script>EE1234</script>
+    <table><tr><td>FL2533</td><td>未选上</td></tr></table>`;
+  const result = parse(html);
+  assert.deepEqual(result.switchedItems.map(i => i.actualJxbId), ["CS0501-03"]);
+  assert.deepEqual(result.droppedCodes, ["FL2533"]);
+  assert.deepEqual(result.unresolvedCodes, ["MA1001"]);
+  assert.deepEqual(result.missingCodes, ["PE001C31"]);
+  assert.deepEqual(result.extraCodes, []);
+  const termId = "2026-2027_2";
+  const lesson = { ...catalog[0], termId, jxbId:"2026202702CS050101", jxbmc:"(2026-2027-2)-CS0501-01" };
+  const plan = {termId, entries:[{code:"CS0501",pickedJxbId:lesson.jxbId}]};
+  for (const input of [lesson.jxbId, '<li right_jxb_id="'+lesson.jxbId+'">已选上</li>',
+    '<div class="timetable_con"><span title="'+lesson.jxbmc+'">课程</span></div>']) {
+    assert.deepEqual(parseLotteryAuditText(input,plan,[lesson]).matchedCodes, [{code:"CS0501",exactClass:true}]);
+  }
+});
+
+test("状态位于首列或嵌套单元格，缺失目录与异学期班号均不误落选", () => {
+  assert.deepEqual(parse("  未选上 (2026-2027-1)-CS0501-01").droppedCodes,["CS0501"]);
+  assert.deepEqual(parse("待筛选\nCS0501").unresolvedCodes,["CS0501"]);
+  assert.deepEqual(parse("已选课程 CS0501 未选上").droppedCodes,["CS0501"]);
+  assert.deepEqual(parse('<li right_jxb_id="CS0501-01"><div>教师</div><div>待筛选</div></li>').unresolvedCodes,["CS0501"]);
+  assert.deepEqual(parse('<li right_jxb_id="CS0501-01"><a href="#">退选</a></li>').matchedCodes,[{code:"CS0501",exactClass:true}]);
+  assert.deepEqual(parse("(2026-2027-2)-CS0501-01 未选上").unresolvedCodes,["CS0501"]);
+  assert.deepEqual(parseLotteryAuditText("CS0501-01",snapshot,[]).unresolvedCodes,["CS0501"]);
+});
+
+test("未定班且未提及的课不会因勾选落选被清空，计划外未中班次不补加", () => {
+  const mixed = {...snapshot, entries:[...snapshot.entries,{code:"AA1234",pickedJxbId:null}]};
+  const result = parseLotteryAuditText("CS0501\n(2026-2027-1)-AI1234-01 未选上\n(2026-2027-1)-EE1234-01 待筛选",mixed,catalog);
+  assert.deepEqual(result.extraCodes,[]);
+  assert.equal(applyParsedAuditToDraft(draft,result,{markMissingAsDropped:true}).items.AA1234,undefined);
+});
+
+test("两学期真实班名和右栏 ID 按目录归属核对，同名和学期矛盾不猜班", () => {
+  for (const termId of ["2026-2027_1","2026-2027_2"]) {
+    const data = JSON.parse(readFileSync(new URL(`../public/catalog/${termId}.json`, import.meta.url)));
+    const lessons = [...parseCatalogRows(data, termId).values()];
+    const groups = Object.groupBy(lessons,l=>l.code);
+    for (const {code,jxbId,jxbmc} of lessons) {
+      const group = groups[code];
+      const plan = {termId,entries:[{code,pickedJxbId:jxbId}]};
+      const parse = text => parseLotteryAuditText(text, plan, group);
+      const foreign = jxbmc.startsWith("(") && !jxbmc.startsWith("("+termId.replace("_","-")+")");
+      const ambiguous = group.filter(c=>c.jxbmc===jxbmc).length > 1;
+      const win = parse(jxbmc+" 已选上");
+      const loss = parse(jxbmc+" 未选上");
+      assert.deepEqual(win.extraCodes,[],jxbmc);
+      if (foreign || ambiguous) assert.deepEqual(win.unresolvedCodes,[code],jxbmc);
+      else assert.deepEqual(win.matchedCodes,[{code,exactClass:true}],jxbmc);
+      assert.deepEqual(foreign ? loss.unresolvedCodes : loss.droppedCodes,[code],jxbmc);
+      const row = status => parse(`<li right_jxb_id="${jxbId}"><span title="${jxbmc}">班次</span>${status}</li>`);
+      assert.deepEqual(row("已选上").matchedCodes,[{code,exactClass:true}],jxbId);
+      assert.deepEqual(row("待筛选").unresolvedCodes,[code],jxbId);
+    }
+  }
+});

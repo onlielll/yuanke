@@ -27,6 +27,12 @@ export function placeholderMatchesWeekScope(block: BlockPlaceholder, scope: Week
   return slotMatchesWeekScope(block.weekMask, scope);
 }
 
+export function visiblePlaceholders(schedule: WatchlistSchedulePayload, onlyPicked: boolean, scope: WeekScope) {
+  return onlyPicked ? [] : (schedule.blockPlaceholders ?? []).filter(block =>
+    placeholderMatchesWeekScope(block, scope) && (!block.codePrefix ||
+      !schedule.entries.some(e => e.pickedJxbId && e.code.startsWith(block.codePrefix))));
+}
+
 /**
  * Pick courses to pass into CompareModal from the timetable inspector:
  * strictly prefer the visible eligible classes (`majorOffered`), keeping their
@@ -332,7 +338,7 @@ export function getConflictingCodesFor(stack: ConflictStack, keepCode: string): 
  * Assign side-by-side columns to overlapping blocks on the same day
  * (e.g. odd-week / even-week classes sharing the same period) so cards never overlap.
  */
-export function layoutDayBlocks(blocks: GridBlock[]): PositionedBlock[] {
+export function layoutDayBlocks<T extends Pick<GridBlock, "code" | "startPeriod" | "endPeriod">>(blocks: T[]) {
   if (blocks.length === 0) return [];
   const sorted = [...blocks].sort((a, b) => {
     if (a.startPeriod !== b.startPeriod) return a.startPeriod - b.startPeriod;
@@ -341,14 +347,14 @@ export function layoutDayBlocks(blocks: GridBlock[]): PositionedBlock[] {
   });
 
   // Group into connected overlap clusters
-  const result: PositionedBlock[] = [];
-  let cluster: GridBlock[] = [];
+  const result: Array<T & { colIndex: number; colCount: number }> = [];
+  let cluster: T[] = [];
   let clusterEnd = -1;
 
   const flushCluster = () => {
     if (cluster.length === 0) return;
     const colEnds: number[] = [];
-    const assigned: Array<{ block: GridBlock; colIndex: number }> = [];
+    const assigned: Array<{ block: T; colIndex: number }> = [];
     for (const blk of cluster) {
       let col = colEnds.findIndex((end) => end < blk.startPeriod);
       if (col === -1) {

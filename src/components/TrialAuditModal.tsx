@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { auditClipboardText } from "@/lib/jwPasteParser";
 import { applyParsedAuditToDraft, parseLotteryAuditText } from "@/lib/trialAuditParser";
 import { api } from "@/lib/tauri";
 import { buildDisambiguatedPlanLabels } from "@/lib/timetable";
@@ -44,9 +45,9 @@ function QuickAudit({
   const [text, setText] = React.useState("");
   const [dropMissing, setDropMissing] = React.useState(false);
   const parsed = React.useMemo(() => parseLotteryAuditText(text, snapshot, lessons), [text, snapshot, lessons]);
-  const { matchedCodes, switchedItems, extraCodes, missingCodes } = parsed;
+  const { matchedCodes, switchedItems, extraCodes, missingCodes, droppedCodes = [] } = parsed;
   const bare = matchedCodes.filter(item => !item.exactClass).map(item => item.code);
-  const recognized = matchedCodes.length + switchedItems.length + extraCodes.length;
+  const recognized = matchedCodes.length + switchedItems.length + extraCodes.length + droppedCodes.length;
 
   return (
     <div className="space-y-2 text-xs">
@@ -64,16 +65,24 @@ function QuickAudit({
             aria-label="已选课号或教学班名称"
             placeholder="直接粘贴教务系统里的已选课号或教学班名称，如 (2026-2027-1)-CS0501-03 或 CS0501"
             value={text}
+            onPaste={e => {
+              const html = e.clipboardData.getData("text/html");
+              if (!/right_jxb_id|data-jxb_id|jxbmc|timetable_con|<tr\b|<li\b/i.test(html)) return;
+              e.preventDefault();
+              const field = e.currentTarget;
+              setText(text.slice(0, field.selectionStart) + auditClipboardText(html) + text.slice(field.selectionEnd));
+              setDropMissing(false);
+            }}
             onChange={e => {
               setText(e.target.value);
               setDropMissing(false);
             }}
           />
           <p role="status">
-            匹配 {matchedCodes.length} 门 / 换班 {switchedItems.length} 门 / 新增 {extraCodes.length} 门 / 文本未提及 {missingCodes.length} 门
+            匹配 {matchedCodes.length} 门 / 换班 {switchedItems.length} 门 / 未选中 {droppedCodes.length} 门 / 新增 {extraCodes.length} 门 / 文本未提及 {missingCodes.length} 门
           </p>
           {parsed.unresolvedCodes && (
-            <p className="text-warn">无法确定班次，请手动核对：{parsed.unresolvedCodes.join("、")}</p>
+            <p className="text-warn">结果待定或班次不明，请手动核对：{parsed.unresolvedCodes.join("、")}</p>
           )}
           {bare.length > 0 && <p className="text-warn">仅匹配课号，请核对班次：{bare.join("、")}</p>}
           {extraCodes.length > 0 && <p className="text-secondary">新增课号：{extraCodes.join("、")}</p>}
@@ -184,7 +193,8 @@ export function TrialAuditModal({
     }
   }, [open, watchlistId]);
 
-  const auditLoaded = snapshotQuery.isSuccess && auditQuery.isSuccess;
+  const termMismatch = snapshotQuery.data && snapshotQuery.data.termId !== schedule?.termId;
+  const auditLoaded = snapshotQuery.isSuccess && auditQuery.isSuccess && !termMismatch;
 
   React.useEffect(() => {
     if (!open || !watchlistId || !auditLoaded) return;
@@ -571,7 +581,8 @@ export function TrialAuditModal({
                   </div>
                 </div>
 
-                {draftAudit && (
+                {termMismatch && <p className="text-warn">留档与当前方案学期不同，请切回原学期核对或重新留档。</p>}
+                {draftAudit && !termMismatch && (
                   <QuickAudit
                     key={snapshot.savedAt}
                     snapshot={snapshot}
@@ -616,7 +627,7 @@ export function TrialAuditModal({
                               <button
                                 key={opt.id}
                                 type="button"
-                                disabled={editDisabled}
+                                disabled={editDisabled || (opt.id === "matched" && !entry.pickedJxbId)}
                                 onClick={() => setCourseStatus(entry.code, opt.id, item?.actualJxbId)}
                                 className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                                   status === opt.id
@@ -723,14 +734,14 @@ export function TrialAuditModal({
                         onChange={(e) => setAddDroppedToRush(e.target.checked)}
                         className="accent-accent"
                       />
-                      同时把「未选中」课程加入抢选清单
+                      同时把「未选中」课程加入抢选清单（已中班次将锁定并标为完成）
                     </label>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="outline" disabled={busy} onClick={handleSaveAuditOnly}>
+                    <Button size="sm" variant="outline" disabled={busy || !auditLoaded} onClick={handleSaveAuditOnly}>
                       仅保存进度
                     </Button>
-                    <Button size="sm" variant="primary" disabled={busy} onClick={handleApplyAudit}>
+                    <Button size="sm" variant="primary" disabled={busy || !auditLoaded} onClick={handleApplyAudit}>
                       <Check className="h-3.5 w-3.5" />
                       应用到当前方案
                     </Button>

@@ -29,6 +29,7 @@ export function SyncTransferModal({
   const [exported, setExported] = React.useState<{
     token: string;
     omittedTimes: boolean;
+    omittedDetails: boolean;
     planCount: number;
     codeCount: number;
     starCount: number;
@@ -145,7 +146,7 @@ export function SyncTransferModal({
         <div className="flex items-start gap-2 rounded-xl border border-ok/25 bg-ok-soft/40 px-3.5 py-2.5 text-xs text-secondary">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
           <span>
-            口令包含方案、选班、已选班次的校准时间和星标。备选班次的校准仅保存在本机。把口令发到另一台设备，粘贴后即可导入。
+            口令包含方案、选班、已选班次的校准时间、抢选清单、推荐班次、板块和星标。已有的本机抢选清单和推荐范围优先保留。备选班次的校准仅保存在本机。把口令发到另一台设备，粘贴后即可导入。
           </span>
         </div>
 
@@ -164,8 +165,11 @@ export function SyncTransferModal({
             )}
           </div>
 
+          {exported?.omittedDetails && (
+            <p className="text-xs text-warn">口令长度有限，本次未包含抢选清单、推荐班次和板块。</p>
+          )}
           {exported?.omittedTimes && (
-            <p className="text-xs text-warn">口令长度有限，本次仅同步方案、选班和星标。请在新设备重新粘贴教务课表校准时间。</p>
+            <p className="text-xs text-warn">口令长度有限，本次未包含校准时间。请在新设备重新粘贴教务课表校准时间。</p>
           )}
           {exportError && <p role="alert" className="text-xs text-bad">{exportError}</p>}
           {exporting ? (

@@ -52,7 +52,6 @@ export function RushListPanel({
   schedule,
   hasJcourseKey = false,
   loadingRatingCode = null,
-  onPickClass,
   onOpenCourse,
   onOpenTeacher,
   onRequestRating,
@@ -60,7 +59,6 @@ export function RushListPanel({
   schedule: WatchlistSchedulePayload;
   hasJcourseKey?: boolean;
   loadingRatingCode?: string | null;
-  onPickClass: (code: string, jxbId: string | null) => Promise<void>;
   onOpenCourse?: (courseId: number) => void;
   onOpenTeacher?: (name: string, teacherId?: number | null) => void;
   onRequestRating?: (code: string, teacherName: string, jxbId: string) => void;
@@ -86,9 +84,12 @@ export function RushListPanel({
     enabled: Boolean(schedule.watchlistId),
   });
 
+  const [pending, setPending] = React.useState<RushPlanState | null>(null);
+  const [savingPicks, setSavingPicks] = React.useState(new Set<string>());
+  const revision = React.useRef(0);
   const rushState: RushPlanState = React.useMemo(
     () =>
-      rushQuery.data ?? {
+      pending ?? rushQuery.data ?? {
         watchlistId: schedule.watchlistId,
         termId: schedule.termId,
         courseOrder: [],
@@ -98,25 +99,35 @@ export function RushListPanel({
         excludedCodes: [],
         updatedAt: "",
       },
-    [rushQuery.data, schedule.watchlistId, schedule.termId]
+    [pending, rushQuery.data, schedule.watchlistId, schedule.termId]
   );
 
   const rushReady = rushQuery.isSuccess && Boolean(rushQuery.data);
 
   const persistRush = React.useCallback(
-    async (next: RushPlanState): Promise<boolean> => {
-      if (!rushReady) return false;
+    async (next: RushPlanState, pickCode?: string) => {
+      if (!rushReady) return;
+      const key = ["rush-plan", schedule.watchlistId, schedule.termId];
+      const current = ++revision.current;
       setSaveError(null);
-      queryClient.setQueryData(["rush-plan", schedule.watchlistId, schedule.termId], next);
+      setPending(next);
+      if (pickCode) setSavingPicks(prev => new Set(prev).add(pickCode));
+      void queryClient.cancelQueries({ queryKey: key });
+      queryClient.setQueryData(key, next);
       try {
-        await api.saveRushPlan({ ...next, updatedAt: new Date().toISOString() });
-        return true;
+        const saved = await api.saveRushPlan(next, pickCode);
+        if (revision.current === current) queryClient.setQueryData(key, saved);
+        if (pickCode) await queryClient.invalidateQueries({ queryKey: ["watchlist-schedule", schedule.watchlistId] });
       } catch (e) {
         setSaveError(extractErrorMessage(e));
-        await queryClient.invalidateQueries({
-          queryKey: ["rush-plan", schedule.watchlistId, schedule.termId],
+        if (revision.current === current) await queryClient.invalidateQueries({ queryKey: key });
+      } finally {
+        if (revision.current === current) setPending(null);
+        if (pickCode) setSavingPicks(prev => {
+          const remaining = new Set(prev);
+          remaining.delete(pickCode);
+          return remaining;
         });
-        return false;
       }
     },
     [rushReady, queryClient, schedule.watchlistId, schedule.termId]
@@ -149,10 +160,10 @@ export function RushListPanel({
   // Smart default: include courses explicitly in courseOrder (e.g. lottery-dropped or manually added)
   // plus any course with >= 2 offered classes, minus explicitly excluded codes.
   const orderedCodes = React.useMemo(() => {
-    const valid = rushState.courseOrder.filter(
+    const seen = new Set(rushState.courseOrder.filter(
       (c) => entryByCode.has(c) && !excludedSet.has(c)
-    );
-    const seen = new Set(valid);
+    ));
+    const valid = [...seen];
     for (const e of schedule.entries) {
       if (seen.has(e.code) || excludedSet.has(e.code)) continue;
       if (e.offeredClasses.length >= 2) {
@@ -203,23 +214,19 @@ export function RushListPanel({
       lockedFirst: boolean,
       explicitlyPromotedFirst = false
     ) => {
-      const saved = await persistRush({
-        ...rushState,
-        courseOrder: orderedCodes,
-        classRanks: { ...rushState.classRanks, [code]: nextIds },
-      });
-      if (!saved) return;
       const sync = computeFirstChoicePickSync(
         prevPickedJxbId,
         nextIds,
         lockedFirst,
         explicitlyPromotedFirst
       );
-      if (sync.shouldUpdatePick) {
-        await onPickClass(code, sync.nextPickJxbId);
-      }
+      await persistRush({
+        ...rushState,
+        courseOrder: orderedCodes,
+        classRanks: { ...rushState.classRanks, [code]: nextIds },
+      }, sync.shouldUpdatePick ? code : undefined);
     },
-    [persistRush, rushState, orderedCodes, onPickClass]
+    [persistRush, rushState, orderedCodes]
   );
 
   const handleCopy = async (code: string) => {
@@ -254,6 +261,7 @@ export function RushListPanel({
       ...rushState,
       courseOrder: nextOrder,
       excludedCodes: nextExcluded,
+      lockedCodes: rushState.lockedCodes.filter((c) => c !== code),
       doneCodes: rushState.doneCodes.filter((c) => c !== code),
     });
   };
@@ -330,6 +338,7 @@ export function RushListPanel({
       return idx;
     };
 
+    const startRevision = revision.current;
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerId) return;
       const dy = ev.clientY - startY;
@@ -373,7 +382,7 @@ export function RushListPanel({
       const current = dragRef.current;
       dragRef.current = null;
       setDrag(null);
-      if (cancelled || !activated || !current) return;
+      if (cancelled || !activated || !current || revision.current !== startRevision) return;
       const finalOverIdx =
         typeof endClientY === "number"
           ? computeOverIdx(endClientY - startY)
@@ -683,6 +692,7 @@ export function RushListPanel({
               {/* Tactile Draggable Ranked Classes (#1 First Choice synced 1:1 with Timetable) */}
               {ranked.length > 0 ? (
                 <ol
+                  inert={savingPicks.has(code)}
                   ref={(el) => {
                     if (el) listRefs.current.set(code, el);
                     else listRefs.current.delete(code);
@@ -958,7 +968,7 @@ export function RushListPanel({
                 </div>
               )}
 
-              {addable.length > 0 && (
+              {addable.length > 0 && !savingPicks.has(code) && (
                 <div className="mt-2">
                   {addingBackupFor === code ? (
                     <div className="max-h-44 overflow-y-auto overscroll-contain divide-y divide-border rounded-lg border border-border bg-surface p-1">
