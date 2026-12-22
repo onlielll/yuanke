@@ -3,7 +3,17 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parseCatalogRows } from "../src/lib/catalogParser.ts";
 import { exportMenuPosition } from "../src/lib/exportMenuPosition.ts";
-import { buildScheduleGridBlocks, focusForBlock } from "../src/lib/timetable.ts";
+import { buildScheduleGridBlocks, focusForBlock, layoutDayItems } from "../src/lib/timetable.ts";
+import { imageBlocks } from "../src/lib/timetableImageExport.ts";
+import { timePattern } from "../src/lib/scheduleEngine.ts";
+import {
+  dismissPreviewPatterns,
+  pruneDismissedPreviewPatterns,
+  readDismissedPreviewPatterns,
+  resetDismissedPreviewMemoryForTests,
+  restorePreviewPatterns,
+  subscribeDismissedPreviewPatterns,
+} from "../src/lib/dismissedPreviewPatterns.ts";
 
 const term = "2026-2027_1";
 const entry = (code, lessons, picked = false, conflictsWith = []) => ({
@@ -54,6 +64,148 @@ test("点击备选时段定位班次并保留聚焦，再点主课卡才取消",
   assert.equal(alt.hasConflict, true);
   assert.deepEqual(focusForBlock(main.code, alt), { activeCode: main.code, candidateJxbId: "周二班" });
   assert.equal(focusForBlock(main.code, main).activeCode, null);
+});
+
+test("隐藏冲突备选时段只移除该时段并重算选项编号，悬停时仍可实时预览", () => {
+  const l1 = lesson("周一班", 1);
+  const l2 = lesson("周二班", 2);
+  const l3 = lesson("周三班", 3);
+  const schedule = {
+    entries: [
+      entry("PHY1224H", [l1, l2, l3]),
+      entry("B", [lesson("已选", 2)], true),
+    ],
+  };
+  const p2 = timePattern({ lesson: l2 });
+  const p3 = timePattern({ lesson: l3 });
+
+  const afterOne = buildScheduleGridBlocks(schedule, null, {
+    dismissedPatterns: { PHY1224H: [p2] },
+  });
+  const phyAfterOne = afterOne.filter((b) => b.code === "PHY1224H");
+  assert.equal(phyAfterOne.length, 2);
+  assert.ok(phyAfterOne.every((b) => b.candidateJxbId !== "周二班"));
+  assert.deepEqual(
+    phyAfterOne.map((b) => [b.optionIndex, b.optionCount]),
+    [[1, 2], [2, 2]]
+  );
+
+  // Dismissing a second pattern leaves 1 visible option with no redundant 1/1 badge,
+  // while keeping previewKind="persistent" so 3-course slots still collapse into a ConflictStack.
+  const afterTwo = buildScheduleGridBlocks(schedule, null, {
+    dismissedPatterns: { PHY1224H: [p2, p3] },
+  });
+  const phyAfterTwo = afterTwo.filter((b) => b.code === "PHY1224H");
+  assert.equal(phyAfterTwo.length, 1);
+  assert.equal(phyAfterTwo[0].previewKind, "persistent");
+  assert.equal(phyAfterTwo[0].optionCount, undefined);
+  assert.equal(phyAfterTwo[0].optionIndex, undefined);
+
+  const threeCourseSchedule = {
+    entries: [
+      entry("PHY1224H", [l1, l2]),
+      entry("A", [lesson("a1", 1)], true),
+      entry("C", [lesson("c1", 1)], true),
+    ],
+  };
+  const stackedBlocks = buildScheduleGridBlocks(threeCourseSchedule, null, {
+    dismissedPatterns: { PHY1224H: [p2] },
+  });
+  const day1Items = layoutDayItems(stackedBlocks.filter((b) => b.day === 1));
+  assert.equal(day1Items.length, 1);
+  assert.equal(day1Items[0].kind, "stack");
+
+  // Hovering a dismissed class while focused still shows its transient preview with previewKind="hover"
+  const hovered = buildScheduleGridBlocks(schedule, "PHY1224H", {
+    hoveredJxbId: "周二班",
+    dismissedPatterns: { PHY1224H: [p2] },
+  });
+  const hoveredAlt = hovered.find((b) => b.code === "PHY1224H" && b.candidateJxbId === "周二班");
+  assert.ok(hoveredAlt);
+  assert.equal(hoveredAlt.previewKind, "hover");
+  assert.equal(hoveredAlt.hasConflict, true);
+});
+
+test("dismissedPreviewPatterns 学期隔离、异常存储降级、自动清理与 PNG 导出一致", () => {
+  resetDismissedPreviewMemoryForTests();
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    const l1 = lesson("周一班", 1);
+    const l2 = lesson("周二班", 2);
+    const p1 = timePattern({ lesson: l1 });
+    const p2 = timePattern({ lesson: l2 });
+
+    dismissPreviewPatterns("plan-1", "2026-2027_2", "PHY1224H", [p2]);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_2"), { PHY1224H: [p2] });
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_1"), {});
+
+    // PNG export honors dismissed preview patterns for the matching term
+    const schedule = {
+      watchlistId: "plan-1",
+      termId: "2026-2027_2",
+      entries: [entry("PHY1224H", [l1, l2])],
+    };
+    const pngBlocks = imageBlocks(schedule, false, "all");
+    assert.equal(pngBlocks.length, 1);
+    assert.equal(pngBlocks[0].day, 1);
+
+    // Unsynced catalog preserves valid dismissals for existing unpicked courses
+    dismissPreviewPatterns("plan-1", "2026-2027_2", "PHY1224H", [p2]);
+    pruneDismissedPreviewPatterns("plan-1", "2026-2027_2", [entry("PHY1224H", [])], "", false);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_2"), { PHY1224H: [p2] });
+
+    // Pruning drops stale pattern keys (no longer offered) and picked/removed courses
+    dismissPreviewPatterns("plan-1", "2026-2027_2", "PHY1224H", ["stale-pattern"]);
+    pruneDismissedPreviewPatterns("plan-1", "2026-2027_2", [entry("PHY1224H", [l1, l2])]);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_2"), { PHY1224H: [p2] });
+
+    pruneDismissedPreviewPatterns("plan-1", "2026-2027_2", [
+      { ...entry("PHY1224H", [l1, l2], true), pickedJxbId: "周一班" },
+    ]);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_2"), {});
+
+    // Simulated QuotaExceededError on second write keeps in-memory state ahead of stale storage
+    dismissPreviewPatterns("plan-q", "2026-2027_2", "PHY1224H", [p1]);
+    let failWrites = true;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        store.set(k, String(v));
+      },
+      removeItem: (k) => store.delete(k),
+    };
+    dismissPreviewPatterns("plan-q", "2026-2027_2", "PHY1224H", [p2]);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-q", "2026-2027_2"), { PHY1224H: [p1, p2] });
+    failWrites = false;
+    restorePreviewPatterns("plan-q", "2026-2027_2", "PHY1224H");
+    assert.deepEqual(readDismissedPreviewPatterns("plan-q", "2026-2027_2"), {});
+
+    dismissPreviewPatterns("plan-1", "2026-2027_2", "PHY1224H", [p1]);
+    restorePreviewPatterns("plan-1", "2026-2027_2", "PHY1224H");
+    assert.deepEqual(readDismissedPreviewPatterns("plan-1", "2026-2027_2"), {});
+
+    // Blocked localStorage getter & quota failure fall back to in-memory state and still notify
+    let notified = 0;
+    const unsub = subscribeDismissedPreviewPatterns(() => { notified++; });
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() { throw new Error("SecurityError"); },
+    });
+    dismissPreviewPatterns("plan-2", "2026-2027_2", "PHY1224H", [p2]);
+    assert.equal(notified, 1);
+    assert.deepEqual(readDismissedPreviewPatterns("plan-2", "2026-2027_2"), { PHY1224H: [p2] });
+    assert.equal(imageBlocks({ ...schedule, watchlistId: "plan-2" }, false, "all").length, 1);
+    unsub();
+  } finally {
+    resetDismissedPreviewMemoryForTests();
+    delete globalThis.localStorage;
+  }
 });
 
 test("导出菜单留出 12px 边距，在 768 平板避开侧栏，靠近底部时向上展开", () => {

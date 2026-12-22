@@ -1,11 +1,21 @@
 import { DAYS, PERIOD_TIMES, buildScheduleGridBlocks, visiblePlaceholders, layoutDayBlocks, parityBadge, weekScopeLabel, weekScopeMask, type WeekScope, type GridBlock } from "./timetable.ts";
+import { readDismissedPreviewPatterns } from "./dismissedPreviewPatterns.ts";
 import type { ScheduleCourseEntry, WatchlistSchedulePayload } from "@/types/ipc";
 
 type ImageBlock = Pick<GridBlock, "code" | "courseName" | "day" | "startPeriod" | "endPeriod" |
   "location" | "weekMask" | "isPicked" | "pickedTeacher" | "hasConflict">;
 
-export function imageBlocks(schedule: WatchlistSchedulePayload, onlyPicked: boolean, weekScope: WeekScope): ImageBlock[] {
-  const blocks: ImageBlock[] = buildScheduleGridBlocks(schedule, undefined, { onlyPicked, weekScope });
+export function imageBlocks(
+  schedule: WatchlistSchedulePayload,
+  onlyPicked: boolean,
+  weekScope: WeekScope,
+  dismissedPatterns = readDismissedPreviewPatterns(schedule.watchlistId, schedule.termId)
+): ImageBlock[] {
+  const blocks: ImageBlock[] = buildScheduleGridBlocks(schedule, undefined, {
+    onlyPicked,
+    weekScope,
+    dismissedPatterns,
+  });
   for (const block of visiblePlaceholders(schedule, onlyPicked, weekScope)) {
     blocks.push({
       ...block, code: block.codePrefix || block.id, courseName: block.title, location: "待选板块",

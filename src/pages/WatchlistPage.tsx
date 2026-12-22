@@ -30,6 +30,7 @@ import {
 import { api, isTauriRuntime } from "@/lib/tauri";
 import type { WeekScope } from "@/lib/timetable";
 import { computeReviewOverlapGroups } from "@/lib/planReview";
+import { pruneDismissedPreviewPatterns } from "@/lib/dismissedPreviewPatterns";
 import { isUnrecognizedCourse } from "@/lib/scheduleEngine";
 import { jwImportNotice, withRatingResult, type JwImportNotice } from "@/lib/jwPasteParser";
 import { ratingRecoveryKey, type useWatchlistSchedule } from "@/lib/watchlistQueries";
@@ -270,6 +271,17 @@ export function WatchlistPage({
     () => (schedule ? computeReviewOverlapGroups(schedule) : []),
     [schedule]
   );
+
+  React.useEffect(() => {
+    if (!schedule?.watchlistId) return;
+    pruneDismissedPreviewPatterns(
+      schedule.watchlistId,
+      schedule.termId,
+      schedule.entries,
+      schedule.groupName,
+      schedule.catalogSynced
+    );
+  }, [schedule]);
 
   React.useEffect(() => {
     if (!pendingAutoReviewTarget || !schedule) return;

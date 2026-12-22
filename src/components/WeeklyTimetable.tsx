@@ -1,4 +1,11 @@
 import { removeLessonTimeOverride } from "@/lib/lessonTimeOverrides";
+import {
+  dismissPreviewPatterns,
+  pruneDismissedPreviewPatterns,
+  readDismissedPreviewPatterns,
+  restorePreviewPatterns,
+  subscribeDismissedPreviewPatterns,
+} from "@/lib/dismissedPreviewPatterns";
 import type { BlockPlaceholder } from "@/types/ipc";
 import React from "react";
 import { createPortal } from "react-dom";
@@ -48,7 +55,7 @@ import {
   type RemovedCourseSnapshot,
 } from "@/components/OverlapGuideInspector";
 import { cn } from "@/lib/utils";
-import { effectiveConflictsForClass, isUnrecognizedCourse, timePattern } from "@/lib/scheduleEngine";
+import { effectiveConflictsForClass, isUnrecognizedCourse, ownMajorClasses, timePattern } from "@/lib/scheduleEngine";
 import { LOW_REVIEW_THRESHOLD } from "@/lib/teacherReference";
 import type {
   CourseItem,
@@ -258,21 +265,73 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
     );
   };
 
+  const [dismissedVersion, setDismissedVersion] = React.useState(0);
+  React.useEffect(() => subscribeDismissedPreviewPatterns(() => setDismissedVersion((v) => v + 1)), []);
+  React.useEffect(() => {
+    if (!schedule.watchlistId) return;
+    pruneDismissedPreviewPatterns(
+      schedule.watchlistId,
+      schedule.termId,
+      schedule.entries,
+      schedule.groupName,
+      schedule.catalogSynced
+    );
+  }, [schedule.watchlistId, schedule.termId, schedule.entries, schedule.groupName, schedule.catalogSynced]);
+  const dismissedPatterns = React.useMemo(
+    () => readDismissedPreviewPatterns(schedule.watchlistId, schedule.termId),
+    [schedule.watchlistId, schedule.termId, dismissedVersion]
+  );
+
+  const handleDismissPatterns = React.useCallback(
+    (code: string, patterns: readonly string[]) => {
+      if (!schedule.watchlistId || patterns.length === 0) return;
+      dismissPreviewPatterns(schedule.watchlistId, schedule.termId, code, patterns);
+      const patternSet = new Set(patterns);
+      setHoveredTarget((cur) => (cur && cur.code === code ? null : cur));
+      setFocus((prev) => {
+        if (prev.activeCode !== code || !prev.candidateJxbId) return prev;
+        const entry = schedule.entries.find((e) => e.code === code);
+        const focusedCls = entry?.offeredClasses.find((c) => c.lesson.jxbId === prev.candidateJxbId);
+        if (!focusedCls || patternSet.has(timePattern(focusedCls))) {
+          return { activeCode: code };
+        }
+        return prev;
+      });
+    },
+    [schedule.watchlistId, schedule.termId, schedule.entries]
+  );
+
+  const handleRestorePatterns = React.useCallback(
+    (code?: string) => {
+      if (!schedule.watchlistId) return;
+      restorePreviewPatterns(schedule.watchlistId, schedule.termId, code);
+    },
+    [schedule.watchlistId, schedule.termId]
+  );
+
   const { gridBlocks, flexibleEntries, visibleDays, dayItemsByDay, stacksById } = React.useMemo(() => {
     const gridBlocks = buildScheduleGridBlocks(schedule, activeCode, {
       onlyPicked,
       hoveredJxbId: hoveredCardJxbId,
       weekScope,
+      dismissedPatterns,
     });
-    // Derive pending/unplaced shelf membership from the unfocused placement state so clicking
-    // a 4+ slot course to preview never makes the amber shelf or header pill vanish mid-preview.
+    // Derive pending/unplaced shelf membership from full-term, unhovered placement state so clicking
+    // a 4+ slot course or switching weekScope/hover never makes the amber shelf flicker.
+    const targetGroup = schedule.groupName?.trim() || "";
     const flexibleEntries = onlyPicked
       ? []
       : schedule.entries.filter((entry) => {
           const picked = entry.offeredClasses.find((c) => c.picked);
           if (picked) return picked.lesson.timeSlots.length === 0;
-          const { patternCount } = countCourseTimePatterns(entry, schedule.groupName);
-          return patternCount === 0 || patternCount >= 4;
+          const candidates = ownMajorClasses(entry, targetGroup, true);
+          const allPatterns = new Set(candidates.map(timePattern));
+          if (allPatterns.size === 0 || allPatterns.size >= 4) return true;
+          if (allPatterns.size >= 2) {
+            const dismissed = new Set(dismissedPatterns[entry.code] ?? []);
+            return [...allPatterns].every((p) => dismissed.has(p));
+          }
+          return false;
         });
     const visibleDays = Math.min(7, Math.max(5, ...placeholders.map(b => b.day), gridBlocks.reduce((max, block) => Math.max(max, block.day), 5)));
     const dayItemsByDay = new Map<number, DayRenderItem[]>();
@@ -291,7 +350,34 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
       dayItemsByDay,
       stacksById,
     };
-  }, [schedule, activeCode, onlyPicked, hoveredCardJxbId, placeholders, weekScope]);
+  }, [schedule, activeCode, onlyPicked, hoveredCardJxbId, placeholders, weekScope, dismissedPatterns]);
+
+  const activeDismissedPatterns = React.useMemo(() => {
+    if (!activeEntry || activeEntry.pickedJxbId) return [];
+    const stored = dismissedPatterns[activeEntry.code];
+    if (!stored || stored.length === 0) return [];
+    const candidates = ownMajorClasses(activeEntry, schedule.groupName?.trim() || "", true);
+    const eligible = new Set(candidates.map(timePattern));
+    if (eligible.size < 2) return [];
+    return stored.filter((p) => eligible.has(p));
+  }, [activeEntry, dismissedPatterns, schedule.groupName]);
+
+  const activeConflictingPreviewPatterns = React.useMemo(() => {
+    if (onlyPicked || !activeEntry || activeEntry.pickedJxbId) return [];
+    const set = new Set<string>();
+    for (const b of gridBlocks) {
+      if (
+        b.code === activeEntry.code &&
+        b.slotMode === "multi_preview" &&
+        b.previewKind !== "hover" &&
+        b.hasConflict &&
+        b.patternKey
+      ) {
+        set.add(b.patternKey);
+      }
+    }
+    return Array.from(set);
+  }, [onlyPicked, activeEntry, gridBlocks]);
 
   React.useEffect(() => {
     setHoveredTarget(null);
@@ -515,13 +601,16 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                 const score = picked ? picked.matchedCourse?.rating.score : entry.bestOfferedScore;
                 const count = picked ? picked.matchedCourse?.rating.count ?? 0 : entry.totalReviews;
                 const { patternCount, classCount } = countCourseTimePatterns(entry, schedule.groupName);
+                const hiddenPreviewCount = dismissedPatterns[entry.code]?.length ?? 0;
                 const slotLabel = entry.offeredClasses.some(c => c.picked && !c.lesson.timeSlots.length)
                   ? "已选班次时间待定"
-                  : patternCount > 0
-                    ? `${patternCount} 个可选时段`
-                    : classCount > 0
-                      ? "时间待定"
-                      : null;
+                  : patternCount >= 2 && patternCount <= 3 && hiddenPreviewCount > 0
+                    ? "已隐藏全部备选 · 点此选班或恢复"
+                    : patternCount > 0
+                      ? `${patternCount} 个可选时段`
+                      : classCount > 0
+                        ? "时间待定"
+                        : null;
                 return (
                   <button
                     key={entry.code}
@@ -1331,23 +1420,41 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                                     : "opacity-35")
                             )}
                           >
-                            <button
-                              type="button"
-                              title="移出当前课表"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (activeCode === block.code) setActiveCode(null);
-                                onRemoveCode(block.code);
-                              }}
-                              className={cn(
-                                "hidden group-hover:flex group-focus-within:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
-                                isSolid
-                                  ? "bg-black/20 text-white hover:bg-black/35"
-                                  : "bg-surface/90 text-muted hover:text-bad"
+                            {block.previewKind !== "hover" &&
+                              (block.slotMode !== "multi_preview" || Boolean(block.patternKey)) && (
+                                <button
+                                  type="button"
+                                  title={
+                                    block.slotMode === "multi_preview"
+                                      ? "仅隐藏此备选时段（选班面板可恢复）"
+                                      : "移出当前课表"
+                                  }
+                                  aria-label={
+                                    block.slotMode === "multi_preview"
+                                      ? `隐藏${block.courseName}此备选时段`
+                                      : `移出${block.courseName}`
+                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (block.slotMode === "multi_preview") {
+                                      if (block.patternKey) {
+                                        handleDismissPatterns(block.code, [block.patternKey]);
+                                      }
+                                      return;
+                                    }
+                                    if (activeCode === block.code) setActiveCode(null);
+                                    onRemoveCode(block.code);
+                                  }}
+                                  className={cn(
+                                    "hidden group-hover:flex group-focus-within:flex absolute right-1 top-1 h-4 w-4 items-center justify-center rounded-full transition-colors cursor-pointer",
+                                    isSolid
+                                      ? "bg-black/20 text-white hover:bg-black/35"
+                                      : "bg-surface/90 text-muted hover:text-bad"
+                                  )}
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
                               )}
-                            >
-                              <X className="h-2.5 w-2.5" />
-                            </button>
                             <div className="min-w-0 pr-2">
                               {stackBadges ? (
                                 <>
@@ -1477,6 +1584,10 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               canIdentifyCodes={canIdentifyCodes}
               groupName={schedule.groupName}
               busyJxb={busyJxb}
+              conflictingPreviewPatterns={activeConflictingPreviewPatterns}
+              dismissedPatterns={activeDismissedPatterns}
+              onDismissPatterns={(patterns) => handleDismissPatterns(activeEntry.code, patterns)}
+              onRestorePatterns={() => handleRestorePatterns(activeEntry.code)}
               onClose={() => setActiveCode(null)}
               onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
               onToggleStar={onToggleStar}
@@ -1516,6 +1627,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
               onClose={() => setActiveStackId(null)}
               onInspectCourse={(code) => setActiveCode(code)}
               onKeepOnly={handleKeepOnlyFromStack}
+              onDismissPatterns={handleDismissPatterns}
               onRemoveOne={onRemoveCode}
             />
           </div>
@@ -1563,6 +1675,10 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                   canIdentifyCodes={canIdentifyCodes}
                   groupName={schedule.groupName}
                   busyJxb={busyJxb}
+                  conflictingPreviewPatterns={activeConflictingPreviewPatterns}
+                  dismissedPatterns={activeDismissedPatterns}
+                  onDismissPatterns={(patterns) => handleDismissPatterns(activeEntry.code, patterns)}
+                  onRestorePatterns={() => handleRestorePatterns(activeEntry.code)}
                   onClose={() => setActiveCode(null)}
                   onPick={(jxbId) => handlePick(activeEntry.code, jxbId)}
                   onToggleStar={onToggleStar}
@@ -1586,6 +1702,7 @@ export const WeeklyTimetable = React.memo(function WeeklyTimetable({
                   onClose={() => setActiveStackId(null)}
                   onInspectCourse={(code) => setActiveCode(code)}
                   onKeepOnly={handleKeepOnlyFromStack}
+                  onDismissPatterns={handleDismissPatterns}
                   onRemoveOne={onRemoveCode}
                 />
               ) : guideActive ? (
@@ -1621,6 +1738,7 @@ function ConflictStackInspector({
   onClose,
   onInspectCourse,
   onKeepOnly,
+  onDismissPatterns,
   onRemoveOne,
 }: {
   inSheet?: boolean;
@@ -1630,6 +1748,7 @@ function ConflictStackInspector({
   onClose: () => void;
   onInspectCourse: (code: string) => void;
   onKeepOnly: (keepCode: string, removeCodes: string[]) => Promise<void>;
+  onDismissPatterns?: (code: string, patterns: readonly string[]) => void;
   onRemoveOne: (code: string) => Promise<void>;
 }) {
   const uniqueBlocks = React.useMemo(() => {
@@ -1683,6 +1802,13 @@ function ConflictStackInspector({
         {uniqueBlocks.map((b) => {
           const cIdx = colors.get(b.code) ?? 0;
           const conflictingOthers = getConflictingCodesFor(stack, b.code);
+          const previewPatterns = [
+            ...new Set(
+              stack.rawBlocks
+                .filter((rb) => rb.code === b.code && rb.slotMode === "multi_preview" && rb.patternKey)
+                .map((rb) => rb.patternKey!)
+            ),
+          ];
           return (
             <div key={b.code} className="px-4 py-3 space-y-2">
               <div className="flex items-start justify-between gap-2">
@@ -1729,6 +1855,21 @@ function ConflictStackInspector({
                 >
                   选班 / 详情
                 </Button>
+                {previewPatterns.length > 0 && onDismissPatterns && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => onDismissPatterns(b.code, previewPatterns)}
+                    title={
+                      previewPatterns.length > 1
+                        ? `仅从课表隐藏该课在此处重叠的 ${previewPatterns.length} 个备选时段，不移除整门课`
+                        : "仅从课表隐藏该冲突备选时段，不移除整门课"
+                    }
+                  >
+                    {previewPatterns.length > 1 ? `隐藏 ${previewPatterns.length} 个备选` : "隐藏此时段"}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -1757,6 +1898,10 @@ function CourseSlotInspector({
   canIdentifyCodes,
   groupName,
   busyJxb,
+  conflictingPreviewPatterns = [],
+  dismissedPatterns = [],
+  onDismissPatterns,
+  onRestorePatterns,
   onClose,
   onPick,
   onToggleStar,
@@ -1777,6 +1922,10 @@ function CourseSlotInspector({
   canIdentifyCodes: boolean;
   groupName: string;
   busyJxb: string | null;
+  conflictingPreviewPatterns?: readonly string[];
+  dismissedPatterns?: readonly string[];
+  onDismissPatterns?: (patterns: readonly string[]) => void;
+  onRestorePatterns?: () => void;
   onClose: () => void;
   onPick: (jxbId: string | null) => void;
   onToggleStar: (courseId: number) => Promise<void>;
@@ -1913,6 +2062,13 @@ function CourseSlotInspector({
   const comparableCourses = React.useMemo(
     () => selectComparableCourses(entry, majorOffered, otherOffered, showOtherGroups),
     [entry, majorOffered, otherOffered, showOtherGroups]
+  );
+
+  const canDismissFocusedPattern = Boolean(
+    !entry.pickedJxbId &&
+      focusedPattern &&
+      countCourseTimePatterns(entry, groupName).patternCount >= 2 &&
+      !dismissedPatterns.includes(focusedPattern)
   );
 
   const communityCategories = React.useMemo(() => {
@@ -2087,6 +2243,43 @@ function CourseSlotInspector({
           </Button>
         </div>
       </div>
+      {!entry.pickedJxbId &&
+        (conflictingPreviewPatterns.length > 0 || canDismissFocusedPattern || dismissedPatterns.length > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-subtle/20 px-4 py-1.5 text-[11px] text-secondary">
+            <div className="flex flex-wrap items-center gap-2">
+              {conflictingPreviewPatterns.length > 0 && onDismissPatterns && (
+                <button
+                  type="button"
+                  onClick={() => onDismissPatterns(conflictingPreviewPatterns)}
+                  className="font-medium text-accent hover:underline cursor-pointer"
+                >
+                  隐藏课表冲突备选（{conflictingPreviewPatterns.length}）
+                </button>
+              )}
+              {canDismissFocusedPattern && focusedPattern && onDismissPatterns && (
+                <button
+                  type="button"
+                  onClick={() => onDismissPatterns([focusedPattern])}
+                  className="font-medium text-secondary hover:text-accent hover:underline cursor-pointer"
+                >
+                  隐藏所选时段
+                </button>
+              )}
+              {dismissedPatterns.length > 0 && (
+                <span className="text-muted">已隐藏 {dismissedPatterns.length} 个备选时段</span>
+              )}
+            </div>
+            {dismissedPatterns.length > 0 && onRestorePatterns && (
+              <button
+                type="button"
+                onClick={onRestorePatterns}
+                className="font-medium text-secondary hover:text-accent hover:underline cursor-pointer"
+              >
+                恢复显示
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Offered teachers list */}
       <div

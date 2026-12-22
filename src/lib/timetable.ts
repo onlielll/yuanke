@@ -107,6 +107,7 @@ export interface GridBlock {
   totalReviews: number;
   isPicked: boolean;
   slotMode: "picked" | "fixed" | "multi_preview";
+  previewKind?: "persistent" | "focused" | "hover";
   patternCount?: number;
   optionIndex?: number;
   optionCount?: number;
@@ -281,7 +282,9 @@ function isPreview(block: GridBlock) {
 }
 
 function isTransientPreview(block: GridBlock) {
-  return block.optionCount == null && isPreview(block);
+  if (!isPreview(block)) return false;
+  if (block.previewKind) return block.previewKind !== "persistent";
+  return block.optionCount == null;
 }
 
 /**
@@ -529,7 +532,12 @@ export function countCourseTimePatterns(
 export function buildScheduleGridBlocks(
   schedule: WatchlistSchedulePayload,
   activeCode?: string | null,
-  options?: { onlyPicked?: boolean; hoveredJxbId?: string | null; weekScope?: WeekScope }
+  options?: {
+    onlyPicked?: boolean;
+    hoveredJxbId?: string | null;
+    weekScope?: WeekScope;
+    dismissedPatterns?: Readonly<Record<string, readonly string[]>>;
+  }
 ): GridBlock[] {
   const blocks: GridBlock[] = [];
   // Preserve full-term pattern identities and major restrictions for the inspector.
@@ -592,6 +600,7 @@ export function buildScheduleGridBlocks(
             totalReviews: hoveredCls.matchedCourse?.rating.count ?? 0,
             isPicked: false,
             slotMode: "multi_preview",
+            previewKind: "hover",
             isAlternative: true,
             candidateJxbId: hoveredCls.lesson.jxbId,
             patternKey: timePattern(hoveredCls),
@@ -649,6 +658,7 @@ export function buildScheduleGridBlocks(
               totalReviews: hoveredCls.matchedCourse?.rating.count ?? 0,
               isPicked: false,
               slotMode: "multi_preview",
+              previewKind: "hover",
               isAlternative: true,
               candidateJxbId: hoveredCls.lesson.jxbId,
               patternKey: timePattern(hoveredCls),
@@ -684,21 +694,28 @@ export function buildScheduleGridBlocks(
       return b.count - a.count;
     });
     const seen = new Set<string>();
+    const dismissedSet = new Set(options?.dismissedPatterns?.[item.entry.code] ?? []);
     const hoveredId = options?.hoveredJxbId ?? null;
     if (hoveredId) {
       const hoveredIdx = ranked.findIndex(r => r.cls.lesson.jxbId === hoveredId);
-      if (hoveredIdx > 0) {
+      if (hoveredIdx > 0 && !dismissedSet.has(timePattern(ranked[hoveredIdx].cls))) {
         const [hoveredItem] = ranked.splice(hoveredIdx, 1);
         // Keep hovered class inside the preview set (for 4+ pattern courses, always render it even if beyond the first 7 patterns)
         if (item.patternCount >= 4) ranked.unshift(hoveredItem);
         else ranked.splice(hoveredIdx, 0, hoveredItem);
       }
     }
+    const selected: Array<{ candidate: OfferedClassView; slots: TimeSlot[]; key: string }> = [];
     for (const { cls: candidate, slots } of ranked) {
       const key = timePattern(candidate);
-      if (seen.has(key)) continue;
+      if (dismissedSet.has(key) || seen.has(key)) continue;
       seen.add(key);
-      const isAlternative = seen.size > 1;
+      selected.push({ candidate, slots, key });
+      if (selected.length === 7) break;
+    }
+    for (let idx = 0; idx < selected.length; idx++) {
+      const { candidate, slots, key } = selected[idx];
+      const isAlternative = idx > 0;
       const teacher = candidate.lesson.mainTeacher || candidate.lesson.teachers;
       const label = isAlternative ? "备选时段" : `${item.candidates.length} 个班次可选`;
       pushMergedBlocks(blocks, {
@@ -710,15 +727,17 @@ export function buildScheduleGridBlocks(
         totalReviews: candidate.matchedCourse?.rating.count ?? 0,
         isPicked: false,
         slotMode: "multi_preview",
+        previewKind: item.patternCount <= 3 ? "persistent" : "focused",
         patternCount: item.patternCount,
-        ...(item.patternCount <= 3 ? { optionCount: item.patternCount, optionIndex: seen.size } : {}),
+        ...(item.patternCount <= 3 && selected.length > 1
+          ? { optionCount: selected.length, optionIndex: idx + 1 }
+          : {}),
         isAlternative,
         candidateJxbId: candidate.lesson.jxbId,
         patternKey: key,
         hasConflict: false,
         entry: item.entry,
       }, slots, `${item.entry.code}-preview-${candidate.lesson.jxbId}`);
-      if (seen.size === 7) break;
     }
     // If user hovers an other-college class (outside own-major candidates) or a class beyond the 7-pattern cap
     // while inspecting this multi-pattern course, append its transient live preview block too.
@@ -737,6 +756,7 @@ export function buildScheduleGridBlocks(
           totalReviews: hoveredCls.matchedCourse?.rating.count ?? 0,
           isPicked: false,
           slotMode: "multi_preview",
+          previewKind: "hover",
           patternCount: item.patternCount,
           isAlternative: true,
           candidateJxbId: hoveredCls.lesson.jxbId,
