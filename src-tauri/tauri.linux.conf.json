@@ -1,0 +1,6 @@
+{
+  "productName": "YuanKe",
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"]
+  }
+}

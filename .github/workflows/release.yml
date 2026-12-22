@@ -1,16 +1,25 @@
-name: Release YuanKe (macOS & Windows)
+name: Release YuanKe (macOS, Windows & Linux)
 
 on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "src-tauri/tauri*.conf.json"
+      - "src-tauri/Cargo.*"
+      - "pnpm-lock.yaml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-tauri:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
     outputs:
       release-id: ${{ steps.release.outputs.releaseId }}
     strategy:
@@ -25,40 +34,65 @@ jobs:
             args: "--target x86_64-apple-darwin"
           - platform: windows-latest
             args: ""
+          - platform: ubuntu-24.04
+            container: &linux-container ubuntu:22.04
+            args: "--target x86_64-unknown-linux-gnu"
 
     runs-on: ${{ matrix.platform }}
+    container: ${{ matrix.container || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - &install-linux-dependencies
+        name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl file git pkg-config patchelf wget \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
 
-      - uses: pnpm/action-setup@v4
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - &setup-pnpm
+        uses: pnpm/action-setup@v4
         with:
           version: 9
 
-      - uses: actions/setup-node@v4
+      - &setup-node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: "pnpm"
 
-      - name: Install Rust stable
+      - &setup-rust
+        name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-      - name: Rust cache
+      - &rust-cache
+        name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
 
-      - name: Install frontend dependencies
+      - &install-frontend
+        name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Rust unit tests
+      - &rust-tests
+        name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build and release Tauri bundles
         id: release
         uses: tauri-apps/tauri-action@v0
         env:
+          # linuxdeploy runs as an AppImage and CI containers do not expose FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
@@ -70,6 +104,8 @@ jobs:
             - **macOS (Apple Silicon / M1–M4)**：`*aarch64.dmg`
             - **macOS (Intel)**：`*x64.dmg`
             - **Windows (x64)**：`*x64-setup.exe`
+            - **Linux (x86_64)**：Ubuntu / Debian 下载 `.deb`，Fedora 下载 `.rpm`，也可使用 `.AppImage`。
+              需要 glibc 2.35 或更新版本及 X11 / Wayland 桌面环境。
 
             > **macOS 首次打开提示「已损坏」或「无法验证开发者」**
             > 本项目为个人开源软件，未使用 Apple 付费签名。将「源课」拖入「应用程序」后，在终端执行一次以下命令即可正常打开：
@@ -79,6 +115,41 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  check-linux-bundles:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    container: *linux-container
+    steps:
+      - *install-linux-dependencies
+      - *checkout
+      - *setup-pnpm
+      - *setup-node
+      - *setup-rust
+      - *rust-cache
+      - *install-frontend
+      - *rust-tests
+
+      - name: Build unsigned Linux bundles
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm tauri build --target x86_64-unknown-linux-gnu --no-sign
+
+      - name: Verify all three installer formats
+        working-directory: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+        run: |
+          test -f deb/*.deb
+          test -f rpm/*.rpm
+          test -f appimage/*.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YuanKe-linux-x86_64
+          if-no-files-found: error
+          path: |
+            src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+            src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/rpm/*.rpm
+            src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
 
   verify-updater-manifest:
     needs: publish-tauri
@@ -95,10 +166,15 @@ jobs:
           assets=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" | jq 'add')
           manifest=$(jq -er '.[] | select(.name == "latest.json") | .url' <<< "$assets")
           gh api -H 'Accept: application/octet-stream' "$manifest" > latest.json
-          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64; do
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 \
+            linux-x86_64 linux-x86_64-deb linux-x86_64-rpm linux-x86_64-appimage; do
             url=$(jq -er --arg p "$platform" '.platforms[$p].url | strings | select(test("\\S"))' latest.json)
             jq -e --arg p "$platform" '.platforms[$p].signature | strings | select(test("\\S"))' latest.json > /dev/null
             name=${url##*/}
+            case "$platform:$name" in
+              linux-x86_64:*.AppImage|linux-x86_64-appimage:*.AppImage|linux-x86_64-deb:*.deb|linux-x86_64-rpm:*.rpm) ;;
+              linux-*) echo "Unexpected updater asset for $platform: $name" >&2; exit 1 ;;
+            esac
             jq -e --arg name "$name" 'any(.[]; .name == $name) and any(.[]; .name == ($name + ".sig"))' <<< "$assets" > /dev/null
           done
 
